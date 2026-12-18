@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 fs-calc = { version = "0.1.0", path = "../fs-calc" }
+log = "0.4.35"

@@ -1,0 +1,473 @@
+//! The selection: one or more blocks of cells and the active cell, with
+//! Excel's rules for clicks, drags, Shift and Ctrl, headers and select-all.
+
+use crate::{CellRef, MAX_COLS, MAX_ROWS};
+
+/// A block of cells, inclusive, always with `top <= bottom` and
+/// `left <= right`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CellRange {
+    pub top: u32,
+    pub left: u32,
+    pub bottom: u32,
+    pub right: u32,
+}
+
+impl CellRange {
+    /// The block with corners `a` and `b`, in any order.
+    pub fn from_corners(a: CellRef, b: CellRef) -> Self {
+        Self {
+            top: a.row.min(b.row),
+            left: a.col.min(b.col),
+            bottom: a.row.max(b.row),
+            right: a.col.max(b.col),
+        }
+    }
+
+    /// One cell.
+    pub fn cell(c: CellRef) -> Self {
+        Self::from_corners(c, c)
+    }
+
+    /// Whole rows `a..=b` (any order).
+    pub fn rows(a: u32, b: u32) -> Self {
+        Self {
+            top: a.min(b),
+            left: 1,
+            bottom: a.max(b),
+            right: MAX_COLS,
+        }
+    }
+
+    /// Whole columns `a..=b` (any order).
+    pub fn cols(a: u32, b: u32) -> Self {
+        Self {
+            top: 1,
+            left: a.min(b),
+            bottom: MAX_ROWS,
+            right: a.max(b),
+        }
+    }
+
+    /// The whole sheet.
+    pub fn all() -> Self {
+        Self {
+            top: 1,
+            left: 1,
+            bottom: MAX_ROWS,
+            right: MAX_COLS,
+        }
+    }
+
+    pub fn contains(&self, c: CellRef) -> bool {
+        (self.top..=self.bottom).contains(&c.row) && (self.left..=self.right).contains(&c.col)
+    }
+
+    /// Spans every column.
+    pub fn is_whole_rows(&self) -> bool {
+        self.left == 1 && self.right == MAX_COLS
+    }
+
+    /// Spans every row.
+    pub fn is_whole_cols(&self) -> bool {
+        self.top == 1 && self.bottom == MAX_ROWS
+    }
+
+    pub fn is_single_cell(&self) -> bool {
+        self.top == self.bottom && self.left == self.right
+    }
+
+    /// Rows times columns.
+    pub fn cell_count(&self) -> u64 {
+        u64::from(self.bottom - self.top + 1) * u64::from(self.right - self.left + 1)
+    }
+}
+
+/// How the last block extends (Shift+click, drag, Shift+arrows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extend {
+    /// From the anchor cell to the focus cell.
+    Cells,
+    /// Whole rows from the anchor's row to the focus's.
+    Rows,
+    /// Whole columns from the anchor's column to the focus's.
+    Cols,
+}
+
+/// The selected blocks and the active cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// Never empty; the last one is the one being extended.
+    ranges: Vec<CellRange>,
+    /// The cell that takes typing (inside the last block).
+    active: CellRef,
+    /// The fixed corner of the last block.
+    anchor: CellRef,
+    /// The moving corner of the last block.
+    focus: CellRef,
+    extend: Extend,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::new(CellRef { row: 1, col: 1 })
+    }
+}
+
+impl Selection {
+    /// Just `cell`.
+    pub fn new(cell: CellRef) -> Self {
+        Self {
+            ranges: vec![CellRange::cell(cell)],
+            active: cell,
+            anchor: cell,
+            focus: cell,
+            extend: Extend::Cells,
+        }
+    }
+
+    pub fn active(&self) -> CellRef {
+        self.active
+    }
+
+    /// The moving corner of the last block (where Shift+arrows move from).
+    pub fn focus(&self) -> CellRef {
+        self.focus
+    }
+
+    pub fn ranges(&self) -> &[CellRange] {
+        &self.ranges
+    }
+
+    /// The block being extended.
+    pub fn last(&self) -> CellRange {
+        // `ranges` is never empty (every constructor and method keeps one).
+        self.ranges[self.ranges.len() - 1]
+    }
+
+    pub fn extend_mode(&self) -> Extend {
+        self.extend
+    }
+
+    fn set_last(&mut self, range: CellRange) {
+        let n = self.ranges.len();
+        self.ranges[n - 1] = range;
+    }
+
+    /// A click: just `cell`.
+    pub fn select_cell(&mut self, cell: CellRef) {
+        *self = Self::new(cell);
+    }
+
+    /// A Ctrl+click: `cell` as a new block, keeping the others.
+    pub fn add_cell(&mut self, cell: CellRef) {
+        self.ranges.push(CellRange::cell(cell));
+        self.active = cell;
+        self.anchor = cell;
+        self.focus = cell;
+        self.extend = Extend::Cells;
+    }
+
+    /// A Shift+click or a drag: the last block now reaches `cell` (whole
+    /// rows or columns when it was started on a header). The active cell
+    /// stays.
+    pub fn extend_to(&mut self, cell: CellRef) {
+        self.focus = cell;
+        let range = match self.extend {
+            Extend::Cells => CellRange::from_corners(self.anchor, cell),
+            Extend::Rows => CellRange::rows(self.anchor.row, cell.row),
+            Extend::Cols => CellRange::cols(self.anchor.col, cell.col),
+        };
+        self.set_last(range);
+    }
+
+    /// A Shift+click on a cell: extends as cells, from the active cell.
+    pub fn extend_cells_to(&mut self, cell: CellRef) {
+        self.extend = Extend::Cells;
+        self.anchor = self.active;
+        self.extend_to(cell);
+    }
+
+    /// A click on row header `row` (Ctrl: `add`, keeping the other blocks).
+    /// The active cell goes to `active_col` of that row: Excel uses the
+    /// leftmost column shown.
+    pub fn select_rows(&mut self, row: u32, active_col: u32, add: bool) {
+        let cell = CellRef {
+            row,
+            col: active_col,
+        };
+        if add {
+            self.ranges.push(CellRange::rows(row, row));
+        } else {
+            self.ranges = vec![CellRange::rows(row, row)];
+        }
+        self.active = cell;
+        self.anchor = cell;
+        self.focus = cell;
+        self.extend = Extend::Rows;
+    }
+
+    /// A click on column header `col`; the active cell goes to `active_row`
+    /// (the top row shown).
+    pub fn select_cols(&mut self, col: u32, active_row: u32, add: bool) {
+        let cell = CellRef {
+            row: active_row,
+            col,
+        };
+        if add {
+            self.ranges.push(CellRange::cols(col, col));
+        } else {
+            self.ranges = vec![CellRange::cols(col, col)];
+        }
+        self.active = cell;
+        self.anchor = cell;
+        self.focus = cell;
+        self.extend = Extend::Cols;
+    }
+
+    /// A Shift+click on row header `row`: whole rows from the active row.
+    pub fn extend_rows_to(&mut self, row: u32) {
+        self.extend = Extend::Rows;
+        self.anchor = self.active;
+        let col = self.focus.col;
+        self.extend_to(CellRef { row, col });
+    }
+
+    /// A Shift+click on column header `col`: whole columns from the active
+    /// column.
+    pub fn extend_cols_to(&mut self, col: u32) {
+        self.extend = Extend::Cols;
+        self.anchor = self.active;
+        let row = self.focus.row;
+        self.extend_to(CellRef { row, col });
+    }
+
+    /// Select all (the corner, Ctrl+A): the active cell stays.
+    pub fn select_all(&mut self) {
+        let active = self.active;
+        self.ranges = vec![CellRange::all()];
+        self.anchor = active;
+        self.focus = CellRef {
+            row: MAX_ROWS,
+            col: MAX_COLS,
+        };
+        self.extend = Extend::Cells;
+    }
+
+    /// Selects `range` with the active cell at `active` (clamped into it).
+    pub fn select_range(&mut self, range: CellRange, active: CellRef) {
+        let active = CellRef {
+            row: active.row.clamp(range.top, range.bottom),
+            col: active.col.clamp(range.left, range.right),
+        };
+        let focus = CellRef {
+            row: if active.row == range.top {
+                range.bottom
+            } else {
+                range.top
+            },
+            col: if active.col == range.left {
+                range.right
+            } else {
+                range.left
+            },
+        };
+        self.ranges = vec![range];
+        self.active = active;
+        self.anchor = active;
+        self.focus = focus;
+        self.extend = Extend::Cells;
+    }
+
+    /// Shift+Space: the last block becomes whole rows.
+    pub fn to_whole_rows(&mut self) {
+        let last = self.last();
+        self.set_last(CellRange::rows(last.top, last.bottom));
+        self.anchor = CellRef {
+            row: self.active.row,
+            col: self.active.col,
+        };
+        self.focus = CellRef {
+            row: if self.active.row == last.top {
+                last.bottom
+            } else {
+                last.top
+            },
+            col: self.active.col,
+        };
+        self.extend = Extend::Rows;
+    }
+
+    /// Ctrl+Space: the last block becomes whole columns.
+    pub fn to_whole_cols(&mut self) {
+        let last = self.last();
+        self.set_last(CellRange::cols(last.left, last.right));
+        self.anchor = self.active;
+        self.focus = CellRef {
+            row: self.active.row,
+            col: if self.active.col == last.left {
+                last.right
+            } else {
+                last.left
+            },
+        };
+        self.extend = Extend::Cols;
+    }
+
+    /// Moves the active cell by (`rows`, `cols`), clamped to the sheet,
+    /// leaving just it selected (an arrow key).
+    pub fn move_by(&mut self, rows: i64, cols: i64) {
+        let to = offset(self.active, rows, cols);
+        self.select_cell(to);
+    }
+
+    /// Moves the focus by (`rows`, `cols`) and extends to it (Shift+arrow).
+    /// A block of whole rows only grows or shrinks by rows, columns by
+    /// columns.
+    pub fn extend_by(&mut self, rows: i64, cols: i64) {
+        let (rows, cols) = match self.extend {
+            Extend::Cells => (rows, cols),
+            Extend::Rows => (rows, 0),
+            Extend::Cols => (0, cols),
+        };
+        let to = offset(self.focus, rows, cols);
+        self.extend_to(to);
+    }
+}
+
+/// `cell` moved by (`rows`, `cols`), kept on the sheet.
+pub fn offset(cell: CellRef, rows: i64, cols: i64) -> CellRef {
+    let clamp = |v: u32, d: i64, max: u32| {
+        // Within 1..=max, which fits a u32.
+        (i64::from(v) + d).clamp(1, i64::from(max)) as u32
+    };
+    CellRef {
+        row: clamp(cell.row, rows, MAX_ROWS),
+        col: clamp(cell.col, cols, MAX_COLS),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(row: u32, col: u32) -> CellRef {
+        CellRef { row, col }
+    }
+
+    #[test]
+    fn click_and_shift_click() {
+        let mut s = Selection::default();
+        s.select_cell(c(2, 2));
+        s.extend_cells_to(c(5, 4));
+        assert_eq!(s.ranges(), &[CellRange::from_corners(c(2, 2), c(5, 4))]);
+        assert_eq!(s.active(), c(2, 2));
+        // Shift+click above-left flips the block around the active cell.
+        s.extend_cells_to(c(1, 1));
+        assert_eq!(s.last(), CellRange::from_corners(c(1, 1), c(2, 2)));
+        assert_eq!(s.active(), c(2, 2));
+    }
+
+    #[test]
+    fn drag_extends_from_the_pressed_cell() {
+        let mut s = Selection::default();
+        s.select_cell(c(3, 3));
+        s.extend_to(c(4, 5));
+        s.extend_to(c(6, 2));
+        assert_eq!(s.last(), CellRange::from_corners(c(3, 2), c(6, 3)));
+        assert_eq!(s.active(), c(3, 3));
+    }
+
+    #[test]
+    fn ctrl_click_adds_blocks() {
+        let mut s = Selection::default();
+        s.select_cell(c(1, 1));
+        s.extend_to(c(2, 2));
+        s.add_cell(c(5, 5));
+        s.extend_to(c(6, 6));
+        assert_eq!(s.ranges().len(), 2);
+        assert_eq!(s.ranges()[0], CellRange::from_corners(c(1, 1), c(2, 2)));
+        assert_eq!(s.ranges()[1], CellRange::from_corners(c(5, 5), c(6, 6)));
+        assert_eq!(s.active(), c(5, 5));
+        // A plain click starts over.
+        s.select_cell(c(9, 9));
+        assert_eq!(s.ranges().len(), 1);
+    }
+
+    #[test]
+    fn row_and_column_headers() {
+        let mut s = Selection::default();
+        s.select_rows(4, 3, false);
+        assert_eq!(s.last(), CellRange::rows(4, 4));
+        assert!(s.last().is_whole_rows());
+        assert_eq!(s.active(), c(4, 3));
+        // Dragging over row headers (or Shift+arrows) keeps whole rows.
+        s.extend_to(c(7, 9));
+        assert_eq!(s.last(), CellRange::rows(4, 7));
+        s.extend_by(1, 5);
+        assert_eq!(s.last(), CellRange::rows(4, 8));
+        s.extend_rows_to(2);
+        assert_eq!(s.last(), CellRange::rows(2, 4));
+
+        s.select_cols(2, 10, false);
+        assert_eq!(s.last(), CellRange::cols(2, 2));
+        assert_eq!(s.active(), c(10, 2));
+        s.select_cols(5, 10, true);
+        assert_eq!(s.ranges().len(), 2);
+        s.extend_cols_to(7);
+        assert_eq!(s.last(), CellRange::cols(5, 7));
+    }
+
+    #[test]
+    fn select_all_keeps_the_active_cell() {
+        let mut s = Selection::new(c(8, 3));
+        s.select_all();
+        assert_eq!(s.last(), CellRange::all());
+        assert_eq!(s.active(), c(8, 3));
+        assert!(s.last().is_whole_rows() && s.last().is_whole_cols());
+    }
+
+    #[test]
+    fn arrows_move_and_extend_within_the_sheet() {
+        let mut s = Selection::new(c(1, 1));
+        s.move_by(-1, -1);
+        assert_eq!(s.active(), c(1, 1));
+        s.move_by(2, 3);
+        assert_eq!(s.active(), c(3, 4));
+        s.extend_by(2, 1);
+        assert_eq!(s.last(), CellRange::from_corners(c(3, 4), c(5, 5)));
+        s.extend_by(-3, 0);
+        assert_eq!(s.last(), CellRange::from_corners(c(2, 4), c(3, 5)));
+        assert_eq!(s.active(), c(3, 4));
+        let mut end = Selection::new(c(MAX_ROWS, MAX_COLS));
+        end.move_by(1, 1);
+        assert_eq!(end.active(), c(MAX_ROWS, MAX_COLS));
+    }
+
+    #[test]
+    fn shift_and_ctrl_space() {
+        let mut s = Selection::new(c(3, 2));
+        s.extend_to(c(5, 4));
+        s.to_whole_rows();
+        assert_eq!(s.last(), CellRange::rows(3, 5));
+        assert_eq!(s.active(), c(3, 2));
+        s.extend_by(1, 0);
+        assert_eq!(s.last(), CellRange::rows(3, 6));
+        let mut s = Selection::new(c(3, 2));
+        s.extend_to(c(5, 4));
+        s.to_whole_cols();
+        assert_eq!(s.last(), CellRange::cols(2, 4));
+        s.extend_by(0, 1);
+        assert_eq!(s.last(), CellRange::cols(2, 5));
+    }
+
+    #[test]
+    fn select_range_clamps_the_active_cell() {
+        let mut s = Selection::default();
+        let range = CellRange::from_corners(c(2, 2), c(4, 4));
+        s.select_range(range, c(9, 1));
+        assert_eq!(s.active(), c(4, 2));
+        assert_eq!(s.last(), range);
+        assert_eq!(range.cell_count(), 9);
+    }
+}

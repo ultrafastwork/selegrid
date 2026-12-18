@@ -195,7 +195,7 @@ pub fn row_header_width(last_row: u32) -> f64 {
 /// An upper bound of `text`'s width in the default 11 pt font: digits and
 /// common narrow characters are at most a digit wide, others at most two.
 /// Most cells are measured by this alone.
-fn width_upper_bound(text: &str) -> f64 {
+pub fn width_upper_bound(text: &str) -> f64 {
     text.chars()
         .map(|c| {
             if c.is_ascii_digit() || " .,-+:/()$%'!|ijlrtf".contains(c) {
