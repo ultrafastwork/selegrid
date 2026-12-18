@@ -15,10 +15,13 @@ use nsh_core::prelude::*;
 
 pub mod bench;
 pub mod grid;
+pub mod model;
 pub mod paint;
 pub mod startup;
 
-use grid::{Grid, GridModel};
+use fs_core::Workbook;
+use grid::Grid;
+use model::GridModel;
 
 /// The app's UI set (`nsh.json` `"rust"`): what a TSX entry or `nsh test`
 /// may mount.
@@ -100,12 +103,18 @@ pub fn App() -> impl IntoElement {
             });
         }
     };
-    let grid = Grid::new(GridModel::new(engine, 0));
+    let grid = Grid::new(GridModel::new(
+        Workbook::from_engine(Box::new(engine)),
+        0,
+        grid::measure,
+    ));
 
     // Time to the first frame (for `--startup-bench`), then the scroll
     // benchmark if asked.
     let frame_task = stored(None::<Spawned<()>>);
     frame_task.replace(Some(request_animation_frame(move |at| {
+        // The grid takes the keys from the start, as Excel's does.
+        grid.focus.focus();
         if let Some(start) = PROCESS_START.get() {
             let ms = at.saturating_duration_since(*start).as_secs_f64() * 1000.0;
             log::info!("first frame {ms:.1} ms after process start");
@@ -125,7 +134,55 @@ pub fn App() -> impl IntoElement {
     app_window().id("main").content(move || {
         view()
             .flex_1()
+            .flex_col()
             .bg(move || theme().background)
+            .text_color(move || theme().foreground)
+            .child(toolbar(grid))
             .child(grid.view())
+            .child(status_bar(grid))
     })
+}
+
+/// The strip above the grid: for now, Freeze Panes.
+fn toolbar(grid: Grid) -> impl IntoElement {
+    let label = move || {
+        if grid.read(|m| m.is_frozen()) {
+            "Unfreeze Panes"
+        } else {
+            "Freeze Panes"
+        }
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .px_2()
+        .py_1()
+        .gap_2()
+        .border_b(px(1.0))
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .px_3()
+                .py_1()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(theme().accent))
+                .on_press(move || {
+                    grid.update(|m| m.toggle_freeze());
+                    grid.focus.focus();
+                })
+                .child(text(move || SharedString::from(label())).text_sm()),
+        )
+}
+
+/// The strip below the grid: the active cell, End mode, messages.
+fn status_bar(grid: Grid) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .px_2()
+        .py_1()
+        .border_t(px(1.0))
+        .border_color(move || theme().border)
+        .bg(move || theme().muted)
+        .child(text(move || SharedString::from(grid.read(|m| m.status()))).text_xs())
 }

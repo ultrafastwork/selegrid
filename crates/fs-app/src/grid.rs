@@ -1,197 +1,105 @@
 //! The grid view: one canvas that draws the visible cells, headers and
-//! selection, and takes the pointer and wheel.
+//! selection, and forwards the pointer, wheel and keys to [`GridModel`].
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
-use fs_calc::{Engine, IronCalcEngine, MAX_COLS, MAX_ROWS, ValueKind};
-use fs_render::scene::{self, Align, CellSource, CellText, ResizeGuide, Scene, SelectionView};
-use fs_render::units::{
-    DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, column_chars_to_points, row_pt_to_points,
-};
-use fs_render::{SheetLayout, TextWidthCache, Viewport};
+use fs_core::navigation::{Direction, NavKey};
+use nsh_core::keymap::Keystroke;
 use nsh_core::prelude::*;
 
-use crate::paint::{CELL_FONT, Palette, painter};
+use crate::model::{GridKey, GridModel, Mods, PointerShape};
+use crate::paint::{Palette, painter};
 
-/// Height of the column-letter band: one default row.
-pub const HEADER_HEIGHT: f64 = 20.0;
-
-/// The cells of one sheet as the grid reads them.
-struct SheetCells<'a> {
-    engine: &'a IronCalcEngine,
-    sheet: u32,
-    widths: &'a mut TextWidthCache,
+/// The canvas's text measurer, in points.
+pub fn measure(font: &str, text: &str) -> f64 {
+    f64::from(measure_text(font, text).0)
 }
 
-impl CellSource for SheetCells<'_> {
-    fn cell(&self, row: u32, col: u32) -> Option<CellText> {
-        let kind = self.engine.value_kind(self.sheet, row, col).ok()?;
-        if kind == ValueKind::Empty {
-            return None;
-        }
-        let text = self.engine.display_value(self.sheet, row, col).ok()?;
-        // Excel's default alignment: numbers right, booleans and errors
-        // centered, text left.
-        let align = match kind {
-            ValueKind::Number => Align::Right,
-            ValueKind::Boolean | ValueKind::Error => Align::Center,
-            ValueKind::Text | ValueKind::Empty => Align::Left,
-        };
-        Some(CellText { text, align })
-    }
-
-    fn is_blank(&self, row: u32, col: u32) -> bool {
-        self.engine.is_blank(self.sheet, row, col).unwrap_or(true)
-    }
-
-    fn text_width(&mut self, text: &str) -> f64 {
-        self.widths.width(CELL_FONT, text, |font, text| {
-            f64::from(measure_text(font, text).0)
-        })
-    }
-}
-
-/// Per-frame costs of the grid's drawing, for the scroll benchmark.
-#[derive(Debug, Default, Clone)]
-pub struct DrawStats {
-    /// Building the display list and recording it, per drawing.
-    pub record: Vec<Duration>,
-    /// Display-list items per drawing.
-    pub items: Vec<usize>,
-}
-
-/// Everything the grid view shows, outside the reactive system; changes
-/// bump [`Grid::revision`].
-pub struct GridModel {
-    pub engine: IronCalcEngine,
-    pub sheet: u32,
-    pub layout: SheetLayout,
-    pub viewport: Viewport,
-    pub selection: SelectionView,
-    pub guide: Option<ResizeGuide>,
-    widths: TextWidthCache,
-    pub stats: Option<DrawStats>,
-}
-
-impl GridModel {
-    /// The grid of `sheet` in `engine`, scrolled to the top left.
-    pub fn new(engine: IronCalcEngine, sheet: u32) -> Self {
-        let layout = layout_of(&engine, sheet);
-        Self {
-            engine,
-            sheet,
-            layout,
-            viewport: Viewport {
-                header_height: HEADER_HEIGHT,
-                header_width: scene::row_header_width(1),
-                ..Viewport::default()
-            },
-            selection: SelectionView {
-                blocks: vec![scene::Block {
-                    top: 1,
-                    left: 1,
-                    bottom: 1,
-                    right: 1,
-                }],
-                active: (1, 1),
-            },
-            guide: None,
-            widths: TextWidthCache::new(),
-            stats: None,
-        }
-    }
-
-    /// The view with its row-number band as wide as the rows shown need.
-    pub fn fitted_viewport(&self) -> Viewport {
-        let rows = self.layout.visible_rows(&self.viewport);
-        let last = rows.lines().map(|l| l.index).max().unwrap_or(1);
-        Viewport {
-            header_width: scene::row_header_width(last),
-            ..self.viewport
-        }
-    }
-
-    /// Scrolls by (`dx`, `dy`) points, within the sheet.
-    pub fn scroll_by(&mut self, dx: f64, dy: f64) {
-        let vp = Viewport {
-            scroll_x: self.viewport.scroll_x + dx,
-            scroll_y: self.viewport.scroll_y + dy,
-            ..self.fitted_viewport()
-        };
-        self.viewport = self.layout.clamp_scroll(vp);
-    }
-
-    /// Sets the view's size.
-    pub fn resize(&mut self, width: f64, height: f64) {
-        let vp = Viewport {
-            width,
-            height,
-            ..self.viewport
-        };
-        self.viewport = self.layout.clamp_scroll(vp);
-    }
-
-    /// What the view shows now.
-    pub fn scene(&mut self) -> Scene {
-        let viewport = self.fitted_viewport();
-        let mut cells = SheetCells {
-            engine: &self.engine,
-            sheet: self.sheet,
-            widths: &mut self.widths,
-        };
-        let scene = scene::build(
-            &self.layout,
-            &viewport,
-            &mut cells,
-            &self.selection,
-            self.guide,
-        );
-        self.viewport.header_width = scene.header_width;
-        scene
-    }
-}
-
-/// The layout of `sheet`: Excel's default sizes, the sheet's own sizes and
-/// frozen panes. A sheet the engine can't read gets the defaults.
-pub fn layout_of(engine: &IronCalcEngine, sheet: u32) -> SheetLayout {
-    let mut layout = SheetLayout::new(
-        MAX_ROWS,
-        MAX_COLS,
-        row_pt_to_points(DEFAULT_ROW_HEIGHT_PT),
-        column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS),
-    );
-    match engine.custom_row_heights(sheet) {
-        Ok(rows) => {
-            for (row, pt) in rows {
-                layout.rows.set_size(row, row_pt_to_points(pt));
-            }
-        }
-        Err(err) => log::error!("could not read row heights: {err}"),
-    }
-    match engine.custom_column_widths(sheet) {
-        Ok(cols) => {
-            for (col, chars) in cols {
-                layout.cols.set_size(col, column_chars_to_points(chars));
-            }
-        }
-        Err(err) => log::error!("could not read column widths: {err}"),
-    }
-    match engine.frozen_panes(sheet) {
-        Ok((rows, cols)) => {
-            layout.frozen_rows = rows;
-            layout.frozen_cols = cols;
-        }
-        Err(err) => log::error!("could not read frozen panes: {err}"),
-    }
-    layout
-}
-
-/// The grid's state in the reactive system: the model and a counter bumped
-/// on every change, which the canvas reads to draw again.
+/// The grid's state in the reactive system: the model, a counter bumped on
+/// every change (the canvas and status bar read it to draw again), the
+/// pointer's shape and the handle that focuses the canvas.
 #[derive(Clone, Copy)]
 pub struct Grid {
     pub model: Stored<GridModel>,
     pub revision: Signal<u64>,
+    cursor: Signal<Cursor>,
+    /// The running drag auto-scroll, if any (dropping it stops it).
+    auto_scroll: Stored<Option<Spawned<()>>>,
+    pub focus: ElementRef,
+}
+
+/// The keys the grid takes before the platform's own defaults (focus moves,
+/// the Alt menu). Others, such as Alt+F4, keep their usual meaning.
+fn captured_keys() -> KeyCapture {
+    let mut names: Vec<String> = Vec::new();
+    for key in [
+        "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+    ] {
+        for mods in ["", "shift+", "ctrl+", "ctrl+shift+"] {
+            names.push(format!("{mods}{key}"));
+        }
+    }
+    for key in [
+        "alt+pageup",
+        "alt+pagedown",
+        "alt+shift+pageup",
+        "alt+shift+pagedown",
+    ] {
+        names.push(key.to_owned());
+    }
+    for key in ["ctrl+a", "shift+space", "ctrl+space", "ctrl+z", "ctrl+y"] {
+        names.push(key.to_owned());
+    }
+    let keys: Arc<[Keystroke]> = names
+        .iter()
+        .filter_map(|name| match Keystroke::parse_with(name, false) {
+            Ok(k) => Some(k),
+            Err(err) => {
+                log::error!("bad key name {name}: {err}");
+                None
+            }
+        })
+        .collect();
+    KeyCapture::Keys(keys)
+}
+
+/// The grid key for a key event, if the grid uses it.
+fn grid_key(e: &KeyEvent) -> Option<GridKey> {
+    let m = e.modifiers;
+    let nav = |k| Some(GridKey::Nav(k));
+    match e.key.as_ref() {
+        "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
+        "ArrowDown" => nav(NavKey::Arrow(Direction::Down)),
+        "ArrowLeft" => nav(NavKey::Arrow(Direction::Left)),
+        "ArrowRight" => nav(NavKey::Arrow(Direction::Right)),
+        "Home" => nav(NavKey::Home),
+        "End" => nav(NavKey::End),
+        "PageUp" => nav(NavKey::PageUp),
+        "PageDown" => nav(NavKey::PageDown),
+        " " if m.shift && !m.ctrl => Some(GridKey::WholeRows),
+        " " if m.ctrl && !m.shift => Some(GridKey::WholeCols),
+        _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
+            // By the physical key, as Excel does on other layouts.
+            "KeyA" => Some(GridKey::SelectAll),
+            "KeyZ" => Some(GridKey::Undo),
+            "KeyY" => Some(GridKey::Redo),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn mods_of(m: nsh_core::keymap::Modifiers) -> Mods {
+    Mods {
+        shift: m.shift,
+        ctrl: m.ctrl,
+        alt: m.alt,
+    }
+}
+
+fn point(p: Point<Points>) -> (f64, f64) {
+    (f64::from(p.x.0), f64::from(p.y.0))
 }
 
 impl Grid {
@@ -199,6 +107,9 @@ impl Grid {
         Self {
             model: stored(model),
             revision: signal(0),
+            cursor: signal(Cursor::Default),
+            auto_scroll: stored(None),
+            focus: element_ref(),
         }
     }
 
@@ -207,6 +118,57 @@ impl Grid {
         let result = self.model.with(f);
         self.revision.update(|r| *r = r.wrapping_add(1));
         result
+    }
+
+    /// Reads the model; call inside a reactive closure that should rerun
+    /// on changes.
+    pub fn read<R>(&self, f: impl FnOnce(&GridModel) -> R) -> R {
+        self.revision.get();
+        self.model.with(|m| f(m))
+    }
+
+    /// Starts the drag auto-scroll if the pointer is past an edge and it
+    /// isn't running yet.
+    fn start_auto_scroll(self) {
+        let needed = self.model.with(|m| m.auto_scroll_speed() != (0.0, 0.0));
+        let running = self.auto_scroll.with(|t| t.is_some());
+        if needed && !running {
+            self.auto_scroll_tick(None);
+        }
+    }
+
+    /// One frame of the auto-scroll: scrolls by the time since the last
+    /// frame, then asks for the next while the pointer stays out.
+    fn auto_scroll_tick(self, last: Option<Instant>) {
+        let grid = self;
+        self.auto_scroll
+            .replace(Some(request_animation_frame(move |now: Instant| {
+                // The first frame scrolls a 60 Hz frame's worth.
+                let dt = last.map_or(1.0 / 60.0, |l| {
+                    now.saturating_duration_since(l).as_secs_f64().min(0.1)
+                });
+                let changed = grid.model.with(|m| m.auto_scroll(dt));
+                if changed {
+                    grid.revision.update(|r| *r = r.wrapping_add(1));
+                }
+                let more = grid.model.with(|m| m.auto_scroll_speed() != (0.0, 0.0));
+                if more {
+                    grid.auto_scroll_tick(Some(now));
+                } else {
+                    grid.auto_scroll.replace(None);
+                }
+            })));
+    }
+
+    fn set_cursor(self, shape: PointerShape) {
+        let cursor = match shape {
+            PointerShape::Normal => Cursor::Default,
+            PointerShape::ColResize => Cursor::ColResize,
+            PointerShape::RowResize => Cursor::RowResize,
+        };
+        if self.cursor.get_untracked() != cursor {
+            self.cursor.set(cursor);
+        }
     }
 
     /// The canvas element of the grid.
@@ -227,6 +189,10 @@ impl Grid {
             })
         })
         .flex_1()
+        .focusable(true)
+        .element_ref(&grid.focus)
+        .capture_keys(captured_keys())
+        .cursor(move || grid.cursor.get())
         .on_layout(move |frame: &Bounds<Points>| {
             let (w, h) = (
                 f64::from(frame.size.width.0),
@@ -245,7 +211,56 @@ impl Grid {
             if e.modifiers.shift && dx == 0.0 {
                 (dx, dy) = (dy, 0.0);
             }
-            grid.update(|m| m.scroll_by(dx, dy));
+            if grid.model.with(|m| m.scroll_by(dx, dy)) {
+                // A drag goes on extending under the pointer.
+                grid.update(|m| {
+                    if m.drag.is_some() {
+                        let (x, y) = (f64::from(e.position.x.0), f64::from(e.position.y.0));
+                        m.drag_to(x, y);
+                    }
+                });
+            }
+        })
+        .on_press_down(move |e: &PressEvent| {
+            grid.focus.focus();
+            let (x, y) = point(e.position);
+            grid.update(|m| m.press(x, y, mods_of(e.modifiers), e.clicks));
+            let shape = grid.model.with(|m| m.pointer_shape(x, y));
+            grid.set_cursor(shape);
+        })
+        .on_mouse_move(move |e: &MouseEvent| {
+            let (x, y) = point(e.position);
+            let dragging = grid.model.with(|m| m.drag.is_some());
+            if dragging && e.pressed_button.is_some() {
+                grid.update(|m| m.drag_to(x, y));
+                grid.start_auto_scroll();
+            } else if dragging {
+                // The button came up where we did not hear it.
+                grid.update(|m| m.release(x, y));
+            }
+            let shape = grid.model.with(|m| m.pointer_shape(x, y));
+            grid.set_cursor(shape);
+        })
+        .on_mouse_leave(move |e: &MouseEvent| {
+            let (x, y) = point(e.position);
+            if grid.model.with(|m| m.drag.is_some()) {
+                grid.update(|m| m.pointer_left(x, y));
+                grid.start_auto_scroll();
+            }
+        })
+        .on_press_up(move |e: &PressEvent| {
+            let (x, y) = point(e.position);
+            if grid.model.with(|m| m.drag.is_some()) {
+                grid.update(|m| m.release(x, y));
+            }
+            grid.auto_scroll.replace(None);
+            let shape = grid.model.with(|m| m.pointer_shape(x, y));
+            grid.set_cursor(shape);
+        })
+        .on_key_down(move |e: &KeyEvent| {
+            if let Some(key) = grid_key(e) {
+                grid.update(|m| m.key(key, mods_of(e.modifiers)));
+            }
         })
     }
 }

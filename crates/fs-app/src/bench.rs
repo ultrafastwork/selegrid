@@ -9,7 +9,8 @@ use fs_calc::{Engine, IronCalcEngine};
 use nsh_core::element::desktop::quit;
 use nsh_core::prelude::*;
 
-use crate::grid::{DrawStats, Grid};
+use crate::grid::Grid;
+use crate::model::DrawStats;
 
 /// What `--scroll-bench` was asked to do.
 #[derive(Debug, Clone, PartialEq)]

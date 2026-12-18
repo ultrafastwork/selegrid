@@ -1,0 +1,1124 @@
+//! What the grid shows and what input does to it. Plain Rust: the NSH view
+//! in [`crate::grid`] only forwards events here, so all of this is tested
+//! without a window.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use fs_calc::{Engine, MAX_COLS, MAX_ROWS, ValueKind};
+use fs_core::command::{SetColumnWidths, SetFrozenPanes, SetRowHeights};
+use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
+use fs_core::{CellRange, CellRef, Command, History, Selection, Workbook};
+use fs_render::scene::{
+    self, Align, Block, CELL_PADDING, CellSource, CellText, ResizeGuide, Scene, SelectionView,
+};
+use fs_render::units::{
+    DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
+    column_chars_to_points, column_points_to_chars, row_points_to_pt, row_pt_to_points,
+};
+use fs_render::{Hit, SheetLayout, TextWidthCache, Viewport};
+
+/// The font cells are drawn in (Excel's default, Calibri 11 pt).
+pub const CELL_FONT: &str = "14.6667px Calibri";
+
+/// Height of the column-letter band: one default row.
+pub const HEADER_HEIGHT: f64 = 20.0;
+
+/// The most rows or columns one resize or autofit changes together. Past
+/// it (say, every column selected) only the one under the pointer changes:
+/// each is a separate size in the engine and the file.
+pub const MAX_LINES_PER_RESIZE: u64 = 1000;
+
+/// How close (points) to the view's bottom or right edge a drag starts to
+/// scroll, besides past it.
+const AUTO_SCROLL_EDGE: f64 = 2.0;
+
+/// Measures `text` in `font` (a CSS font shorthand), in points.
+pub type Measure = fn(font: &str, text: &str) -> f64;
+
+/// The cells of one sheet as the grid draws them.
+struct SheetCells<'a> {
+    engine: &'a dyn Engine,
+    sheet: u32,
+    widths: &'a mut TextWidthCache,
+    measure: Measure,
+}
+
+impl CellSource for SheetCells<'_> {
+    fn cell(&self, row: u32, col: u32) -> Option<CellText> {
+        let kind = self.engine.value_kind(self.sheet, row, col).ok()?;
+        if kind == ValueKind::Empty {
+            return None;
+        }
+        let text = self.engine.display_value(self.sheet, row, col).ok()?;
+        Some(CellText {
+            text,
+            align: default_align(kind),
+        })
+    }
+
+    fn is_blank(&self, row: u32, col: u32) -> bool {
+        self.engine.is_blank(self.sheet, row, col).unwrap_or(true)
+    }
+
+    fn text_width(&mut self, text: &str) -> f64 {
+        let measure = self.measure;
+        self.widths.width(CELL_FONT, text, measure)
+    }
+}
+
+/// Excel's default alignment: numbers right, booleans and errors centered,
+/// text left.
+fn default_align(kind: ValueKind) -> Align {
+    match kind {
+        ValueKind::Number => Align::Right,
+        ValueKind::Boolean | ValueKind::Error => Align::Center,
+        ValueKind::Text | ValueKind::Empty => Align::Left,
+    }
+}
+
+/// Per-frame costs of the grid's drawing, for the scroll benchmark.
+#[derive(Debug, Default, Clone)]
+pub struct DrawStats {
+    /// Building the display list and recording it, per drawing.
+    pub record: Vec<Duration>,
+    /// Display-list items per drawing.
+    pub items: Vec<usize>,
+}
+
+/// A press held down and moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drag {
+    /// Extending the selection (from a cell or a header).
+    Select,
+    /// Resizing column `col`, which starts at `start` in the view; the
+    /// pointer was `grab` points right of its edge when pressed.
+    ResizeCol {
+        col: u32,
+        start: f64,
+        grab: f64,
+        size: f64,
+        initial: f64,
+    },
+    /// Resizing row `row`, as columns.
+    ResizeRow {
+        row: u32,
+        start: f64,
+        grab: f64,
+        size: f64,
+        initial: f64,
+    },
+}
+
+/// The pointer's shape over the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerShape {
+    #[default]
+    Normal,
+    ColResize,
+    RowResize,
+}
+
+/// Modifier keys held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// A key the grid acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridKey {
+    Nav(NavKey),
+    /// Ctrl+A.
+    SelectAll,
+    /// Shift+Space.
+    WholeRows,
+    /// Ctrl+Space.
+    WholeCols,
+    /// Ctrl+Z.
+    Undo,
+    /// Ctrl+Y.
+    Redo,
+}
+
+/// Everything the grid view shows. The view bumps its revision after
+/// every change.
+pub struct GridModel {
+    pub workbook: Workbook,
+    pub history: History,
+    pub sheet: u32,
+    pub layout: SheetLayout,
+    pub viewport: Viewport,
+    pub selection: Selection,
+    pub navigator: Navigator,
+    pub guide: Option<ResizeGuide>,
+    pub drag: Option<Drag>,
+    /// Where the pointer was last seen during a drag (view points; may be
+    /// outside the view).
+    pointer: (f64, f64),
+    /// The last error or hint for the status bar.
+    pub message: Option<String>,
+    widths: TextWidthCache,
+    measure: Measure,
+    pub stats: Option<DrawStats>,
+}
+
+impl GridModel {
+    /// The grid of `sheet`, scrolled to the top left, A1 selected.
+    pub fn new(workbook: Workbook, sheet: u32, measure: Measure) -> Self {
+        let layout = layout_of(workbook.engine(), sheet);
+        Self {
+            workbook,
+            history: History::new(),
+            sheet,
+            layout,
+            viewport: Viewport {
+                header_height: HEADER_HEIGHT,
+                header_width: scene::row_header_width(1),
+                ..Viewport::default()
+            },
+            selection: Selection::default(),
+            navigator: Navigator::default(),
+            guide: None,
+            drag: None,
+            pointer: (0.0, 0.0),
+            message: None,
+            widths: TextWidthCache::new(),
+            measure,
+            stats: None,
+        }
+    }
+
+    /// The view with its row-number band as wide as the rows shown need.
+    pub fn fitted_viewport(&self) -> Viewport {
+        let rows = self.layout.visible_rows(&self.viewport);
+        let last = rows.lines().map(|l| l.index).max().unwrap_or(1);
+        Viewport {
+            header_width: scene::row_header_width(last),
+            ..self.viewport
+        }
+    }
+
+    /// Scrolls by (`dx`, `dy`) points, within the sheet. Whether it moved.
+    pub fn scroll_by(&mut self, dx: f64, dy: f64) -> bool {
+        let vp = Viewport {
+            scroll_x: self.viewport.scroll_x + dx,
+            scroll_y: self.viewport.scroll_y + dy,
+            ..self.fitted_viewport()
+        };
+        let before = self.viewport;
+        self.viewport = self.layout.clamp_scroll(vp);
+        self.viewport != before
+    }
+
+    /// Sets the view's size.
+    pub fn resize(&mut self, width: f64, height: f64) {
+        let vp = Viewport {
+            width,
+            height,
+            ..self.viewport
+        };
+        self.viewport = self.layout.clamp_scroll(vp);
+    }
+
+    /// Scrolls as little as possible to show cell `cell`.
+    pub fn reveal(&mut self, cell: CellRef) {
+        self.viewport = self
+            .layout
+            .reveal(self.fitted_viewport(), cell.row, cell.col);
+    }
+
+    /// The selection as the scene draws it.
+    pub fn selection_view(&self) -> SelectionView {
+        let active = self.selection.active();
+        SelectionView {
+            blocks: self
+                .selection
+                .ranges()
+                .iter()
+                .map(|r| Block {
+                    top: r.top,
+                    left: r.left,
+                    bottom: r.bottom,
+                    right: r.right,
+                })
+                .collect(),
+            active: (active.row, active.col),
+        }
+    }
+
+    /// What the view shows now.
+    pub fn scene(&mut self) -> Scene {
+        let viewport = self.fitted_viewport();
+        let selection = self.selection_view();
+        let mut cells = SheetCells {
+            engine: self.workbook.engine(),
+            sheet: self.sheet,
+            widths: &mut self.widths,
+            measure: self.measure,
+        };
+        let scene = scene::build(&self.layout, &viewport, &mut cells, &selection, self.guide);
+        self.viewport.header_width = scene.header_width;
+        scene
+    }
+
+    /// The status bar's text: the active cell (or the block being
+    /// selected), End mode and the last message.
+    pub fn status(&self) -> String {
+        let last = self.selection.last();
+        let mut parts = vec![
+            if self.drag == Some(Drag::Select) && !last.is_single_cell() {
+                block_size(last)
+            } else {
+                self.selection.active().to_string()
+            },
+        ];
+        if self.navigator.end_mode {
+            parts.push("End Mode".to_owned());
+        }
+        if let Some(message) = &self.message {
+            parts.push(message.clone());
+        }
+        parts.join("    ")
+    }
+
+    /// Reads the sheet's sizes and frozen panes again (after a command).
+    fn reload_layout(&mut self) {
+        self.layout = layout_of(self.workbook.engine(), self.sheet);
+        self.viewport = self.layout.clamp_scroll(self.viewport);
+    }
+
+    /// Runs `command` through the undo history; a failure goes to the
+    /// status bar.
+    pub fn run(&mut self, command: Box<dyn Command>) {
+        let label = command.label();
+        match self.history.run(&mut self.workbook, command) {
+            Ok(()) => self.message = None,
+            Err(err) => self.message = Some(format!("{label} failed: {err}")),
+        }
+        self.reload_layout();
+    }
+
+    pub fn undo(&mut self) {
+        let label = self.history.undo_label();
+        match self.history.undo(&mut self.workbook) {
+            Ok(_) => self.message = None,
+            Err(err) => {
+                self.message = Some(format!("Undo {} failed: {err}", label.unwrap_or("")));
+            }
+        }
+        self.reload_layout();
+    }
+
+    pub fn redo(&mut self) {
+        let label = self.history.redo_label();
+        match self.history.redo(&mut self.workbook) {
+            Ok(_) => self.message = None,
+            Err(err) => {
+                self.message = Some(format!("Redo {} failed: {err}", label.unwrap_or("")));
+            }
+        }
+        self.reload_layout();
+    }
+
+    // ----- Pointer -------------------------------------------------------
+
+    /// What the pointer looks like at (`x`, `y`) with no button down (or
+    /// during a resize).
+    pub fn pointer_shape(&self, x: f64, y: f64) -> PointerShape {
+        match self.drag {
+            Some(Drag::ResizeCol { .. }) => return PointerShape::ColResize,
+            Some(Drag::ResizeRow { .. }) => return PointerShape::RowResize,
+            Some(Drag::Select) => return PointerShape::Normal,
+            None => {}
+        }
+        match self.layout.hit(&self.fitted_viewport(), x, y) {
+            Hit::ColumnEdge { .. } => PointerShape::ColResize,
+            Hit::RowEdge { .. } => PointerShape::RowResize,
+            _ => PointerShape::Normal,
+        }
+    }
+
+    /// The first row and column on screen (frozen ones first).
+    fn first_shown(&self, vp: &Viewport) -> (u32, u32) {
+        let first = |span: fs_render::Span| span.lines().next().map_or(1, |l| l.index);
+        (
+            first(self.layout.visible_rows(vp)),
+            first(self.layout.visible_cols(vp)),
+        )
+    }
+
+    /// The primary button went down at (`x`, `y`); `clicks` counts a
+    /// double click as 2.
+    pub fn press(&mut self, x: f64, y: f64, mods: Mods, clicks: u32) {
+        self.pointer = (x, y);
+        self.navigator.end_mode = false;
+        self.message = None;
+        let vp = self.fitted_viewport();
+        match self.layout.hit(&vp, x, y) {
+            Hit::Corner => self.selection.select_all(),
+            Hit::ColumnEdge { col } if clicks >= 2 => self.autofit_cols(col),
+            Hit::RowEdge { row } if clicks >= 2 => self.autofit_rows(row),
+            Hit::ColumnEdge { col } => {
+                let start = self.layout.col_pos(&vp, col);
+                let size = self.layout.cols.size(col);
+                self.drag = Some(Drag::ResizeCol {
+                    col,
+                    start,
+                    grab: x - (start + size),
+                    size,
+                    initial: size,
+                });
+                self.guide = Some(ResizeGuide::Column { x: start + size });
+            }
+            Hit::RowEdge { row } => {
+                let start = self.layout.row_pos(&vp, row);
+                let size = self.layout.rows.size(row);
+                self.drag = Some(Drag::ResizeRow {
+                    row,
+                    start,
+                    grab: y - (start + size),
+                    size,
+                    initial: size,
+                });
+                self.guide = Some(ResizeGuide::Row { y: start + size });
+            }
+            Hit::ColumnHeader { col } => {
+                if mods.shift {
+                    self.selection.extend_cols_to(col);
+                } else {
+                    let (row, _) = self.first_shown(&vp);
+                    self.selection.select_cols(col, row, mods.ctrl);
+                }
+                self.drag = Some(Drag::Select);
+            }
+            Hit::RowHeader { row } => {
+                if mods.shift {
+                    self.selection.extend_rows_to(row);
+                } else {
+                    let (_, col) = self.first_shown(&vp);
+                    self.selection.select_rows(row, col, mods.ctrl);
+                }
+                self.drag = Some(Drag::Select);
+            }
+            Hit::Cell { row, col } => {
+                let cell = CellRef { row, col };
+                if mods.shift {
+                    self.selection.extend_cells_to(cell);
+                } else if mods.ctrl {
+                    self.selection.add_cell(cell);
+                } else {
+                    self.selection.select_cell(cell);
+                }
+                self.drag = Some(Drag::Select);
+            }
+            Hit::Nothing => {}
+        }
+    }
+
+    /// The pointer moved to (`x`, `y`) with the button down.
+    pub fn drag_to(&mut self, x: f64, y: f64) {
+        self.pointer = (x, y);
+        match self.drag {
+            Some(Drag::Select) => self.extend_to_pointer(),
+            Some(Drag::ResizeCol {
+                col,
+                start,
+                grab,
+                initial,
+                ..
+            }) => {
+                let max = column_chars_to_points(MAX_COLUMN_WIDTH_CHARS);
+                let size = (x - grab - start).clamp(0.0, max);
+                self.drag = Some(Drag::ResizeCol {
+                    col,
+                    start,
+                    grab,
+                    size,
+                    initial,
+                });
+                self.guide = Some(ResizeGuide::Column { x: start + size });
+            }
+            Some(Drag::ResizeRow {
+                row,
+                start,
+                grab,
+                initial,
+                ..
+            }) => {
+                let max = row_pt_to_points(MAX_ROW_HEIGHT_PT);
+                let size = (y - grab - start).clamp(0.0, max);
+                self.drag = Some(Drag::ResizeRow {
+                    row,
+                    start,
+                    grab,
+                    size,
+                    initial,
+                });
+                self.guide = Some(ResizeGuide::Row { y: start + size });
+            }
+            None => {}
+        }
+    }
+
+    /// The pointer left the view at (`x`, `y`) during a drag: it is taken
+    /// to be just past the nearest edge, so the drag keeps scrolling that
+    /// way until it comes back.
+    pub fn pointer_left(&mut self, x: f64, y: f64) {
+        if self.drag != Some(Drag::Select) {
+            return;
+        }
+        let (w, h) = (self.viewport.width, self.viewport.height);
+        let edges = [(y, 0), (h - y, 1), (x, 2), (w - x, 3)];
+        let nearest = edges
+            .iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(0, |e| e.1);
+        let (x, y) = match nearest {
+            0 => (x, y.min(-1.0)),
+            1 => (x, y.max(h + 1.0)),
+            2 => (x.min(-1.0), y),
+            _ => (x.max(w + 1.0), y),
+        };
+        self.drag_to(x, y);
+    }
+
+    /// The cell a selection drag reaches at the pointer.
+    fn extend_to_pointer(&mut self) {
+        let vp = self.fitted_viewport();
+        let (x, y) = self.pointer;
+        let (mut row, mut col) = self.layout.cell_near(&vp, x, y);
+        // Past the top or left while scrolled: the first scrolled line, not
+        // a frozen one, so the drag keeps going.
+        let (top, left) = self.layout.top_left(&vp);
+        if y < vp.header_height && vp.scroll_y > 0.0 {
+            row = top;
+        }
+        if x < vp.header_width && vp.scroll_x > 0.0 {
+            col = left;
+        }
+        self.selection.extend_to(CellRef { row, col });
+    }
+
+    /// How fast (points per second) a selection drag scrolls now: when the
+    /// pointer is above or left of the cells, or at or past the bottom or
+    /// right edge; faster the farther out.
+    pub fn auto_scroll_speed(&self) -> (f64, f64) {
+        if self.drag != Some(Drag::Select) {
+            return (0.0, 0.0);
+        }
+        let vp = self.fitted_viewport();
+        let (x, y) = self.pointer;
+        let speed = |before: f64, after: f64| {
+            let past = if before > 0.0 {
+                -before
+            } else if after > 0.0 {
+                after
+            } else {
+                return 0.0;
+            };
+            past.signum() * (past.abs().min(300.0) + 20.0) * 8.0
+        };
+        (
+            speed(vp.header_width - x, x - (vp.width - AUTO_SCROLL_EDGE)),
+            speed(vp.header_height - y, y - (vp.height - AUTO_SCROLL_EDGE)),
+        )
+    }
+
+    /// Scrolls a selection drag by `dt` seconds' worth and extends the
+    /// selection to the pointer. Whether anything changed.
+    pub fn auto_scroll(&mut self, dt: f64) -> bool {
+        let (vx, vy) = self.auto_scroll_speed();
+        if vx == 0.0 && vy == 0.0 {
+            return false;
+        }
+        let before = self.selection.clone();
+        let moved = self.scroll_by(vx * dt, vy * dt);
+        self.extend_to_pointer();
+        moved || self.selection != before
+    }
+
+    /// The button came up at (`x`, `y`): a resize is applied.
+    pub fn release(&mut self, x: f64, y: f64) {
+        self.drag_to(x, y);
+        let drag = self.drag.take();
+        self.guide = None;
+        match drag {
+            Some(Drag::ResizeCol {
+                col, size, initial, ..
+            }) if (size - initial).abs() >= 0.5 => {
+                let chars = column_points_to_chars(size);
+                let widths = self.col_targets(col).into_iter().map(|c| (c, chars));
+                self.run(Box::new(SetColumnWidths::new(
+                    self.sheet,
+                    widths.collect(),
+                    DEFAULT_COLUMN_WIDTH_CHARS,
+                )));
+            }
+            Some(Drag::ResizeRow {
+                row, size, initial, ..
+            }) if (size - initial).abs() >= 0.5 => {
+                let pt = row_points_to_pt(size);
+                let heights = self.row_targets(row).into_iter().map(|r| (r, pt));
+                self.run(Box::new(SetRowHeights::new(
+                    self.sheet,
+                    heights.collect(),
+                    DEFAULT_ROW_HEIGHT_PT,
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    /// The columns a resize of `col` changes: every selected whole column
+    /// when `col` is one of them (up to [`MAX_LINES_PER_RESIZE`]), else
+    /// `col` alone.
+    fn col_targets(&self, col: u32) -> Vec<u32> {
+        let blocks: Vec<(u32, u32)> = self
+            .selection
+            .ranges()
+            .iter()
+            .filter(|r| r.is_whole_cols())
+            .map(|r| (r.left, r.right))
+            .collect();
+        lines_with(col, &blocks)
+    }
+
+    /// The rows a resize of `row` changes, as [`Self::col_targets`].
+    fn row_targets(&self, row: u32) -> Vec<u32> {
+        let blocks: Vec<(u32, u32)> = self
+            .selection
+            .ranges()
+            .iter()
+            .filter(|r| r.is_whole_rows())
+            .map(|r| (r.top, r.bottom))
+            .collect();
+        lines_with(row, &blocks)
+    }
+
+    /// Double-click on a column edge: each target column as wide as its
+    /// widest text (empty columns keep their width).
+    pub fn autofit_cols(&mut self, col: u32) {
+        let widths: Vec<(u32, f64)> = self
+            .col_targets(col)
+            .into_iter()
+            .filter_map(|c| {
+                let points = self.fit_width(c)?;
+                Some((
+                    c,
+                    column_points_to_chars(points).min(MAX_COLUMN_WIDTH_CHARS),
+                ))
+            })
+            .collect();
+        if widths.is_empty() {
+            return;
+        }
+        self.run(Box::new(SetColumnWidths::new(
+            self.sheet,
+            widths,
+            DEFAULT_COLUMN_WIDTH_CHARS,
+        )));
+    }
+
+    /// Double-click on a row edge: back to the default height (cells hold
+    /// one line of the default font until formatting comes in M4).
+    pub fn autofit_rows(&mut self, row: u32) {
+        let heights = self
+            .row_targets(row)
+            .into_iter()
+            .map(|r| (r, DEFAULT_ROW_HEIGHT_PT))
+            .collect();
+        self.run(Box::new(SetRowHeights::new(
+            self.sheet,
+            heights,
+            DEFAULT_ROW_HEIGHT_PT,
+        )));
+    }
+
+    /// The width (points) that fits every value of column `col`, or `None`
+    /// when it has none. Only the texts that could be the widest are
+    /// measured.
+    pub fn fit_width(&self, col: u32) -> Option<f64> {
+        let (last_row, last_col) = self.workbook.used_extent(self.sheet)?;
+        if col > last_col {
+            return None;
+        }
+        let engine = self.workbook.engine();
+        let mut texts: Vec<(f64, String)> = Vec::new();
+        for row in 1..=last_row {
+            if engine.is_blank(self.sheet, row, col).unwrap_or(true) {
+                continue;
+            }
+            match engine.display_value(self.sheet, row, col) {
+                Ok(text) if !text.is_empty() => {
+                    texts.push((scene::width_upper_bound(&text), text));
+                }
+                _ => {}
+            }
+        }
+        if texts.is_empty() {
+            return None;
+        }
+        texts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut widest = 0.0_f64;
+        for (bound, text) in &texts {
+            if *bound <= widest {
+                break;
+            }
+            widest = widest.max((self.measure)(CELL_FONT, text));
+        }
+        // The text, its padding on both sides and the gridline.
+        Some((widest + 2.0 * CELL_PADDING + 1.0).ceil())
+    }
+
+    // ----- Keyboard ------------------------------------------------------
+
+    /// What navigation needs from the view.
+    fn nav_context(&self, vp: &Viewport) -> NavContext {
+        let rows = self.layout.visible_rows(vp);
+        let cols = self.layout.visible_cols(vp);
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).max(1);
+        NavContext {
+            page_rows: count(rows.whole_scrolled().count()),
+            page_cols: count(cols.whole_scrolled().count()),
+            home: CellRef {
+                row: (self.layout.frozen_rows + 1).min(MAX_ROWS),
+                col: (self.layout.frozen_cols + 1).min(MAX_COLS),
+            },
+        }
+    }
+
+    /// A key went down. Whether the grid used it.
+    pub fn key(&mut self, key: GridKey, mods: Mods) -> bool {
+        self.message = None;
+        let vp = self.fitted_viewport();
+        match key {
+            GridKey::Nav(NavKey::PageUp | NavKey::PageDown) if mods.ctrl => return false,
+            GridKey::Nav(nav) => {
+                let ctx = self.nav_context(&vp);
+                let (top, left) = self.layout.top_left(&vp);
+                let data = self.workbook.sheet(self.sheet);
+                let nav_mods = NavMods {
+                    ctrl: mods.ctrl,
+                    shift: mods.shift,
+                    alt: mods.alt,
+                };
+                self.navigator
+                    .key(&mut self.selection, nav, nav_mods, &ctx, &data);
+                // A page key scrolls the view by a page too.
+                let sign = |n: u32| match nav {
+                    NavKey::PageDown => i64::from(n),
+                    _ => -i64::from(n),
+                };
+                if matches!(nav, NavKey::PageUp | NavKey::PageDown) {
+                    if mods.alt {
+                        let col = fs_core::selection::offset(
+                            CellRef { row: 1, col: left },
+                            0,
+                            sign(ctx.page_cols),
+                        )
+                        .col;
+                        self.viewport = self.layout.scroll_to_col(vp, col);
+                    } else {
+                        let row = fs_core::selection::offset(
+                            CellRef { row: top, col: 1 },
+                            sign(ctx.page_rows),
+                            0,
+                        )
+                        .row;
+                        self.viewport = self.layout.scroll_to_row(vp, row);
+                    }
+                }
+                let target = if mods.shift {
+                    self.selection.focus()
+                } else {
+                    self.selection.active()
+                };
+                self.reveal(target);
+            }
+            GridKey::SelectAll => {
+                self.navigator.end_mode = false;
+                let data = self.workbook.sheet(self.sheet);
+                select_all_or_region(&mut self.selection, &data);
+            }
+            GridKey::WholeRows => {
+                self.navigator.end_mode = false;
+                self.selection.to_whole_rows();
+            }
+            GridKey::WholeCols => {
+                self.navigator.end_mode = false;
+                self.selection.to_whole_cols();
+            }
+            GridKey::Undo => self.undo(),
+            GridKey::Redo => self.redo(),
+        }
+        true
+    }
+
+    // ----- Freeze panes --------------------------------------------------
+
+    pub fn is_frozen(&self) -> bool {
+        self.layout.frozen_rows > 0 || self.layout.frozen_cols > 0
+    }
+
+    /// Freeze Panes (rows above and columns left of the active cell), or
+    /// Unfreeze Panes when some are frozen.
+    pub fn toggle_freeze(&mut self) {
+        let (rows, cols) = if self.is_frozen() {
+            (0, 0)
+        } else {
+            let active = self.selection.active();
+            (active.row - 1, active.col - 1)
+        };
+        if !self.is_frozen() && rows == 0 && cols == 0 {
+            self.message = Some(
+                "To freeze panes, select the cell below the rows and right of the columns to keep in view."
+                    .to_owned(),
+            );
+            return;
+        }
+        self.run(Box::new(SetFrozenPanes::new(self.sheet, rows, cols)));
+    }
+}
+
+/// `line` and every line of the `blocks` (first..=last) when one holds it
+/// and they are few enough; `line` alone otherwise.
+fn lines_with(line: u32, blocks: &[(u32, u32)]) -> Vec<u32> {
+    if !blocks.iter().any(|&(a, b)| a <= line && line <= b) {
+        return vec![line];
+    }
+    let total: u64 = blocks.iter().map(|&(a, b)| u64::from(b - a) + 1).sum();
+    if total > MAX_LINES_PER_RESIZE {
+        return vec![line];
+    }
+    let set: BTreeSet<u32> = blocks.iter().flat_map(|&(a, b)| a..=b).collect();
+    set.into_iter().collect()
+}
+
+/// "3R x 2C", as Excel's name box shows during a drag.
+fn block_size(range: CellRange) -> String {
+    let rows = range.bottom - range.top + 1;
+    let cols = range.right - range.left + 1;
+    format!("{rows}R x {cols}C")
+}
+
+/// The layout of `sheet`: Excel's default sizes, the sheet's own sizes and
+/// frozen panes. What the engine can't read is logged and left default.
+pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
+    let mut layout = SheetLayout::new(
+        MAX_ROWS,
+        MAX_COLS,
+        row_pt_to_points(DEFAULT_ROW_HEIGHT_PT),
+        column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS),
+    );
+    match engine.custom_row_heights(sheet) {
+        Ok(rows) => {
+            for (row, pt) in rows {
+                layout.rows.set_size(row, row_pt_to_points(pt));
+            }
+        }
+        Err(err) => log::error!("could not read row heights: {err}"),
+    }
+    match engine.custom_column_widths(sheet) {
+        Ok(cols) => {
+            for (col, chars) in cols {
+                layout.cols.set_size(col, column_chars_to_points(chars));
+            }
+        }
+        Err(err) => log::error!("could not read column widths: {err}"),
+    }
+    match engine.frozen_panes(sheet) {
+        Ok((rows, cols)) => {
+            layout.frozen_rows = rows;
+            layout.frozen_cols = cols;
+        }
+        Err(err) => log::error!("could not read frozen panes: {err}"),
+    }
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_calc::IronCalcEngine;
+    use fs_core::navigation::Direction;
+
+    /// Every character 7 points wide.
+    fn fake_measure(_font: &str, text: &str) -> f64 {
+        7.0 * text.chars().count() as f64
+    }
+
+    fn model(inputs: &[(u32, u32, &str)]) -> GridModel {
+        let mut engine = match IronCalcEngine::new_empty() {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        };
+        for &(row, col, text) in inputs {
+            assert_eq!(engine.set_input(0, row, col, text), Ok(()));
+        }
+        let mut m = GridModel::new(Workbook::from_engine(Box::new(engine)), 0, fake_measure);
+        m.resize(1000.0, 600.0);
+        m
+    }
+
+    fn c(row: u32, col: u32) -> CellRef {
+        CellRef { row, col }
+    }
+
+    const NONE: Mods = Mods {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    const SHIFT: Mods = Mods {
+        shift: true,
+        ctrl: false,
+        alt: false,
+    };
+    const CTRL: Mods = Mods {
+        shift: false,
+        ctrl: true,
+        alt: false,
+    };
+
+    /// The view position of the middle of cell (`row`, `col`).
+    fn at(m: &GridModel, row: u32, col: u32) -> (f64, f64) {
+        let vp = m.fitted_viewport();
+        (
+            m.layout.col_pos(&vp, col) + m.layout.cols.size(col) / 2.0,
+            m.layout.row_pos(&vp, row) + m.layout.rows.size(row) / 2.0,
+        )
+    }
+
+    fn click(m: &mut GridModel, row: u32, col: u32, mods: Mods) {
+        let (x, y) = at(m, row, col);
+        m.press(x, y, mods, 1);
+        m.release(x, y);
+    }
+
+    #[test]
+    fn click_shift_click_and_ctrl_click() {
+        let mut m = model(&[]);
+        click(&mut m, 3, 2, NONE);
+        assert_eq!(m.selection.active(), c(3, 2));
+        click(&mut m, 5, 4, SHIFT);
+        assert_eq!(
+            m.selection.last(),
+            CellRange::from_corners(c(3, 2), c(5, 4))
+        );
+        click(&mut m, 8, 8, CTRL);
+        assert_eq!(m.selection.ranges().len(), 2);
+        assert_eq!(m.selection.active(), c(8, 8));
+    }
+
+    #[test]
+    fn drag_selects_and_scrolls_past_the_bottom() {
+        let mut m = model(&[]);
+        let (x, y) = at(&m, 2, 2);
+        m.press(x, y, NONE, 1);
+        let (x2, y2) = at(&m, 6, 3);
+        m.drag_to(x2, y2);
+        assert_eq!(
+            m.selection.last(),
+            CellRange::from_corners(c(2, 2), c(6, 3))
+        );
+        assert_eq!(m.status(), "5R x 2C");
+        // Past the bottom: scrolls down and the block follows.
+        m.drag_to(x2, 650.0);
+        assert!(m.auto_scroll_speed().1 > 0.0);
+        assert!(m.auto_scroll(0.5));
+        assert!(m.viewport.scroll_y > 0.0);
+        assert!(m.selection.last().bottom > 28);
+        // Leaving the view at the top keeps scrolling up.
+        m.pointer_left(x2, 30.0);
+        assert!(m.auto_scroll_speed().1 < 0.0);
+        m.release(x2, 30.0);
+        assert_eq!(m.drag, None);
+        assert_eq!(m.auto_scroll_speed(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn header_clicks_select_whole_lines() {
+        let mut m = model(&[]);
+        let vp = m.fitted_viewport();
+        let x = m.layout.col_pos(&vp, 3) + 10.0;
+        m.press(x, 10.0, NONE, 1);
+        let x5 = m.layout.col_pos(&vp, 5) + 10.0;
+        m.drag_to(x5, 300.0);
+        m.release(x5, 300.0);
+        assert_eq!(m.selection.last(), CellRange::cols(3, 5));
+        assert_eq!(m.selection.active(), c(1, 3));
+        // Shift+click a row header: rows from the active row.
+        let y = m.layout.row_pos(&vp, 4) + 5.0;
+        m.press(10.0, y, SHIFT, 1);
+        m.release(10.0, y);
+        assert_eq!(m.selection.last(), CellRange::rows(1, 4));
+        // The corner selects all.
+        m.press(5.0, 5.0, NONE, 1);
+        m.release(5.0, 5.0);
+        assert_eq!(m.selection.last(), CellRange::all());
+    }
+
+    #[test]
+    fn resizing_a_column_is_undoable() {
+        let mut m = model(&[]);
+        let vp = m.fitted_viewport();
+        let edge = m.layout.col_pos(&vp, 2) + m.layout.cols.size(2);
+        assert_eq!(m.pointer_shape(edge, 10.0), PointerShape::ColResize);
+        m.press(edge, 10.0, NONE, 1);
+        m.drag_to(edge + 36.0, 10.0);
+        assert_eq!(m.guide, Some(ResizeGuide::Column { x: edge + 36.0 }));
+        m.release(edge + 36.0, 10.0);
+        assert_eq!(m.guide, None);
+        assert_eq!(m.layout.cols.size(2), 100.0);
+        assert_eq!(m.history.undo_label(), Some("Column Width"));
+        m.key(GridKey::Undo, CTRL);
+        assert_eq!(m.layout.cols.size(2), 64.0);
+        m.key(GridKey::Redo, CTRL);
+        assert_eq!(m.layout.cols.size(2), 100.0);
+    }
+
+    #[test]
+    fn resizing_a_selected_row_resizes_every_selected_row() {
+        let mut m = model(&[]);
+        let vp = m.fitted_viewport();
+        let y = m.layout.row_pos(&vp, 2) + 5.0;
+        m.press(10.0, y, NONE, 1);
+        let y4 = m.layout.row_pos(&vp, 4) + 5.0;
+        m.drag_to(10.0, y4);
+        m.release(10.0, y4);
+        assert_eq!(m.selection.last(), CellRange::rows(2, 4));
+        let edge = m.layout.row_pos(&vp, 3) + m.layout.rows.size(3);
+        assert_eq!(m.pointer_shape(10.0, edge), PointerShape::RowResize);
+        m.press(10.0, edge, NONE, 1);
+        m.release(10.0, edge + 20.0);
+        for row in 2..=4 {
+            assert_eq!(m.layout.rows.size(row), 40.0, "row {row}");
+        }
+        assert_eq!(m.layout.rows.size(5), 20.0);
+        // A click on an edge without a move changes nothing.
+        let edge = m.layout.row_pos(&vp, 7) + m.layout.rows.size(7);
+        m.press(10.0, edge, NONE, 1);
+        m.release(10.0, edge);
+        assert_eq!(m.history.undo_label(), Some("Row Height"));
+        m.undo();
+        assert_eq!(m.layout.rows.size(3), 20.0);
+        assert_eq!(m.history.undo_label(), None);
+    }
+
+    #[test]
+    fn double_click_autofits_to_the_widest_text() {
+        let mut m = model(&[(1, 2, "short"), (5, 2, "a much longer text"), (3, 2, "12")]);
+        let vp = m.fitted_viewport();
+        let edge = m.layout.col_pos(&vp, 2) + m.layout.cols.size(2);
+        m.press(edge, 10.0, NONE, 1);
+        m.release(edge, 10.0);
+        m.press(edge, 10.0, NONE, 2);
+        m.release(edge, 10.0);
+        // 18 characters × 7 + padding 6 + gridline 1.
+        assert_eq!(m.layout.cols.size(2), 133.0);
+        // An empty column keeps its width.
+        let edge = m.layout.col_pos(&vp, 5) + m.layout.cols.size(5);
+        m.press(edge, 10.0, NONE, 2);
+        m.release(edge, 10.0);
+        assert_eq!(m.layout.cols.size(5), 64.0);
+    }
+
+    #[test]
+    fn keys_move_and_reveal_the_active_cell() {
+        let mut m = model(&[(1, 1, "a"), (40, 1, "b")]);
+        m.key(GridKey::Nav(NavKey::Arrow(Direction::Down)), CTRL);
+        assert_eq!(m.selection.active(), c(40, 1));
+        // Row 40 is past a 600 pt view of 20 pt rows: scrolled into view.
+        assert!(m.viewport.scroll_y > 0.0);
+        m.key(GridKey::Nav(NavKey::Home), CTRL);
+        assert_eq!(m.selection.active(), c(1, 1));
+        assert_eq!(m.viewport.scroll_y, 0.0);
+        m.key(GridKey::Nav(NavKey::Arrow(Direction::Right)), SHIFT);
+        assert_eq!(
+            m.selection.last(),
+            CellRange::from_corners(c(1, 1), c(1, 2))
+        );
+        m.key(GridKey::WholeCols, CTRL);
+        assert_eq!(m.selection.last(), CellRange::cols(1, 2));
+        m.key(GridKey::Nav(NavKey::End), NONE);
+        assert!(m.status().contains("End Mode"));
+        m.key(GridKey::Nav(NavKey::Arrow(Direction::Down)), NONE);
+        assert_eq!(m.selection.active(), c(40, 1));
+        assert!(!m.status().contains("End Mode"));
+    }
+
+    #[test]
+    fn page_down_moves_a_page_and_scrolls_with_it() {
+        let mut m = model(&[]);
+        let page = m.nav_context(&m.fitted_viewport()).page_rows;
+        assert!(page > 20);
+        m.key(GridKey::Nav(NavKey::PageDown), NONE);
+        assert_eq!(m.selection.active(), c(1 + page, 1));
+        assert_eq!(m.layout.top_left(&m.fitted_viewport()).0, 1 + page);
+        m.key(GridKey::Nav(NavKey::PageUp), NONE);
+        assert_eq!(m.selection.active(), c(1, 1));
+        assert_eq!(m.viewport.scroll_y, 0.0);
+        // Ctrl+Page keys switch sheets in Excel: not ours yet.
+        assert!(!m.key(GridKey::Nav(NavKey::PageDown), CTRL));
+    }
+
+    #[test]
+    fn select_all_takes_the_region_first() {
+        let mut m = model(&[(2, 2, "a"), (3, 3, "b")]);
+        click(&mut m, 2, 2, NONE);
+        m.key(GridKey::SelectAll, CTRL);
+        assert_eq!(
+            m.selection.last(),
+            CellRange::from_corners(c(2, 2), c(3, 3))
+        );
+        m.key(GridKey::SelectAll, CTRL);
+        assert_eq!(m.selection.last(), CellRange::all());
+    }
+
+    #[test]
+    fn freeze_and_unfreeze_panes() {
+        let mut m = model(&[]);
+        m.toggle_freeze();
+        assert!(!m.is_frozen());
+        assert!(m.message.is_some());
+        click(&mut m, 3, 2, NONE);
+        m.toggle_freeze();
+        assert_eq!((m.layout.frozen_rows, m.layout.frozen_cols), (2, 1));
+        // Ctrl+Home goes to the first unfrozen cell.
+        click(&mut m, 30, 9, NONE);
+        m.key(GridKey::Nav(NavKey::Home), CTRL);
+        assert_eq!(m.selection.active(), c(3, 2));
+        m.toggle_freeze();
+        assert!(!m.is_frozen());
+        m.undo();
+        assert_eq!((m.layout.frozen_rows, m.layout.frozen_cols), (2, 1));
+    }
+
+    #[test]
+    fn whole_columns_past_the_limit_resize_only_the_dragged_one() {
+        assert_eq!(lines_with(5, &[(1, 3)]), vec![5]);
+        assert_eq!(lines_with(2, &[(1, 3), (7, 7)]), vec![1, 2, 3, 7]);
+        assert_eq!(lines_with(2, &[(1, MAX_COLS)]), vec![2]);
+    }
+
+    /// Autofit cost on a large column: `cargo test -p fs-app --profile
+    /// dev-release -- --ignored --nocapture autofit_cost`.
+    #[test]
+    #[ignore]
+    fn autofit_cost() {
+        let (engine, took) = match crate::bench::filled_engine(1_000_000, 4) {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        };
+        println!("filled in {took:?}");
+        let m = GridModel::new(Workbook::from_engine(Box::new(engine)), 0, fake_measure);
+        for col in 1..=4 {
+            let started = std::time::Instant::now();
+            let width = m.fit_width(col);
+            println!("column {col}: {width:?} in {:?}", started.elapsed());
+        }
+    }
+}

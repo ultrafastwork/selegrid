@@ -6,9 +6,7 @@ use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
 use nsh_core::geometry::{point, size};
 use nsh_core::prelude::*;
 
-/// The cell and header font: Excel's default, Calibri 11 pt (14.67 px at
-/// 96 DPI).
-pub const CELL_FONT: &str = "14.6667px Calibri";
+pub use crate::model::CELL_FONT;
 
 /// The color of `role` in light and dark appearance.
 fn adaptive(role: Role) -> AdaptiveColor {
