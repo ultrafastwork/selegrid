@@ -62,12 +62,22 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 
 ## Open questions for the owner
 Asked at the end of M0. Apply the owner's answers at the start of M1, then move them to "Decisions" below.
-1. **Upgrade NSH to 0.10 before M1?** Installed CLI is 0.9.0, crates.io has 0.10.1. If yes: the owner runs
-   `scoop update nsh`; then set every `nsh-*` pin in `crates/fs-app/Cargo.toml` to the exact version
-   `nsh --version` prints (`=x.y.z`), rebuild, re-check the APIs listed in `nsh-notes.md`, and note changes there.
-2. **Wrap IronCalc's `Model` (our `Command`s own undo) rather than `UserModel` (its own undo)?** Current code uses
-   `Model`. If the owner prefers `UserModel`, change `fs-calc` and update `engine-gaps.md` and `architecture.md`.
-3. **App id `dev.fastspreadsheet.app`** (`crates/fs-app/src/main.rs` and `nsh.json`): keep or replace.
+**Any question the owner doesn't answer gets its recommended answer**: apply it, and say so in the report.
+1. **Upgrade NSH to 0.10 before M1?** Installed CLI was 0.9.0; crates.io has 0.10.1.
+   - Recommended: upgrade if `nsh --version` now shows a newer version than the `nsh-*` pins in
+     `crates/fs-app/Cargo.toml` (the owner runs `scoop update nsh`; agents don't install software). If it still shows
+     0.9.0, stay on 0.9.0 and ask again in the M1 report.
+   - To upgrade: set every `nsh-*` pin to the exact version `nsh --version` prints (`=x.y.z`), rebuild, re-check the
+     APIs listed in `nsh-notes.md` against the new sources, and note changes there.
+2. **Wrap IronCalc's `Model` (our `Command`s own undo) rather than `UserModel` (its own undo)?**
+   - Recommended: keep `Model` (current code). If the owner prefers `UserModel`, change `fs-calc` and update
+     `engine-gaps.md` and `architecture.md`.
+3. **App id `dev.fastspreadsheet.app`** (`crates/fs-app/src/main.rs` and `nsh.json`)?
+   - Recommended: keep it.
+
+On-screen check of M0: if the owner reports problems, fix them first. If the owner hasn't checked yet, carry on and
+repeat the M0 checklist (from the M0 report: window shows four lines including `=SUM(2, 40) = 42`; resizing is
+smooth; closing exits; the `dev-release` exe opens without a console; colors follow light/dark mode) in the M1 report.
 
 ## Decisions made with the owner
 - Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of

@@ -1,9 +1,12 @@
-Read .agents/plans/progress.md to see where we are, then start the next milestone in .agents/plans/roadmap.md.
+Read .agents/plans/progress.md to see where we are, then work on the next milestone in .agents/plans/roadmap.md.
 
-Notes from my on-screen check of the last milestone:
-<paste what you saw: bugs, things that felt slow, changes you want — or "all good">
+My on-screen check of the last milestone: not done yet.
 
-Answers to the open questions in progress.md:
-<one line per question, by number — or "none open">
+My answers to the open questions in progress.md: none, use the recommended answer for each.
 
-First apply my answers (as progress.md says for each one) and fix anything from my notes. Then build the milestone, finish with the milestone-checkpoint skill, and stop.
+Order of work:
+1. Apply my answers (or the recommended ones) as progress.md describes, and fix any problems I listed.
+2. Build the milestone. If the roadmap starts it with a spike or measurement, do that first, and stop to report if it misses its target.
+3. Finish with the milestone-checkpoint skill, then stop and wait for me.
+
+This prompt is complete as written. Don't stop to ask about it unless something in it contradicts progress.md.
