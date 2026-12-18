@@ -44,7 +44,11 @@ Fill gaps in our own code only when the owner agrees (see `architecture.md`).
 | 9 | Only the 1900 date system; no dates before 1899-12-31. `t="d"` (ISO date) cells import as `#N/IMPL`. | 1904 workbooks show shifted dates. | M3: detect `date1904` and warn. |
 | 10 | No CSV file import/export (only tab-separated clipboard helpers, which drop malformed records). | Expected. | M3: our own CSV in `fs-io` (as planned). |
 | 11 | Unbounded growth: shared-strings list, `UserModel` history and diff queue. | Memory on long sessions. | We use `Model`; check shared strings in M3 memory measurements. |
-| 12 | Column widths and row heights are stored in pixels (factors in `base/src/constants.rs`), not Excel's character units/points. | Conversions needed. | M1/M4: convert in `fs-calc`. |
+| 12 | Column widths and row heights: stored in Excel's units (characters, points), but the API takes and returns its own "pixels" (width × 9, height × 1.5625; `constants` module is private). | Conversions needed. | Done in M1: `fs-calc` converts, factors mirrored as consts (re-check on upgrade). |
+| 13 | A column width of exactly 10.0 characters (90 IronCalc px) counts as "not custom" and is dropped on save. | A column set to 10 would revert. | M1: `fs-calc` stores 10 + 1/256 instead (same screen width). |
+| 14 | Memory: about 118 bytes per filled number/text cell (1.18 GB for 1,000,000 × 10 cells in the scroll bench). | Large sheets use a lot of RAM. | M3 measures the 1M-cell target and looks for wins. |
+| 15 | No cheap "cells of one column" or used-range query: `dimension()` walks every cell; we test cells one by one. | Autofit of a 1M-row column takes 0.5–1.0 s (formatting every value); the used extent is cached in `fs_core::Workbook`. | Later: a column iterator in `fs-calc` reading IronCalc's storage directly, and/or autofit off the UI thread. |
+| 16 | After undoing a size change, the old default size is written back as a custom size (IronCalc has no "remove custom width/height"). | Files may carry redundant `customWidth` entries. | M3/M4: clear the flag in `fs-calc` if the file round-trip shows it. |
 
 Merged cells, frozen panes (not split panes), hidden rows/columns, sheet add/rename/delete/move/hide, tab color
 (in memory), defined names and conditional formatting (including data bars) are supported in the model.

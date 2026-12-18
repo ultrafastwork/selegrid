@@ -74,6 +74,32 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   probably draw its own scrolling on a canvas instead.
 - File dialogs: `pick_paths`, `pick_save_path` (IFileOpenDialog/IFileSaveDialog). Clipboard in `runtime/clipboard.rs`.
 
+## Learned while building the grid (M1, 0.10.1)
+
+- **Canvas cost:** recording a full 1200 × 800 grid (≈430–720 ops) takes 0.7–3 ms on the engine thread in
+  dev-release, and Direct2D replays it within the frame: 60 fps while scrolling 1M filled rows (numbers in
+  `progress.md`). At 1918 × 1120 with every text new each frame, D2D paint reached 9–13 ms and frames dropped to
+  50–59 fps. DirectWrite layouts are cached per canvas by text, so scrolling reuses them; jumps don't.
+- **Each `clip` is a Direct2D layer** (expensive): clip per pane or per overflowing text, never per cell.
+- Text: `measure_text(font, text) -> Points` works from handlers and painters; `text_baseline(Bottom)` puts the
+  em-box bottom at y. `CELL_FONT = "14.6667px Calibri"` (11 pt at 96 dpi).
+- Keys: `.focusable(true)` + `.element_ref(&r)` and `r.focus()` (call it in the first `request_animation_frame` and
+  on press) give the canvas the keys. `KeyEvent.key` uses DOM names (`"ArrowUp"`, `"PageDown"`, `" "`); use
+  `KeyEvent.code` (`"KeyA"`) for Ctrl+letter shortcuts. `capture_keys(KeyCapture::keys(..))` with
+  `nsh_core::keymap::Keystroke::parse_with("ctrl+shift+home", false)` stops native defaults for those keys only;
+  we don't use `KeyCapture::All`, so Alt+F4 and Alt menus keep working.
+- Pointer: `on_press_down`/`on_press_up` (`PressEvent { position, modifiers, clicks }`, `clicks == 2` for a double
+  click; press-up arrives even outside the element), `on_mouse_move` (`MouseEvent.pressed_button` is `Some` while
+  dragging; at most once per frame), `on_mouse_leave` (last position). Whether moves keep coming once the pointer
+  leaves the window during a drag is **not verified**; the grid treats a leave during a drag as "past the nearest
+  edge" and auto-scrolls from a `request_animation_frame` chain (keep the `Spawned` in a `Stored`).
+- `.cursor(move || signal.get())` sets the pointer shape (`Cursor::ColResize`, `Cursor::RowResize`).
+- Styles: Tailwind-named helpers come from a macro (`px_2`, `py_1`, `gap_2`, `text_sm`, `rounded(px(4.0))`,
+  `hover(|s| s.bg(..))`, `border_b(px(1.0))`), so grep `nsh_macros::style_helpers!` in `element/style.rs` for
+  names. Theme colors are shadcn tokens on `nsh_base::theme()` (`background`, `foreground`, `muted`, `accent`,
+  `border`, …).
+- Bench logs: `env_logger` writing to a file (`--scroll-bench <out>` writes `<out>.fps.log`) captures `nsh::fps`.
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

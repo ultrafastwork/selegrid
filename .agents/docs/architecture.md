@@ -44,6 +44,22 @@ indexes in tab order. `fs_core::CellRef` parses and prints A1 addresses.
 - Cache text measurements by (text, font, size).
 - Address space: 1,048,576 rows × 16,384 columns, the same as Excel.
 
+As built in M1:
+
+- `fs-render` turns the layout (`Axis` of default size + sparse custom sizes with prefix sums, `SheetLayout` with
+  frozen rows/columns, `Viewport` with scroll offsets) into a plain display list (`scene::build` → `Scene` of
+  `Item`s with color `Role`s). It is unit-tested without NSH. `fs-app/src/paint.rs` maps it onto an NSH `Painter`
+  and picks colors for light/dark.
+- Offsets are `f64` points: 1,048,576 rows × 20 pt overflows `f32` precision.
+- Clips are rare (one per pane, one per overflowing text): each clip is a Direct2D layer, which costs.
+- `fs-core` owns what the grid edits: `Workbook` (engine + cached used extent; `Engine::used_extent` walks every
+  cell), `Selection` (ranges, active cell, anchor/focus, whole rows/columns), `Navigator` (Excel's keys, End
+  mode) and `History` of `Command`s (`SetColumnWidths`, `SetRowHeights`, `SetFrozenPanes`).
+- `fs-app/src/model.rs` (`GridModel`) turns input into those calls and is tested without a window (text
+  measurement is injected); `fs-app/src/grid.rs` is only the NSH canvas forwarding events to it.
+- Sizes are kept in Excel's file units in the engine (column width in characters, row height in pt) and converted
+  to screen points with Excel's default font metrics (max digit width 7 px) in `fs_render::units`.
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

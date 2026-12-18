@@ -3,9 +3,31 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M0 — Setup: built, checkpoint passed, waiting for the owner's on-screen check.
+M1 — Grid: built, checkpoint passed, waiting for the owner's on-screen check (M0's and M1's).
 
 ## Done
+- **M1 (2026-12-19)**
+  - Spike first: a canvas grid over 1,000,000 filled rows holds 60 fps in dev-release (Measurements), so M1 was
+    built on NSH `canvas`.
+  - `fs-calc`: `Engine` gained value kinds, blank test, used extent, row heights / column widths in Excel units
+    (custom and hidden), setters, and frozen panes.
+  - `fs-render`: `Axis` (sparse custom sizes with prefix sums, f64 offsets), Excel units, `SheetLayout` +
+    `Viewport` (visible lines, frozen panes, scroll clamping, reveal, hit-testing incl. resize grips),
+    `TextWidthCache`, and `scene::build` → a display list (cells with Excel alignment and text overflow into blank
+    neighbours, gridlines, headers with selection highlight, selection tint/border, frozen-pane lines, resize
+    guide). 31 tests.
+  - `fs-core`: `Selection`, `Navigator` (Excel keys incl. End mode and Ctrl+arrow data edges), `Workbook` (cached
+    used extent), `History` + `SetColumnWidths`, `SetRowHeights`, `SetFrozenPanes`. 27 tests.
+  - `fs-app`: `GridModel` (`model.rs`, 15 tests) + NSH canvas view (`grid.rs`), toolbar with Freeze/Unfreeze
+    Panes, status bar (active cell, "3R x 2C" while dragging, End Mode, messages).
+    - Mouse: click, drag (auto-scrolls past the edges), Shift+click, Ctrl+click (several blocks), row/column header
+      click and drag, Shift/Ctrl on headers, corner = select all, wheel (3 rows per notch, Shift = sideways).
+    - Keys: arrows, Ctrl+arrows, Shift variants, Page Up/Down (moves and scrolls a page), Alt+Page Up/Down
+      (columns), Home, End mode, Ctrl+Home/End, Ctrl+A (region, then all), Shift+Space, Ctrl+Space, Ctrl+Z/Ctrl+Y
+      (for size and freeze changes).
+    - Resize: drag a column/row header edge (guide line while dragging; every selected whole column/row when the
+      dragged one is selected), double-click to autofit (columns: widest text; rows: default height).
+    - `--scroll-bench` measurement mode.
 - **M0 (2026-12-19)**
   - Git repo; Cargo workspace (`crates/*`: fs-core, fs-calc, fs-io, fs-render, fs-app), edition 2024,
     workspace lints (`unsafe_code` denied; `unwrap`/`expect`/`dbg!`/`todo!` warn, so `-D warnings` rejects them).
@@ -25,11 +47,28 @@ M0 — Setup: built, checkpoint passed, waiting for the owner's on-screen check.
 (nothing)
 
 ## Known gaps
+- Autofit of a column with ~1M values takes 0.5–1.0 s on the engine thread (formats every value; `engine-gaps.md`
+  #15). Fine for normal sheets; to fix with a column iterator in `fs-calc` or by moving it off-thread.
+- Resizing more than 1,000 selected whole columns/rows at once (e.g. select all, then drag) resizes only the dragged
+  one. Excel changes the sheet's default size there; we add that with formatting (M4).
+- Row autofit resets to the default height: there is no wrapped text or other font size until M4.
+- Freezing panes always freezes from row 1 / column A: if the view is scrolled when you freeze, Excel keeps the
+  scrolled-off rows hidden; we show them in the frozen pane. With A1 active, Freeze Panes shows a hint instead of
+  Excel's split-in-the-middle.
+- Text overflow only comes from cells on screen: a long text in a column scrolled off to the left doesn't spill in.
+- Numbers wider than their column don't show `####` yet (number formats, M4).
+- Gridlines under overflowing text are hidden even inside a selection (Excel too, mostly; cosmetic).
+- Drag auto-scroll when the pointer leaves the window: NSH's behaviour isn't verified; we treat a leave as "past the
+  nearest edge" (on-screen check below).
+- Ctrl+Page Up/Down (switch sheets) does nothing until sheets arrive (M5). Enter/Tab moving inside a selection is
+  M2 (editing).
+- After undoing a size change, IronCalc keeps the old default size as a custom one (`engine-gaps.md` #16).
+- Memory: 1.18 GB for the 1,000,000 × 10 benchmark sheet, all IronCalc storage (`engine-gaps.md` #14; M3 target).
+- No headless UI test file (`*.test.tsx`) yet: the grid's behaviour is tested in `GridModel` without NSH; the NSH
+  wiring needs the on-screen check.
 - `nsh run` (NSH's hot-restart dev host) not tried yet; `cargo run -p fs-app` works.
-- No headless UI test file (`*.test.tsx`) yet; `nsh test` trace was run by hand. Add one in M1 when there's UI to test.
 - Cold start was measured from `main` to the first frame callback, plus launch-to-exit with hyperfine. A true
   first-boot cold start (empty file cache) wasn't measured.
-
 ## Measurements
 | Date | What | Result |
 |---|---|---|
@@ -45,6 +84,12 @@ M0 — Setup: built, checkpoint passed, waiting for the owner's on-screen check.
 | 2026-12-19 | Launch to exit incl. first frame and quit, hyperfine, dev-release | 234 ms ± 3 |
 | 2026-12-18 | Cold start to first frame, dev build, 1 run | 304 ms |
 | 2026-12-19 | fs-app.exe size, dev-release (no LTO) | 23.9 MB |
+| 2026-12-19 | Cold start to first frame, dev-release, M1 grid (target < 500 ms), 5 runs | median 194 ms (178–249) |
+| 2026-12-19 | Scroll 1,000,000 × 10 filled cells, 1200 × 738 pt view, dev-release: frame gap mean (60 fps = 16.7 ms) | 16.7 ms in every phase (wheel 3 rows/frame, fast 40 rows/frame, jumps 25,000 rows/frame) |
+| 2026-12-19 | Same: grid code per frame (build display list + record), mean / p95 (target < 16, ideally < 4 ms) | wheel 0.74 / 0.96, fast 3.00 / 3.56, jumps 1.87 / 5.12 ms |
+| 2026-12-19 | Same at 1918 × 1120 (screen-limited) | wheel 60 fps (grid ~1.1 ms); fast gap p95 24.7 ms; jumps 50–59 fps (grid p95 8 ms, D2D paint 9–13 ms) |
+| 2026-12-19 | Fill 1,000,000 × 10 cells through the engine / memory after | 10.3 s / 1.18 GB |
+| 2026-12-19 | Autofit one column of 1,000,000 values, dev-release | 0.54–0.99 s |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -58,11 +103,20 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - Default locale `en`, timezone `UTC` for new workbooks until there are settings (IronCalc requires both).
 - Release builds use the Windows GUI subsystem; dev builds keep a console for logs.
 - App id `dev.fastspreadsheet.app` (Windows taskbar grouping). Change before packaging if the owner wants another.
+- (M1) Grid look follows Excel 365 defaults: Calibri 11, 64 × 20 px cells, green selection border, header
+  highlight for selected rows/columns, frozen-pane lines.
+- (M1) Home and Ctrl+Home go to the first unfrozen column / cell, as Excel does with frozen panes.
+- (M1) Clicking a column header puts the active cell in the first row shown; a row header, the first column shown.
+- (M1) Double-click autofit leaves empty columns as they are.
+- (M1) Wheel: 3 rows per notch; Shift+wheel scrolls sideways; touchpads scroll by their points.
+- (M1) Freeze Panes is a toolbar button (no ribbon yet); Alt+W,F,F isn't wired.
+- (M1) Interaction logic lives in `fs-app/src/model.rs` (plain Rust, tested) rather than fs-core: it needs the
+  view's geometry and text measurement; selection/navigation/commands themselves are in fs-core.
 
 ## Open questions for the owner
 (none yet)
 
-The M0 on-screen check was not done before M1 started; its checklist is repeated in the M1 report.
+The M0 on-screen check was not done before M1 started; its checklist was repeated in the M1 report.
 
 ## Decisions made with the owner
 - (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins
@@ -74,7 +128,7 @@ The M0 on-screen check was not done before M1 started; its checklist is repeated
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Apply the owner's M0 notes and answers (above).
-2. M1 (grid) from `.agents/plans/roadmap.md`. Start with the canvas spike the roadmap lists: draw a full window of
-   cells with NSH `canvas`, scroll it, and read frame times with `AppOptions { fps: true }` in `dev-release`. Report
-   to the owner before building the rest of M1 on it if it misses 16 ms per frame. Layout math goes in `fs-render`.
+1. Apply the owner's notes from the M0/M1 on-screen checks and any answers.
+2. Check for a newer NSH ("Version" in `nsh-notes.md`).
+3. M2 (editing and formulas) from `.agents/plans/roadmap.md`. Measure the recalculation target (100 ms after editing
+   a cell 10,000 formulas depend on) early, with recalculation on a worker thread.
