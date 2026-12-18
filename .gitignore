@@ -1,4 +1,39 @@
+# Rust build output (this machine builds into D:\cargo-target, but `nsh test`
+# and other machines use target/ folders inside the repo)
 target/
-.nsh/
+**/*.rs.bk
 *.pdb
 
+# NSH generated files (runner sources, generated types, packages)
+.nsh/
+
+# Test and benchmark output written by local runs
+/scratch/
+*.tmp
+startup*.txt
+
+# Spreadsheets: build test files in code with rust_xlsxwriter; don't commit binaries.
+# Owner-supplied sample files go in tests/fixtures/ only when small and agreed.
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+!tests/fixtures/**
+
+# Editors and tools
+.vscode/
+.idea/
+*.swp
+*~
+.claude/settings.local.json
+
+# Windows
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Secrets
+.env
+.env.*
+*.pfx
+*.secret
