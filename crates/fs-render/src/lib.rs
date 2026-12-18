@@ -2,4 +2,14 @@
 //! and the text-measurement cache. Plain numbers only, no NSH types, so all
 //! of it is tested with `cargo test`.
 //!
-//! Work starts in M1; see `.agents/plans/roadmap.md`.
+//! Sizes are points (DIPs); see [`units`] for Excel's units.
+
+pub mod axis;
+pub mod scene;
+pub mod text_cache;
+pub mod units;
+pub mod viewport;
+
+pub use axis::Axis;
+pub use text_cache::TextWidthCache;
+pub use viewport::{Hit, Line, RESIZE_GRIP, SheetLayout, Span, Viewport};

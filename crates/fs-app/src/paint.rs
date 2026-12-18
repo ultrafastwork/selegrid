@@ -1,0 +1,132 @@
+//! Turns `fs-render`'s display list into an NSH canvas drawing, and its
+//! color roles into colors for the current appearance.
+
+use fs_render::scene::{Align, Item, Rect, Role, Scene};
+use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
+use nsh_core::geometry::{point, size};
+use nsh_core::prelude::*;
+
+/// The cell and header font: Excel's default, Calibri 11 pt (14.67 px at
+/// 96 DPI).
+pub const CELL_FONT: &str = "14.6667px Calibri";
+
+/// The color of `role` in light and dark appearance.
+fn adaptive(role: Role) -> AdaptiveColor {
+    match role {
+        Role::Background => AdaptiveColor::rgb(0xffffff, 0x1f1f1f),
+        Role::Gridline => AdaptiveColor::rgb(0xe1e1e1, 0x3a3a3a),
+        Role::CellText => AdaptiveColor::rgb(0x000000, 0xe8e8e8),
+        Role::Header => AdaptiveColor::rgb(0xf5f5f5, 0x2b2b2b),
+        Role::HeaderSelected => AdaptiveColor::rgb(0xd9ecdf, 0x2f4a3a),
+        Role::HeaderFull => AdaptiveColor::rgb(0xa9d8bc, 0x3d6a51),
+        Role::HeaderLine => AdaptiveColor::rgb(0xd4d4d4, 0x454545),
+        Role::HeaderText => AdaptiveColor::rgb(0x444444, 0xbdbdbd),
+        Role::HeaderTextSelected => AdaptiveColor::rgb(0x0e5c2f, 0xa8e4bf),
+        Role::HeaderAccent | Role::SelectionBorder | Role::ResizeGuide => {
+            AdaptiveColor::rgb(0x217346, 0x5dbb82)
+        }
+        Role::SelectionTint => AdaptiveColor::rgb(0x000000, 0xffffff).opacity(0.12),
+        Role::FrozenLine => AdaptiveColor::rgb(0x9b9b9b, 0x6a6a6a),
+    }
+}
+
+/// The colors of every role for one appearance.
+pub struct Palette {
+    dark: bool,
+}
+
+impl Palette {
+    /// The palette of the current appearance (reading it subscribes the
+    /// caller to appearance changes).
+    pub fn current() -> Self {
+        Self { dark: dark() }
+    }
+
+    fn color(&self, role: Role) -> Hsla {
+        let c = adaptive(role);
+        if self.dark { c.dark } else { c.light }
+    }
+}
+
+fn bounds(r: &Rect) -> Bounds<Points> {
+    Bounds {
+        origin: point(Points(r.x as f32), Points(r.y as f32)),
+        size: size(Points(r.w.max(0.0) as f32), Points(r.h.max(0.0) as f32)),
+    }
+}
+
+/// Records `scene` as a canvas drawing.
+pub fn painter(scene: &Scene, palette: &Palette) -> Painter {
+    let mut p = Painter::new()
+        .font(CELL_FONT)
+        .text_baseline(CanvasTextBaseline::Bottom);
+    // The fill color and text alignment last set, to skip repeats; `None`
+    // after a `restore`, which may have changed them.
+    let mut fill: Option<Role> = None;
+    let mut align: Option<Align> = None;
+    for item in &scene.items {
+        match item {
+            Item::Fill { rect, role } => {
+                if fill != Some(*role) {
+                    p = p.fill_style(palette.color(*role));
+                    fill = Some(*role);
+                }
+                p = p.fill_rect(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+            }
+            Item::Lines {
+                role,
+                width,
+                segments,
+            } => {
+                p = p
+                    .stroke_style(palette.color(*role))
+                    .line_width(*width as f32)
+                    .begin_path();
+                for [x0, y0, x1, y1] in segments {
+                    p = p
+                        .move_to(*x0 as f32, *y0 as f32)
+                        .line_to(*x1 as f32, *y1 as f32);
+                }
+                p = p.stroke();
+            }
+            Item::Outline { rect, role, width } => {
+                let half = width / 2.0;
+                let inset = Rect::new(rect.x + half, rect.y + half, rect.w - width, rect.h - width);
+                p = p
+                    .stroke_style(palette.color(*role))
+                    .line_width(*width as f32)
+                    .stroke_rect(bounds(&inset));
+            }
+            Item::Text {
+                text,
+                x,
+                y,
+                align: a,
+                role,
+            } => {
+                if fill != Some(*role) {
+                    p = p.fill_style(palette.color(*role));
+                    fill = Some(*role);
+                }
+                if align != Some(*a) {
+                    p = p.text_align(match a {
+                        Align::Left => CanvasTextAlign::Left,
+                        Align::Center => CanvasTextAlign::Center,
+                        Align::Right => CanvasTextAlign::Right,
+                    });
+                    align = Some(*a);
+                }
+                p = p.fill_text(text, *x as f32, *y as f32);
+            }
+            Item::PushClip(rect) => {
+                p = p.save().begin_path().rect(bounds(rect)).clip();
+            }
+            Item::PopClip => {
+                p = p.restore();
+                fill = None;
+                align = None;
+            }
+        }
+    }
+    p
+}

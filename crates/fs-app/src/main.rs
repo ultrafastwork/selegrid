@@ -12,18 +12,42 @@ fn main() -> std::process::ExitCode {
     use nsh_platform_windows as platform;
 
     fs_app::mark_process_start();
-    env_logger::init();
 
-    match fs_app::startup::parse_args(std::env::args_os().skip(1)) {
-        Ok(options) => {
-            if let Some(path) = options.startup_bench {
-                fs_app::bench_startup_into(path);
-            }
-        }
+    let options = match fs_app::startup::parse_args(std::env::args_os().skip(1)) {
+        Ok(options) => options,
         Err(message) => {
+            env_logger::init();
             log::error!("{message}");
             return std::process::ExitCode::from(2);
         }
+    };
+    let fps = options.scroll_bench.is_some();
+    let size = options.window_size.unwrap_or((1200, 800));
+    match &options.scroll_bench {
+        // The benchmark logs NSH's per-second frame report (`nsh::fps`) to
+        // a file next to its results: release builds have no console.
+        Some(bench) => {
+            let log_path = bench.out.with_extension("fps.log");
+            match std::fs::File::create(&log_path) {
+                Ok(file) => {
+                    env_logger::Builder::new()
+                        .parse_filters("info")
+                        .target(env_logger::Target::Pipe(Box::new(file)))
+                        .init();
+                }
+                Err(err) => {
+                    env_logger::init();
+                    log::error!("could not create {}: {err}", log_path.display());
+                }
+            }
+        }
+        None => env_logger::init(),
+    }
+    if let Some(path) = options.startup_bench {
+        fs_app::bench_startup_into(path);
+    }
+    if let Some(bench) = options.scroll_bench {
+        fs_app::bench_scrolling(bench);
     }
 
     platform::run_app(
@@ -31,7 +55,8 @@ fn main() -> std::process::ExitCode {
         platform::AppOptions {
             title: "FastSpreadsheet".to_owned(),
             app_id: "dev.fastspreadsheet.app".to_owned(),
-            size: (1200, 800),
+            size,
+            fps,
             ..Default::default()
         },
     )

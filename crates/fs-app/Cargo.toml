@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 env_logger = { version = "0.11.13", default-features = false }
 fs-calc = { version = "0.1.0", path = "../fs-calc" }
+fs-core = { version = "0.1.0", path = "../fs-core" }
+fs-render = { version = "0.1.0", path = "../fs-render" }
 log = "0.4.35"
 nsh-base = "=0.10.1"
 nsh-core = "=0.10.1"

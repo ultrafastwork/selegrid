@@ -1,0 +1,100 @@
+//! Excel's size units and screen points.
+//!
+//! Screen sizes are points (DIPs, 1/96 inch): one point is one pixel at
+//! 100% scaling, as in Excel's own pixel sizes. Excel stores column widths
+//! in characters of the default font's widest digit (7 pixels for Calibri
+//! and Aptos 11) plus 5 pixels of padding, and row heights in typographic
+//! points (1/72 inch).
+
+/// Width in pixels of the widest digit of Excel's default font (Calibri 11,
+/// Aptos Narrow 11) at 96 DPI.
+pub const MAX_DIGIT_WIDTH: f64 = 7.0;
+
+/// Excel's default column width as stored in files (8.43 characters shown,
+/// 64 pixels).
+pub const DEFAULT_COLUMN_WIDTH_CHARS: f64 = 9.140625;
+
+/// Excel's default row height in typographic points (20 pixels).
+pub const DEFAULT_ROW_HEIGHT_PT: f64 = 15.0;
+
+/// The largest row height Excel allows, in typographic points.
+pub const MAX_ROW_HEIGHT_PT: f64 = 409.0;
+
+/// The largest column width Excel allows, in characters.
+pub const MAX_COLUMN_WIDTH_CHARS: f64 = 255.0;
+
+/// Screen width of a column whose file width is `chars` (Excel's
+/// `Truncate(((256 * w + Truncate(128 / mdw)) / 256) * mdw)`).
+pub fn column_chars_to_points(chars: f64) -> f64 {
+    if !chars.is_finite() || chars <= 0.0 {
+        return 0.0;
+    }
+    let mdw = MAX_DIGIT_WIDTH;
+    (((256.0 * chars + (128.0 / mdw).trunc()) / 256.0) * mdw).trunc()
+}
+
+/// File width of a column `points` wide (Excel's
+/// `Truncate(pixels / mdw * 256) / 256`), whole pixels only.
+pub fn column_points_to_chars(points: f64) -> f64 {
+    if !points.is_finite() || points <= 0.0 {
+        return 0.0;
+    }
+    ((points.round() / MAX_DIGIT_WIDTH * 256.0).trunc() / 256.0).min(MAX_COLUMN_WIDTH_CHARS)
+}
+
+/// Screen height of a row of `pt` typographic points, to whole pixels.
+pub fn row_pt_to_points(pt: f64) -> f64 {
+    if !pt.is_finite() || pt <= 0.0 {
+        return 0.0;
+    }
+    (pt * 96.0 / 72.0).round()
+}
+
+/// Typographic points of a row `points` high (whole pixels, as Excel keeps
+/// them: 20 pixels is 15 pt).
+pub fn row_points_to_pt(points: f64) -> f64 {
+    if !points.is_finite() || points <= 0.0 {
+        return 0.0;
+    }
+    (points.round() * 72.0 / 96.0).min(MAX_ROW_HEIGHT_PT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excel_defaults() {
+        assert_eq!(column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS), 64.0);
+        assert_eq!(column_points_to_chars(64.0), DEFAULT_COLUMN_WIDTH_CHARS);
+        assert_eq!(row_pt_to_points(DEFAULT_ROW_HEIGHT_PT), 20.0);
+        assert_eq!(row_points_to_pt(20.0), 15.0);
+    }
+
+    #[test]
+    fn round_trips_whole_pixels() {
+        for px in 1..=1000 {
+            let px = f64::from(px);
+            assert_eq!(column_chars_to_points(column_points_to_chars(px)), px);
+        }
+        for px in 1..=545 {
+            let px = f64::from(px);
+            assert_eq!(row_pt_to_points(row_points_to_pt(px)), px);
+        }
+    }
+
+    #[test]
+    fn zero_and_garbage() {
+        assert_eq!(column_chars_to_points(0.0), 0.0);
+        assert_eq!(column_chars_to_points(f64::NAN), 0.0);
+        assert_eq!(column_points_to_chars(-3.0), 0.0);
+        assert_eq!(row_pt_to_points(-1.0), 0.0);
+        assert_eq!(row_points_to_pt(f64::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn clamps_to_excel_limits() {
+        assert_eq!(column_points_to_chars(100_000.0), MAX_COLUMN_WIDTH_CHARS);
+        assert_eq!(row_points_to_pt(10_000.0), MAX_ROW_HEIGHT_PT);
+    }
+}
