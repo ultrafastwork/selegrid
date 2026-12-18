@@ -60,6 +60,22 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - Release builds use the Windows GUI subsystem; dev builds keep a console for logs.
 - App id `dev.fastspreadsheet.app` (Windows taskbar grouping). Change before packaging if the owner wants another.
 
+## Open questions for the owner
+Asked at the end of M0. Apply the owner's answers at the start of M1, then move them to "Decisions" below.
+1. **Upgrade NSH to 0.10 before M1?** Installed CLI is 0.9.0, crates.io has 0.10.1. If yes: the owner runs
+   `scoop update nsh`; then set every `nsh-*` pin in `crates/fs-app/Cargo.toml` to the exact version
+   `nsh --version` prints (`=x.y.z`), rebuild, re-check the APIs listed in `nsh-notes.md`, and note changes there.
+2. **Wrap IronCalc's `Model` (our `Command`s own undo) rather than `UserModel` (its own undo)?** Current code uses
+   `Model`. If the owner prefers `UserModel`, change `fs-calc` and update `engine-gaps.md` and `architecture.md`.
+3. **App id `dev.fastspreadsheet.app`** (`crates/fs-app/src/main.rs` and `nsh.json`): keep or replace.
+
+## Decisions made with the owner
+- Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of
+  each milestone (part of the `milestone-checkpoint` skill).
+- `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
+
 ## Next step
-Owner checks M0 on screen. Then M1 (grid) from `.agents/plans/roadmap.md`: draw the grid with NSH `canvas`, layout
-math in `fs-render`, and measure frame times with `AppOptions { fps: true }`.
+1. Apply the owner's M0 notes and answers (above).
+2. M1 (grid) from `.agents/plans/roadmap.md`. Start with the canvas spike the roadmap lists: draw a full window of
+   cells with NSH `canvas`, scroll it, and read frame times with `AppOptions { fps: true }` in `dev-release`. Report
+   to the owner before building the rest of M1 on it if it misses 16 ms per frame. Layout math goes in `fs-render`.

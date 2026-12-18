@@ -9,6 +9,7 @@ Work one milestone at a time. A milestone is done when its items work, the `mile
 - Measure clean and incremental build times, with and without `rust-lld`.
 
 ## M1 — Grid
+- First, a spike: draw a window full of cells with NSH `canvas` and scroll it, measuring frame times in `dev-release`. NSH re-records and ships the whole drawing on each change (see `nsh-notes.md`), so check this before building on it.
 - Virtualized grid with row and column headers, smooth scrolling.
 - Selection: click, drag, Shift, Ctrl, whole rows and columns, select all.
 - Keyboard: arrows, Ctrl+arrows, Page Up/Down, Home/End, Ctrl+Home/End.
@@ -16,12 +17,15 @@ Work one milestone at a time. A milestone is done when its items work, the `mile
 
 ## M2 — Editing and formulas
 - Editing in the cell and in the formula bar, plus a name box.
-- IronCalc recalculation and error values (#DIV/0!, #REF!, #NAME?, …).
+- IronCalc recalculation and error values (#DIV/0!, #REF!, #NAME?, …). IronCalc recalculates the whole workbook, so recalculation runs on a worker thread (see `engine-gaps.md`).
+- Circular references: Excel's warning instead of IronCalc's `#CIRC!` value.
 - A1 references, `$` absolute and relative references, F4 to cycle them.
 - Undo/redo.
 
 ## M3 — Files
-- Open and save .xlsx and .csv, with Save As.
+- Open and save .xlsx and .csv, with Save As. CSV is our own code (IronCalc has none).
+- Keep or warn about the parts IronCalc drops on save (images, charts, comments, tables, data validation, autofilter, print setup; full list in `engine-gaps.md`).
+- Importer and exporter panics become error messages, never a crash (run them on a worker inside `catch_unwind`).
 - Recent files, unsaved-changes prompt, autosave and crash recovery.
 - Round-trip tests on generated and real files.
 

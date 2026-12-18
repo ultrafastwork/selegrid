@@ -12,7 +12,7 @@ Run these steps in order. If one fails, fix the problem and start again from ste
 3. **No leftovers:** search the workspace for `todo!(`, `unimplemented!(`, `dbg!(`, and new `unwrap()` or `expect(` calls on user data or file contents. Remove them or justify each one in a code comment.
 4. **Performance:** for any target in `.agents/docs/performance.md` that applies to this milestone or an earlier one, measure in the `dev-release` profile and add the results to the Measurements table in `progress.md`. If a target is missed, report it, don't hide it.
 5. **Docs:** update `progress.md` (done, known gaps, next step). Update `.agents/docs/` if the design changed, and the Commands section of `AGENTS.md` if commands changed.
-6. **Commit:** commit with a message like `M<n>: <summary>`.
+6. **Commit and push:** commit with a message like `M<n>: <summary>`, then `git push` (remote `origin`, SSH). Never force-push.
 7. **Report to the owner**, briefly:
    - what was built
    - measured numbers against their targets

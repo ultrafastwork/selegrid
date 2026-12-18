@@ -82,6 +82,8 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   and then its own headless runner in `.nsh/rust/test` (7 min 17 s) the first time, then opened the root headless
   and printed the mount tree: the four text lines, frames, and `perf commit: 2382µs`. The headless window is
   390 × 844 pt (a phone size) unless a test sets one. `.nsh/` is generated and ignored by git.
+- `nsh test` builds into `crates/fs-app/target` (about 4 GB), **not** the shared `D:\cargo-target`, so it duplicates
+  the normal build. Ignored by git; safe to delete (the next `nsh test` rebuilds it in ~15 min).
 - `request_animation_frame` did not fire before the headless run ended (the text still said "measuring…"); in
   the real window it fires and the first-frame time shows.
 - Cargo output goes to the machine's shared `D:\cargo-target` (`~/.cargo/config.toml`), not `target\`.

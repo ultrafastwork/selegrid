@@ -17,7 +17,7 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 
 - Windows 11, x86_64, MSVC toolchain, stable Rust only. No nightly, no Forge.
 - The shell is PowerShell. Use Windows paths and PowerShell syntax.
-- NSH is installed via scoop (v0.9.0 as of M0) and still young. Never write NSH APIs from memory. Check `nsh --help`, the installed docs and examples, and record surprises in `.agents/docs/nsh-notes.md`.
+- NSH is installed via scoop (v0.9.0 as of M0) and still young. Never write NSH APIs from memory. Check `.agents/docs/nsh-notes.md` first, then `nsh --help` and the crate sources in `~/.cargo/registry/src/*/nsh-core-<version>` (the scoop install has no local docs or examples). Record surprises in `nsh-notes.md`.
 - Don't install system software. Suggest it to the owner instead.
 
 ## Commands
@@ -63,3 +63,4 @@ Update this list when commands change.
 - Work one milestone at a time. Stop at the end of each milestone and wait for the owner.
 - Ask before choices that would be costly to undo: a new major dependency, an architecture change, or file-format behavior. For small choices, pick what's closest to Excel, note it in `progress.md`, and keep going.
 - Commit after each working step with a clear message. Never rewrite git history, force-push, or delete the owner's files without asking.
+- The repository is private on GitHub (`ultrafastwork/fast-spreadsheet`, remote `origin` over SSH). Push at the end of each milestone.

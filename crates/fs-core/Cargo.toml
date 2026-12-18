@@ -4,7 +4,6 @@ description = "Workbook model wrapper, selection, commands and undo/redo. No UI 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 publish.workspace = true
 
 [lints]
