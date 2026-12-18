@@ -60,6 +60,22 @@ As built in M1:
 - Sizes are kept in Excel's file units in the engine (column width in characters, row height in pt) and converted
   to screen points with Excel's default font metrics (max digit width 7 px) in `fs_render::units`.
 
+## Editing and recalculation (M2)
+
+- `fs_core::CellEditor` is the edit in progress, without UI: text, selection (characters), Excel's modes
+  (Enter, Edit, Point), pointing at cells (a click, a drag or arrows write a reference at the caret), F4, and the
+  colored references. `SetCells` is the undoable command for typing, Ctrl+Enter fills and Delete; it snapshots
+  each cell (`Engine::snapshot`) and puts it back on undo.
+- `fs-app/src/editing.rs` extends `GridModel`: **every input from the view goes through `GridModel::input`**.
+  Edits mark the workbook dirty and recalculate: on the UI's thread when the last recalculation took under 8 ms
+  (no frame with stale values), else on a worker thread. For that, `Workbook::start_recalc` lends the engine to a
+  `RecalcJob` (a stand-in engine answers "recalculating" meanwhile), the view runs `job.run()` with NSH's
+  `blocking`, and `finish_recalc` takes it back. While it is out, the grid shows the scene it showed, and input
+  waits in a queue and is replayed in order afterwards (a resize doesn't wait). The first recalculation always
+  goes to the worker (its cost is unknown).
+- `fs-app/src/grid.rs` holds no logic: it translates events, moves the keyboard focus between the canvas and the
+  two text boxes (in-cell editor over the canvas, formula bar), copies selections the model sets into them
+  (`ElementRef::set_selection`, in UTF-16 units), runs recalculation jobs and shows the model's dialogs.
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

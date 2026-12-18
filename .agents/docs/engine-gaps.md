@@ -12,7 +12,7 @@ Fill gaps in our own code only when the owner agrees (see `architecture.md`).
   Pass `&'static str` for name/locale/timezone/language so the type is `Model<'static>`.
 - **Decision (M0): `fs-calc` wraps `Model`, not `UserModel`.** Our own `Command`s own undo/redo (AGENTS.md
   rule), and `UserModel` recalculates after every edit and keeps an unbounded diff queue unless flushed.
-  Revisit in M2 if wrapping `UserModel`'s diffs would save real work.
+  M2 kept it: snapshots of raw cells give our commands exact undo, and recalculation is ours to schedule.
 - Create: `Model::new_empty(name, locale, tz, lang)`. Timezone must be a valid IANA name (`Err` otherwise);
   it drives `NOW()`/`TODAY()`. Locales are embedded (`get_supported_locales()`); formula languages: en, es,
   fr, de, it.
@@ -26,21 +26,25 @@ Fill gaps in our own code only when the owner agrees (see `architecture.md`).
   `File::create(..).unwrap()`). Loading does not evaluate; it keeps the cached values.
 - Storage: cells are positional, 1024-row chunks allocated on demand, each row a column-sorted `Vec`. Rows of
   consecutive plain numbers are packed as `f64`. Limits match Excel (1,048,576 × 16,384).
-- `Send`: no `Rc`/`RefCell` in the engine, so `Model` should be `Send` (lets recalculation and file I/O run on
-  a worker). Add a compile-time assertion when we first move it across threads (M2/M3).
+- `Send`: no `Rc`/`RefCell` in the engine, so `Model` is `Send` (M2: `Engine: Send`, asserted by the
+  `engine_is_send` test); recalculation moves the whole engine to a worker thread and back.
+- Undo (M2): `Engine::snapshot`/`restore` copy IronCalc's raw `Cell` (formula, value, style) in and out of
+  `sheet_data`; restoring over a spilling dynamic-array formula clears its spill cells first, as `UserModel` does.
+- Formula checks (M2): `new_parser_english(...).parse(body, &context)` gives `Node::ParseErrorKind` for bad
+  formulas. F4 uses `lexer::util::cycle_reference`. References in a formula come from the lexer's tokens.
 
 ## Gaps and risks, most important first
 
 | # | Gap | Effect on us | Plan |
 |---|---|---|---|
-| 1 | **Recalculation is full-workbook.** `Model::evaluate()` "evaluates every formula in the workbook" (`base/src/evaluation.rs:~499`), then re-evaluates all conditional formatting. No dependency-tracked incremental recalc. | Threatens the M2 target (100 ms after editing a cell 10,000 formulas depend on) once a workbook has many unrelated formulas. | Measure in M2. Run recalc on a worker thread, keep the UI on cached values. If it misses, discuss with the owner (upstream patch or our own dirty tracking). |
+| 1 | **Recalculation is full-workbook.** `Model::evaluate()` "evaluates every formula in the workbook" (`base/src/evaluation.rs:~499`), then re-evaluates all conditional formatting. No dependency-tracked incremental recalc. | Threatens the M2 target (100 ms after editing a cell 10,000 formulas depend on) once a workbook has many unrelated formulas. | **Measured in M2 (dev-release), target met:** 10,000 dependents 4.0 ms; chain of 10,000: 2.7 ms; 10,000 dependents + 10,000 SUMs of 100 cells: 32.9 ms; 10,000 dependents beside 1,000,000 plain values: 75.6 ms (every cell is walked); 100,000 dependents: 93.6 ms. Recalc runs inline if the last one took < 8 ms, else on a worker thread while input waits. Big formula-heavy workbooks (M3 files) will need our own dirty tracking or an upstream patch: revisit when real files are measured. |
 | 2 | **xlsx export rebuilds the file from scratch** with a fixed set of parts (`xlsx/src/export/mod.rs`). Never read, so silently lost: images/drawings, charts, data validation, autofilter, print setup, protection, VBA, pivot tables, outline grouping, 1904 flag, active sheet and selection. Read but not written: tab color, comments, tables. | Conflicts with "never lose content without warning". | M3: `fs-io` keeps the original zip, detects these parts on load, re-inserts what it can (images/charts via original parts or `umya-spreadsheet`), and warns before saving anything it can't keep. |
 | 3 | **Panics** on unusual files: `[0]` indexing when style sections are missing (`xlsx/src/import/styles.rs`), out-of-range `localSheetId`, empty comment `<t/>` unwrap, and the exporter `panic!`s if any formula is unevaluated (`xlsx/src/export/worksheets.rs`). The importer also `println!`s / `dbg!`s. | A bad file could crash the app. | M3: run import/export on a worker inside `catch_unwind`, turn panics into user-facing errors, always `evaluate()` before saving. Consider reporting upstream. |
 | 4 | Insert/delete rows and columns updates formulas, CF ranges, links and merges, but **not defined names, table ranges or comments**; it walks every cell in the workbook (`base/src/actions.rs`). | Wrong names after inserts; slow on big sheets. | M6: adjust defined names ourselves; measure speed. |
 | 5 | **Formatting fidelity**: solid fills only (patterns/gradients lost), integer font sizes (10.5 → 11 on import), no double underline or super/subscript, alignment only horizontal/vertical/wrap (no indent, rotation, shrink-to-fit). Number formats: no fractions (`?/?`), `_x` spacing, `*x` fill, or engineering notation. Default font is Inter, not Calibri. | Visible differences from Excel files. | M4: list which matter; keep unknown style data from the original file where we can. Set Calibri 11 as our default. |
-| 6 | **Circular references give `#CIRC!`** (non-Excel); no iterative calculation. Non-Excel errors `#ERROR!`, `#N/IMPL`, `#CIRC!` exist and are written to xlsx as error values. | Excel shows 0 plus a warning, and may not accept unknown error codes. | M2: show Excel's circular-reference warning; check what Excel does with these codes before M3 saves. |
+| 6 | **Circular references give `#CIRC!`** (non-Excel); no iterative calculation. Non-Excel errors `#ERROR!`, `#N/IMPL`, `#CIRC!` exist and are written to xlsx as error values. | Excel shows 0 plus a warning, and may not accept unknown error codes. | M2 done: `#CIRC!` cells show 0 (value kind Number) and a new cycle gets Excel's warning; the status bar names a cycle cell. Cycle cells are those whose `#CIRC!` origin is themselves. Still to check before M3 saves: what Excel does with `#CIRC!`/`#ERROR!`/`#N/IMPL` in a file. |
 | 7 | Functions: 497 implemented, including XLOOKUP, FILTER, SORT, UNIQUE, SEQUENCE, LET, LAMBDA, TEXTJOIN, IFS, SUMIFS, INDIRECT, OFFSET, financial and statistical sets. Missing: AGGREGATE, GROUPBY, PIVOTBY, IMAGE, GETPIVOTDATA, CUBE*, RTD, WEBSERVICE, FILTERXML, STOCKHISTORY. FORECAST.ETS* are not implemented; CELL/INFO partial. Unknown names give `#NAME?`. | Good coverage. | Note in UI later; no action now. |
-| 8 | Arrays: CSE arrays and dynamic arrays with spill are supported, plus `@` and the `#` spill operator. No union (`,`) or intersection (space) range operators. | Minor. | None now. |
+| 8 | Arrays: CSE arrays and dynamic arrays with spill are supported, plus `@` and the `#` spill operator. No union (`,`) or intersection (space) range operators. | Minor. M2: `=A1 B1` is rejected with "There's a problem with this formula" (Excel would intersect). | None now. |
 | 9 | Only the 1900 date system; no dates before 1899-12-31. `t="d"` (ISO date) cells import as `#N/IMPL`. | 1904 workbooks show shifted dates. | M3: detect `date1904` and warn. |
 | 10 | No CSV file import/export (only tab-separated clipboard helpers, which drop malformed records). | Expected. | M3: our own CSV in `fs-io` (as planned). |
 | 11 | Unbounded growth: shared-strings list, `UserModel` history and diff queue. | Memory on long sessions. | We use `Model`; check shared strings in M3 memory measurements. |
@@ -49,6 +53,8 @@ Fill gaps in our own code only when the owner agrees (see `architecture.md`).
 | 14 | Memory: about 118 bytes per filled number/text cell (1.18 GB for 1,000,000 × 10 cells in the scroll bench). | Large sheets use a lot of RAM. | M3 measures the 1M-cell target and looks for wins. |
 | 15 | No cheap "cells of one column" or used-range query: `dimension()` walks every cell; we test cells one by one. | Autofit of a 1M-row column takes 0.5–1.0 s (formatting every value); the used extent is cached in `fs_core::Workbook`. | Later: a column iterator in `fs-calc` reading IronCalc's storage directly, and/or autofit off the UI thread. |
 | 16 | After undoing a size change, the old default size is written back as a custom size (IronCalc has no "remove custom width/height"). | Files may carry redundant `customWidth` entries. | M3/M4: clear the flag in `fs-calc` if the file round-trip shows it. |
+| 17 | **The parser ignores text after a complete expression**: `=1)`, `=1 2` and `=A1 B1` parse as `=1` / `=A1` and save the rest silently. | Typos would be accepted and lost. | M2: `formula_error` parses `body + "+"` as well; if that parses, there was trailing text, and the formula is refused. |
+| 18 | `UserModel` grows a row's height for multi-line input (Alt+Enter); `Model` doesn't. | Multi-line cells keep the default height. | M4 (wrapped text and row autofit). |
 
 Merged cells, frozen panes (not split panes), hidden rows/columns, sheet add/rename/delete/move/hide, tab color
 (in memory), defined names and conditional formatting (including data bars) are supported in the model.

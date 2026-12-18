@@ -100,6 +100,31 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   `border`, …).
 - Bench logs: `env_logger` writing to a file (`--scroll-bench <out>` writes `<out>.fps.log`) captures `nsh::fps`.
 
+## Learned while building editing (M2, 0.10.1)
+
+- Text box: `nsh_core::element::input()` (not in the prelude). `.value(closure)` is controlled: the core sends the
+  value only when it differs from the box's current text, so returning what the user just typed costs nothing.
+  But any other text overwrites what is being typed: keep typed text in a signal until submit (our name box).
+  `.on_change(&str)`, `.on_submit(&str)`, `.on_selection_change(&Selection { start, end })`, `.multiline(true)`,
+  `.scrollbar(nsh_core::ScrollbarSetting::Hidden)`, `.auto_correct(false)`, `.select_text_on_focus(true)`.
+  Positions are **UTF-16 units**; we convert at the boundary (`editing::utf16_of` / `chars_of`).
+- Selecting from code: `ElementRef::set_selection(start, end)`. Commands go out after the commit's mount items,
+  so a selection sent with a new value lands on the new text. `.selected_range(..)` applies only when its value
+  changes (and when the box is made), so it can't put the caret back to the same place twice; we use
+  `set_selection`.
+- Focus: `ElementRef::focus()`; `ElementRef::on_focus_in(..)` / `on_focus_out(..)` (call while an owner lives).
+- Keys while a text box has the focus: `on_key_with(keystroke, KeyOptions { when: When::Always, over_focused:
+  OverFocused::Always, repeat: true, ..Default::default() }, handler)`. Bindings live as long as the owner that made
+  them: we make the editing keys inside `when(editing, ..)` (and the arrows inside a nested `when`), so they exist
+  only while a cell is edited. `on_key_with` **panics** on an unparsable or reserved keystroke (Alt+F4, Ctrl+Q, F11).
+- Typing on a canvas: `on_key_char(KeyOptions::default(), |text| ..)` gets typed characters while no text box has
+  the focus — not a lone Space and not Ctrl/Alt combinations, so Space comes from the canvas's `on_key_down`.
+- Dialogs: `nsh_base::alert_dialog().title(..).description(..).action("ok", "OK").close_on_escape(true).show()`
+  is a future (`Result<AlertDialogResult, String>`); await it in `spawn`.
+- Tasks: dropping a `Spawned` cancels it, including from inside itself. A task that replaces its own handle
+  cancels itself; we run follow-ups in a loop inside one task (recalculations, dialogs).
+- Worker: `blocking(f).await` gives `Result<R, JoinError>`; `R` must be `Send` (our `RecalcJob` owns the engine).
+  `set_timeout(duration, f) -> Spawned<()>`.
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

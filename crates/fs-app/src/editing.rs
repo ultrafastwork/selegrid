@@ -24,8 +24,9 @@ pub const INLINE_RECALC: Duration = Duration::from_millis(8);
 /// long.
 pub const CALCULATING_HINT: Duration = Duration::from_millis(200);
 
-/// The most cells Ctrl+Enter fills (each is a separate input).
-pub const MAX_FILL_CELLS: u64 = 1_000_000;
+/// The most cells Ctrl+Enter fills: shifting a formula for each cell costs
+/// about 6 µs on the UI thread, so 100,000 cells take 0.6 s (ill_cost).
+pub const MAX_FILL_CELLS: u64 = 100_000;
 
 /// The in-cell editor's text sits this far from the cell's left edge, as
 /// the grid draws it.
@@ -869,6 +870,7 @@ mod tests {
             ("=NOSUCH(1)", "#NAME?"),
             ("=SQRT(-1)", "#NUM!"),
             ("=1+\"a\"", "#VALUE!"),
+            ("=INDEX(B1:B2,5)", "#REF!"),
         ] {
             typed(&mut m, text);
             edit(&mut m, EditKey::Commit(Advance::Up));
@@ -1101,6 +1103,57 @@ mod tests {
             ("1".to_owned(), "2".to_owned())
         );
         assert_eq!(m.selection.active(), c(3, 1));
+    }
+
+    /// The M2 target end to end: typing a new value into a cell 10,000
+    /// formulas depend on, until the grid has the new values (under 100 ms).
+    /// `cargo test -p fs-app --profile dev-release -- --ignored --nocapture edit_recalc_cost`
+    #[test]
+    #[ignore = "measurement"]
+    fn edit_recalc_cost() {
+        let mut m = model(&[(1, 1, "1")]);
+        for row in 1..=10_000 {
+            let input = format!("=$A$1*{row}");
+            assert_eq!(m.workbook.set_input(0, row, 2, &input), Ok(()));
+        }
+        m.workbook.recalculate();
+        let mut times = Vec::new();
+        for value in 2..=12 {
+            m.input(Input::NameBox("A1".to_owned()));
+            let started = std::time::Instant::now();
+            typed(&mut m, &value.to_string());
+            edit(&mut m, EditKey::Commit(Advance::Down));
+            settle(&mut m);
+            times.push(started.elapsed());
+            assert_eq!(shown(&m, 10_000, 2), (value * 10_000).to_string());
+        }
+        times.sort();
+        println!(
+            "edit + recalc, 10,000 dependents: median {:?} (min {:?}, max {:?}); last recalc {:?}",
+            times[times.len() / 2],
+            times[0],
+            times[times.len() - 1],
+            m.workbook.last_recalc()
+        );
+    }
+
+    /// Ctrl+Enter of a formula into 100,000 cells (each shifted), plus the
+    /// recalculation: `cargo test -p fs-app --profile dev-release -- --ignored --nocapture fill_cost`
+    #[test]
+    #[ignore = "measurement"]
+    fn fill_cost() {
+        let mut m = model(&[]);
+        m.input(Input::NameBox("B1:B100000".to_owned()));
+        let started = std::time::Instant::now();
+        typed(&mut m, "=A1*2");
+        edit(&mut m, EditKey::Fill);
+        let filled = started.elapsed();
+        settle(&mut m);
+        println!(
+            "Ctrl+Enter into 100,000 cells: fill {filled:?}, with recalc {:?}",
+            started.elapsed()
+        );
+        assert_eq!(content(&m, 100_000, 2), "=A100000*2");
     }
 
     #[test]

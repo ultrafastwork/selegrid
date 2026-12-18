@@ -31,6 +31,7 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 - Startup time: `fs-app.exe --startup-bench <file>` appends the ms from process start to the first frame to `<file>`, then quits.
 - Scrolling: `fs-app.exe --scroll-bench <file>` (options `--bench-rows N`, default 1,000,000; `--bench-cols N`, default 10; `--window-size WxH`) fills a sheet, scrolls it in three phases and writes frame gaps and grid costs to `<file>` (NSH's fps log to `<file>.fps.log`), then quits. Use the `dev-release` build in `D:\cargo-target\dev-release`.
 - Autofit cost on 1M rows: `cargo test -p fs-app --profile dev-release -- --ignored --nocapture autofit_cost`.
+- Recalculation cost (M2 target, 10,000 dependents): engine `cargo test -p fs-calc --profile dev-release -- --ignored --nocapture recalc_cost`; typing through the grid model `cargo test -p fs-app --profile dev-release -- --ignored --nocapture edit_recalc_cost`.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.
