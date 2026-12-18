@@ -1,0 +1,1115 @@
+//! Editing cells and recalculating, on top of [`GridModel`]: every input
+//! from the view comes through [`GridModel::input`], which holds it back
+//! while the engine recalculates on a worker thread and replays it after,
+//! in order; the cell editor's keys and commits; the name box; and the
+//! dialogs to show. Plain Rust, tested without a window.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use fs_calc::CellArea;
+use fs_core::navigation::Direction;
+use fs_core::{
+    Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
+};
+use fs_render::Hit;
+
+use crate::model::{CELL_FONT, Drag, GridKey, GridModel, Mods};
+
+/// Recalculations last measured faster than this run on the UI thread, so
+/// no frame shows old values; slower ones go to a worker thread.
+pub const INLINE_RECALC: Duration = Duration::from_millis(8);
+
+/// The status bar says "Calculating..." once a recalculation takes this
+/// long.
+pub const CALCULATING_HINT: Duration = Duration::from_millis(200);
+
+/// The most cells Ctrl+Enter fills (each is a separate input).
+pub const MAX_FILL_CELLS: u64 = 1_000_000;
+
+/// The in-cell editor's text sits this far from the cell's left edge, as
+/// the grid draws it.
+const EDITOR_PADDING: f64 = 3.0;
+
+/// The height of a line of text in the cell font.
+pub const LINE_HEIGHT: f64 = 20.0;
+
+/// Something the view heard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// The grid's size.
+    Resize(f64, f64),
+    /// A wheel or touchpad scroll by (`dx`, `dy`) with the pointer at
+    /// (`x`, `y`).
+    Wheel {
+        dx: f64,
+        dy: f64,
+        x: f64,
+        y: f64,
+    },
+    Press {
+        x: f64,
+        y: f64,
+        mods: Mods,
+        clicks: u32,
+    },
+    DragTo(f64, f64),
+    PointerLeft(f64, f64),
+    Release(f64, f64),
+    /// A frame of a drag's auto-scroll, `dt` seconds.
+    AutoScroll(f64),
+    Key(GridKey, Mods),
+    ToggleFreeze,
+    /// Characters typed on the grid (not in a text box).
+    Type(String),
+    EditKey(EditKey),
+    /// The text of the in-cell editor or the formula bar changed.
+    EditorText {
+        text: String,
+    },
+    /// Their selection moved (characters).
+    EditorSelection {
+        anchor: usize,
+        caret: usize,
+    },
+    /// The keyboard focus went into the formula bar (true) or the in-cell
+    /// editor.
+    EditorFocus {
+        formula_bar: bool,
+    },
+    /// Return in the name box.
+    NameBox(String),
+}
+
+impl Input {
+    /// Whether it ends the edit (the editor hides until it is replayed).
+    fn ends_edit(&self) -> bool {
+        matches!(
+            self,
+            Input::EditKey(EditKey::Commit(_) | EditKey::Fill | EditKey::Accept | EditKey::Cancel)
+        )
+    }
+}
+
+/// A key while a cell is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKey {
+    /// Enter, Shift+Enter, Tab, Shift+Tab: commits and moves.
+    Commit(Advance),
+    /// Ctrl+Enter: commits into every selected cell.
+    Fill,
+    /// The formula bar's check mark: commits and stays.
+    Accept,
+    /// Escape.
+    Cancel,
+    /// Alt+Enter: a line break.
+    NewLine,
+    /// An arrow (with Shift) in Enter or Point mode.
+    Arrow(Direction, bool),
+    /// F4.
+    CycleReference,
+    /// F2.
+    ToggleMode,
+}
+
+/// A message for the view to show in a dialog, as Excel does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Alert {
+    /// A formula that doesn't parse; editing goes on.
+    FormulaProblem,
+    /// The name box got something that is no reference.
+    InvalidReference,
+    /// A new circular reference.
+    Circular,
+    /// The engine failed.
+    Failed(String),
+}
+
+impl Alert {
+    /// The dialog's text (Excel's wording).
+    pub fn text(&self) -> (&'static str, String) {
+        match self {
+            Alert::FormulaProblem => (
+                "There's a problem with this formula.",
+                "Not trying to type a formula? When the first character is an equal (=) sign, \
+                 FastSpreadsheet thinks it is a formula. To get around this, type an apostrophe (') \
+                 first."
+                    .to_owned(),
+            ),
+            Alert::InvalidReference => ("Reference isn't valid.", String::new()),
+            Alert::Circular => (
+                "Circular reference",
+                "There are one or more circular references where a formula refers to its own \
+                 cell either directly or indirectly. This might cause them to calculate \
+                 incorrectly. Try removing or changing these references, or moving the formulas \
+                 to different cells."
+                    .to_owned(),
+            ),
+            Alert::Failed(why) => ("FastSpreadsheet couldn't recalculate", why.clone()),
+        }
+    }
+}
+
+/// How a commit moves on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Commit {
+    /// Enter, Tab and their Shift forms.
+    Advance(Advance),
+    /// An arrow in Enter mode: commits and moves (Shift: extends).
+    Arrow(Direction, bool),
+    /// Ctrl+Enter.
+    Fill,
+    /// A click elsewhere.
+    Stay,
+}
+
+/// Where the in-cell editor goes, in grid view points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditorRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl GridModel {
+    /// Takes in what the view heard. While the engine recalculates (or
+    /// held input waits), input waits too, except a resize.
+    pub fn input(&mut self, input: Input) {
+        if matches!(input, Input::Resize(..)) || !self.is_busy() {
+            self.dispatch(input);
+            return;
+        }
+        if input.ends_edit() {
+            self.hide_editor = true;
+        }
+        self.queue.push_back(input);
+    }
+
+    /// The engine is out recalculating, or input waits for it.
+    pub fn is_busy(&self) -> bool {
+        self.workbook.is_calculating() || !self.queue.is_empty()
+    }
+
+    fn dispatch(&mut self, input: Input) {
+        match input {
+            Input::Resize(w, h) => self.resize(w, h),
+            Input::Wheel { dx, dy, x, y } => {
+                if self.scroll_by(dx, dy) && self.drag.is_some() {
+                    // A drag goes on extending under the pointer.
+                    self.drag_to(x, y);
+                }
+            }
+            Input::Press { x, y, mods, clicks } => self.press_cell(x, y, mods, clicks),
+            Input::DragTo(x, y) => self.drag_to(x, y),
+            Input::PointerLeft(x, y) => self.pointer_left(x, y),
+            Input::Release(x, y) => self.release(x, y),
+            Input::AutoScroll(dt) => {
+                self.auto_scroll(dt);
+            }
+            Input::Key(key, mods) => {
+                self.key(key, mods);
+            }
+            Input::ToggleFreeze => self.toggle_freeze(),
+            Input::Type(text) => self.type_text(&text),
+            Input::EditKey(key) => self.edit_key(key),
+            Input::EditorText { text } => {
+                // A text box echoing the text it was given changes nothing.
+                if let Some(editor) = &mut self.editor
+                    && editor.text() != text
+                {
+                    let (anchor, caret) = caret_after_change(editor.text(), &text);
+                    editor.text_changed(&text, anchor, caret);
+                }
+            }
+            Input::EditorSelection { anchor, caret } => {
+                if let Some(editor) = &mut self.editor {
+                    editor.selection_changed(anchor, caret);
+                }
+            }
+            Input::EditorFocus { formula_bar } => match &mut self.editor {
+                Some(editor) if editor.in_formula_bar() != formula_bar => {
+                    editor.focus_moved(formula_bar);
+                }
+                Some(_) => {}
+                None if formula_bar => self.start_edit(true),
+                None => {}
+            },
+            Input::NameBox(text) => self.go_to(&text),
+        }
+    }
+
+    // ----- Recalculation -------------------------------------------------
+
+    /// Recalculates: here when the last one was quick, else on a worker
+    /// thread (the view takes the job with [`Self::take_job`]).
+    pub(crate) fn recalc(&mut self) {
+        if self.workbook.is_calculating() {
+            // `finish_recalc` starts another for what changed meanwhile.
+            return;
+        }
+        if self.recalc_measured && self.workbook.last_recalc() < INLINE_RECALC {
+            let outcome = self.workbook.recalculate();
+            self.recalculated(outcome);
+            return;
+        }
+        self.frozen_scene = Some(self.scene());
+        self.frozen_content = self.formula_bar_text();
+        self.job = self.workbook.start_recalc();
+        self.calc_since = Some(Instant::now());
+    }
+
+    /// The recalculation for the view to run on a worker thread, if one
+    /// is waiting.
+    pub fn take_job(&mut self) -> Option<RecalcJob> {
+        self.job.take()
+    }
+
+    /// A worker thread finished the recalculation: puts the engine back
+    /// and replays the input that waited.
+    pub fn finish_recalc(&mut self, done: RecalcDone) {
+        let outcome = self.workbook.finish_recalc(done);
+        self.recalc_measured = true;
+        self.calc_since = None;
+        self.frozen_scene = None;
+        self.recalculated(outcome);
+        while !self.workbook.is_calculating() {
+            let Some(input) = self.queue.pop_front() else {
+                break;
+            };
+            self.dispatch(input);
+        }
+        if self.queue.is_empty() && self.editor.is_none() {
+            self.hide_editor = false;
+        }
+        if !self.workbook.is_calculating() && self.workbook.needs_recalc() {
+            self.recalc();
+        }
+    }
+
+    fn recalculated(&mut self, outcome: RecalcOutcome) {
+        if let Some(why) = outcome.failed {
+            self.alerts.push_back(Alert::Failed(why));
+        }
+        if outcome.new_circular.is_some() {
+            self.alerts.push_back(Alert::Circular);
+        }
+    }
+
+    // ----- Starting an edit ----------------------------------------------
+
+    /// Characters typed on the grid: start typing over the active cell
+    /// (Enter mode), or go on if the editor hasn't taken the keyboard yet.
+    pub(crate) fn type_text(&mut self, text: &str) {
+        self.message = None;
+        self.navigator.end_mode = false;
+        match &mut self.editor {
+            Some(editor) => editor.insert(text),
+            None => {
+                let cell = self.selection.active();
+                self.editor = Some(CellEditor::typing(cell, text));
+                self.reveal(cell);
+            }
+        }
+        self.push += 1;
+    }
+
+    /// F2, a double-click, or a click in the formula bar: edits the active
+    /// cell's content. F2 while editing switches between Edit and Enter.
+    pub(crate) fn start_edit(&mut self, formula_bar: bool) {
+        if let Some(editor) = &mut self.editor {
+            if !formula_bar {
+                editor.toggle_mode();
+            }
+            return;
+        }
+        self.message = None;
+        self.navigator.end_mode = false;
+        let cell = self.selection.active();
+        let content = match self
+            .workbook
+            .engine()
+            .content(self.sheet, cell.row, cell.col)
+        {
+            Ok(content) => content,
+            Err(err) => {
+                self.message = Some(format!("Can't edit {cell}: {err}"));
+                return;
+            }
+        };
+        self.editor = Some(CellEditor::editing(cell, &content, formula_bar));
+        if !formula_bar {
+            // In the formula bar the click put the caret where it wanted.
+            self.push += 1;
+        }
+        self.reveal(cell);
+    }
+
+    /// What the formula bar shows: the text being edited, else the active
+    /// cell's content (as it was, while the engine is out recalculating).
+    pub fn formula_bar_text(&self) -> String {
+        if let Some(editor) = &self.editor {
+            return editor.text().to_owned();
+        }
+        if self.workbook.is_calculating() {
+            return self.frozen_content.clone();
+        }
+        let cell = self.selection.active();
+        self.workbook
+            .engine()
+            .content(self.sheet, cell.row, cell.col)
+            .unwrap_or_default()
+    }
+
+    // ----- While editing -------------------------------------------------
+
+    fn edit_key(&mut self, key: EditKey) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match key {
+            EditKey::Commit(step) => {
+                self.commit(Commit::Advance(step));
+            }
+            EditKey::Fill => {
+                self.commit(Commit::Fill);
+            }
+            EditKey::Accept => {
+                self.commit(Commit::Stay);
+            }
+            EditKey::Cancel => {
+                self.editor = None;
+                self.hide_editor = false;
+            }
+            EditKey::NewLine => {
+                editor.insert("\n");
+                self.push += 1;
+            }
+            EditKey::Arrow(dir, shift) => {
+                if editor.arrows_point() {
+                    let (rows, cols) = step_of(dir);
+                    editor.point_by(rows, cols, shift);
+                    self.push += 1;
+                    if let Some(p) = editor.pointed() {
+                        self.reveal(p.focus);
+                    }
+                } else if editor.mode() == fs_core::EditMode::Enter {
+                    self.commit(Commit::Arrow(dir, shift));
+                }
+            }
+            EditKey::CycleReference => {
+                editor.cycle_reference();
+                self.push += 1;
+            }
+            EditKey::ToggleMode => editor.toggle_mode(),
+        }
+    }
+
+    /// Puts the editor's text in the cell (or every selected cell) and
+    /// moves on. A formula that doesn't parse stays in the editor, with
+    /// Excel's message. Whether the edit ended.
+    fn commit(&mut self, how: Commit) -> bool {
+        let Some(editor) = &self.editor else {
+            return true;
+        };
+        let input = editor.input();
+        let cell = editor.cell();
+        if editor.is_formula()
+            && let Some(why) = self
+                .workbook
+                .engine()
+                .formula_error(self.sheet, cell.row, cell.col, &input)
+        {
+            log::info!("formula {input:?} rejected: {why}");
+            self.alerts.push_back(Alert::FormulaProblem);
+            self.hide_editor = false;
+            return false;
+        }
+        self.editor = None;
+        self.hide_editor = false;
+        if how == Commit::Fill {
+            self.fill(cell, &input);
+        } else {
+            let current = self
+                .workbook
+                .engine()
+                .content(self.sheet, cell.row, cell.col);
+            if current.as_deref() != Ok(input.as_str()) {
+                self.run(Box::new(SetCells::typing(
+                    self.sheet, cell.row, cell.col, input,
+                )));
+            }
+        }
+        match how {
+            Commit::Advance(step) => self.advance(step),
+            Commit::Arrow(dir, shift) => {
+                self.tab_origin = None;
+                let (rows, cols) = step_of(dir);
+                if shift {
+                    self.selection.extend_by(rows, cols);
+                } else {
+                    self.selection.move_by(rows, cols);
+                }
+            }
+            Commit::Fill | Commit::Stay => {}
+        }
+        let target = if matches!(how, Commit::Arrow(_, true)) {
+            self.selection.focus()
+        } else {
+            self.selection.active()
+        };
+        self.reveal(target);
+        true
+    }
+
+    /// Ctrl+Enter: `input`, written for `from`, in every selected cell,
+    /// its relative references shifted for each.
+    fn fill(&mut self, from: CellRef, input: &str) {
+        let total: u64 = self.selection.ranges().iter().map(|r| r.cell_count()).sum();
+        if total > MAX_FILL_CELLS {
+            self.message = Some(format!(
+                "Ctrl+Enter fills at most {MAX_FILL_CELLS} cells; only {from} was filled."
+            ));
+            self.run(Box::new(SetCells::typing(
+                self.sheet,
+                from.row,
+                from.col,
+                input.to_owned(),
+            )));
+            return;
+        }
+        // Blocks may overlap: each cell once.
+        let mut seen = HashSet::new();
+        let mut cells = Vec::new();
+        for r in self.selection.ranges() {
+            for row in r.top..=r.bottom {
+                for col in r.left..=r.right {
+                    if seen.insert((row, col)) {
+                        cells.push((row, col));
+                    }
+                }
+            }
+        }
+        let mut inputs = Vec::with_capacity(cells.len());
+        for &(row, col) in &cells {
+            let shifted = self.workbook.engine_mut().shift_input(
+                self.sheet,
+                input,
+                (from.row, from.col),
+                (row, col),
+            );
+            inputs.push(shifted.unwrap_or_else(|err| {
+                log::warn!("could not shift {input:?} to R{row}C{col}: {err}");
+                input.to_owned()
+            }));
+        }
+        self.run(Box::new(SetCells::each(self.sheet, cells, inputs)));
+    }
+
+    /// Enter or Tab: the next cell inside the selection. After Tabs from a
+    /// single cell, Enter goes to the next row of the column they started
+    /// from.
+    pub(crate) fn advance(&mut self, step: Advance) {
+        let active = self.selection.active();
+        let single = self.selection.ranges().len() == 1 && self.selection.last().is_single_cell();
+        match step {
+            Advance::Right | Advance::Left if single => {
+                self.tab_origin.get_or_insert(active.col);
+            }
+            Advance::Down if single => {
+                if let Some(col) = self.tab_origin.take() {
+                    let row = (active.row + 1).min(fs_calc::MAX_ROWS);
+                    self.selection.select_cell(CellRef { row, col });
+                    return;
+                }
+            }
+            _ => self.tab_origin = None,
+        }
+        self.selection.advance(step);
+    }
+
+    /// Delete: clears the contents of the selected cells.
+    pub(crate) fn clear_contents(&mut self) {
+        let mut seen = HashSet::new();
+        let mut cells = Vec::new();
+        for r in self.selection.ranges() {
+            let area = CellArea {
+                top: r.top,
+                left: r.left,
+                bottom: r.bottom,
+                right: r.right,
+            };
+            match self.workbook.engine().filled_cells(self.sheet, area) {
+                Ok(found) => cells.extend(found.into_iter().filter(|&c| seen.insert(c))),
+                Err(err) => {
+                    self.message = Some(format!("Clear failed: {err}"));
+                    return;
+                }
+            }
+        }
+        if !cells.is_empty() {
+            self.run(Box::new(SetCells::clear(self.sheet, cells)));
+        }
+    }
+
+    // ----- The pointer while editing -------------------------------------
+
+    /// A press on the grid: points while a formula takes a reference,
+    /// else commits the edit first; a double-click on a cell edits it.
+    fn press_cell(&mut self, x: f64, y: f64, mods: Mods, clicks: u32) {
+        let vp = self.fitted_viewport();
+        let hit = self.layout.hit(&vp, x, y);
+        if let Some(editor) = &mut self.editor {
+            if let Hit::Cell { row, col } = hit
+                && editor.can_point()
+            {
+                let cell = CellRef { row, col };
+                match editor.pointed() {
+                    Some(p) if mods.shift => editor.point_to(p.anchor, cell),
+                    _ => editor.point_to(cell, cell),
+                }
+                self.pointer = (x, y);
+                self.drag = Some(Drag::Point);
+                self.push += 1;
+                return;
+            }
+            if !self.commit(Commit::Stay) {
+                return;
+            }
+        }
+        self.press(x, y, mods, clicks);
+        if clicks >= 2 && matches!(hit, Hit::Cell { .. }) && !mods.shift && !mods.ctrl {
+            self.drag = None;
+            self.start_edit(false);
+        }
+    }
+
+    /// A pointing drag reaches the cell under the pointer.
+    pub(crate) fn point_to_pointer(&mut self) {
+        let (row, col) = self.cell_at_pointer();
+        if let Some(editor) = &mut self.editor
+            && let Some(p) = editor.pointed()
+        {
+            let cell = CellRef { row, col };
+            if p.focus != cell {
+                editor.point_to(p.anchor, cell);
+                self.push += 1;
+            }
+        }
+    }
+
+    // ----- The name box --------------------------------------------------
+
+    /// Return in the name box: selects the cell or range typed.
+    fn go_to(&mut self, text: &str) {
+        match CellRange::parse(text) {
+            Ok(range) => {
+                self.tab_origin = None;
+                let corner = CellRef {
+                    row: range.top,
+                    col: range.left,
+                };
+                self.selection.select_range(range, corner);
+                self.reveal(corner);
+            }
+            Err(_) => self.alerts.push_back(Alert::InvalidReference),
+        }
+    }
+
+    // ----- Where the editor goes -----------------------------------------
+
+    /// Where the in-cell editor shows: over the edited cell, wider as its
+    /// text grows (up to the view's right edge) and taller with its lines.
+    /// Off the view when the cell is scrolled away (it keeps the
+    /// keyboard).
+    pub fn editor_rect(&self) -> Option<EditorRect> {
+        let editor = self.editor.as_ref()?;
+        let cell = editor.cell();
+        let vp = self.fitted_viewport();
+        let shown = |lines: fs_render::Span, i: u32| lines.lines().find(|l| l.index == i).copied();
+        let (Some(row), Some(col)) = (
+            shown(self.layout.visible_rows(&vp), cell.row),
+            shown(self.layout.visible_cols(&vp), cell.col),
+        ) else {
+            return Some(EditorRect {
+                x: -10_000.0,
+                y: -10_000.0,
+                w: 100.0,
+                h: LINE_HEIGHT,
+            });
+        };
+        let text_w = editor
+            .text()
+            .split('\n')
+            .map(|line| (self.measure)(CELL_FONT, line))
+            .fold(0.0_f64, f64::max);
+        let lines = editor.text().split('\n').count().max(1) as f64;
+        let room = (vp.width - col.pos).max(col.size);
+        let w = (text_w + 2.0 * EDITOR_PADDING + 8.0).clamp(col.size, room);
+        let h = (lines * LINE_HEIGHT)
+            .max(row.size)
+            .min((vp.height - row.pos).max(row.size));
+        Some(EditorRect {
+            x: col.pos,
+            y: row.pos,
+            w,
+            h,
+        })
+    }
+}
+
+/// The (rows, cols) step of an arrow.
+fn step_of(dir: Direction) -> (i64, i64) {
+    match dir {
+        Direction::Up => (-1, 0),
+        Direction::Down => (1, 0),
+        Direction::Left => (0, -1),
+        Direction::Right => (0, 1),
+    }
+}
+
+/// Where the caret most likely is after the text box went from `old` to
+/// `new` (typing, deleting, pasting): after what was inserted. The text
+/// box reports the true selection right after.
+fn caret_after_change(old: &str, new: &str) -> (usize, usize) {
+    let old: Vec<char> = old.chars().collect();
+    let new: Vec<char> = new.chars().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let caret = new.len() - suffix;
+    (caret, caret)
+}
+
+/// Character offset `chars` of `text` in UTF-16 units (what text boxes
+/// count in).
+pub fn utf16_of(text: &str, chars: usize) -> u32 {
+    let units: usize = text.chars().take(chars).map(char::len_utf16).sum();
+    u32::try_from(units).unwrap_or(u32::MAX)
+}
+
+/// UTF-16 offset `units` of `text` in characters.
+pub fn chars_of(text: &str, units: u32) -> usize {
+    let mut seen = 0usize;
+    let units = units as usize;
+    for (i, c) in text.chars().enumerate() {
+        if seen >= units {
+            return i;
+        }
+        seen += c.len_utf16();
+    }
+    text.chars().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_calc::{Engine, IronCalcEngine};
+    use fs_core::navigation::Direction;
+    use fs_core::{EditMode, Workbook};
+
+    /// Every character 7 points wide.
+    fn fake_measure(_font: &str, text: &str) -> f64 {
+        7.0 * text.chars().count() as f64
+    }
+
+    fn model(inputs: &[(u32, u32, &str)]) -> GridModel {
+        let mut engine = match IronCalcEngine::new_empty() {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        };
+        for &(row, col, text) in inputs {
+            assert_eq!(engine.set_input(0, row, col, text), Ok(()));
+        }
+        let mut wb = Workbook::from_engine(Box::new(engine));
+        wb.recalculate();
+        let mut m = GridModel::new(wb, 0, fake_measure);
+        m.input(Input::Resize(1000.0, 600.0));
+        m
+    }
+
+    /// Runs the waiting recalculations as the view would, on this thread.
+    fn settle(m: &mut GridModel) {
+        while let Some(job) = m.take_job() {
+            m.finish_recalc(job.run());
+        }
+    }
+
+    fn c(row: u32, col: u32) -> CellRef {
+        CellRef { row, col }
+    }
+
+    fn shown(m: &GridModel, row: u32, col: u32) -> String {
+        m.workbook
+            .engine()
+            .display_value(0, row, col)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn content(m: &GridModel, row: u32, col: u32) -> String {
+        m.workbook
+            .engine()
+            .content(0, row, col)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn typed(m: &mut GridModel, text: &str) {
+        m.input(Input::Type(text.to_owned()));
+    }
+
+    fn edit(m: &mut GridModel, k: EditKey) {
+        m.input(Input::EditKey(k));
+    }
+
+    /// The middle of a cell in view points.
+    fn at(m: &GridModel, row: u32, col: u32) -> (f64, f64) {
+        let vp = m.fitted_viewport();
+        let x = m.layout.col_pos(&vp, col) + 5.0;
+        let y = m.layout.row_pos(&vp, row) + 5.0;
+        (x, y)
+    }
+
+    fn click(m: &mut GridModel, row: u32, col: u32, clicks: u32) {
+        let (x, y) = at(m, row, col);
+        m.input(Input::Press {
+            x,
+            y,
+            mods: Mods::default(),
+            clicks,
+        });
+        m.input(Input::Release(x, y));
+    }
+
+    #[test]
+    fn typing_commits_moves_down_and_recalculates() {
+        let mut m = model(&[(1, 2, "=A1*3")]);
+        typed(&mut m, "4");
+        typed(&mut m, "2");
+        assert_eq!(m.status(), "Enter");
+        assert_eq!(m.formula_bar_text(), "42");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.editor.is_none());
+        assert_eq!(m.selection.active(), c(2, 1));
+        // The first recalculation goes to a worker; input waits for it.
+        assert!(m.is_busy());
+        typed(&mut m, "x");
+        assert!(m.editor.is_none(), "held while the engine is out");
+        settle(&mut m);
+        assert_eq!(shown(&m, 1, 1), "42");
+        assert_eq!(shown(&m, 1, 2), "126");
+        // The held typing replayed: editing A2 now.
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("x"));
+        assert_eq!(m.editor.as_ref().map(|e| e.cell()), Some(c(2, 1)));
+        // Quick recalculations then run inline.
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(!m.is_busy());
+        assert_eq!(shown(&m, 2, 1), "x");
+    }
+
+    #[test]
+    fn undo_and_redo_go_through_recalculation() {
+        let mut m = model(&[(1, 2, "=A1+1")]);
+        typed(&mut m, "5");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert_eq!(shown(&m, 1, 2), "6");
+        m.input(Input::Key(GridKey::Undo, Mods::default()));
+        settle(&mut m);
+        assert_eq!(shown(&m, 1, 2), "1");
+        m.input(Input::Key(GridKey::Redo, Mods::default()));
+        settle(&mut m);
+        assert_eq!(shown(&m, 1, 2), "6");
+    }
+
+    #[test]
+    fn escape_cancels_and_f2_edits_the_content() {
+        let mut m = model(&[(1, 1, "=1+2")]);
+        typed(&mut m, "zz");
+        edit(&mut m, EditKey::Cancel);
+        assert!(m.editor.is_none());
+        assert_eq!(content(&m, 1, 1), "=1+2");
+        m.input(Input::Key(GridKey::StartEdit, Mods::default()));
+        let editor = m.editor.as_ref().map(|e| (e.text().to_owned(), e.mode()));
+        assert_eq!(editor, Some(("=1+2".to_owned(), EditMode::Edit)));
+        assert_eq!(m.status(), "Edit");
+        edit(&mut m, EditKey::ToggleMode);
+        assert_eq!(m.status(), "Enter");
+    }
+
+    #[test]
+    fn a_bad_formula_stays_in_the_editor() {
+        let mut m = model(&[]);
+        typed(&mut m, "=1+");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert_eq!(m.alerts.pop_front(), Some(Alert::FormulaProblem));
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=1+"));
+        assert_eq!(m.selection.active(), c(1, 1));
+        assert_eq!(content(&m, 1, 1), "");
+        // Unclosed parentheses are closed, as Excel does.
+        m.input(Input::EditorText {
+            text: "=SUM(1,2".to_owned(),
+        });
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert_eq!(content(&m, 1, 1), "=SUM(1,2)");
+        assert_eq!(shown(&m, 1, 1), "3");
+    }
+
+    #[test]
+    fn error_values_show() {
+        let mut m = model(&[]);
+        for (text, want) in [
+            ("=1/0", "#DIV/0!"),
+            ("=NOSUCH(1)", "#NAME?"),
+            ("=SQRT(-1)", "#NUM!"),
+            ("=1+\"a\"", "#VALUE!"),
+        ] {
+            typed(&mut m, text);
+            edit(&mut m, EditKey::Commit(Advance::Up));
+            settle(&mut m);
+            assert_eq!(shown(&m, 1, 1), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_circular_reference_warns_once_and_shows_in_the_status_bar() {
+        let mut m = model(&[(1, 2, "=A1")]);
+        typed(&mut m, "=B1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert_eq!(m.alerts.pop_front(), Some(Alert::Circular));
+        assert_eq!(shown(&m, 1, 1), "0");
+        assert!(
+            m.status().contains("Circular References: "),
+            "{}",
+            m.status()
+        );
+        // Another edit elsewhere doesn't warn again.
+        typed(&mut m, "7");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert!(m.alerts.is_empty());
+    }
+
+    #[test]
+    fn clicking_a_cell_while_typing_a_formula_points() {
+        let mut m = model(&[(3, 2, "10")]);
+        typed(&mut m, "=");
+        click(&mut m, 3, 2, 1);
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=B3"));
+        assert_eq!(m.status(), "Point");
+        assert_eq!(m.selection.active(), c(1, 1), "the selection stays");
+        // Dragging extends the reference.
+        let (x, y) = at(&m, 3, 2);
+        m.input(Input::Press {
+            x,
+            y,
+            mods: Mods::default(),
+            clicks: 1,
+        });
+        let (x, y) = at(&m, 4, 3);
+        m.input(Input::DragTo(x, y));
+        m.input(Input::Release(x, y));
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=B3:C4"));
+        let refs = m.selection_view().refs;
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].pointed);
+        // An operator ends pointing; a click now commits and selects.
+        m.input(Input::EditorText {
+            text: "=B3:C4)".to_owned(),
+        });
+        edit(&mut m, EditKey::ToggleMode);
+        click(&mut m, 5, 5, 1);
+        assert_eq!(m.alerts.pop_front(), Some(Alert::FormulaProblem));
+        m.input(Input::EditorText {
+            text: "=SUM(B3:C4)".to_owned(),
+        });
+        click(&mut m, 5, 5, 1);
+        settle(&mut m);
+        assert!(m.editor.is_none());
+        assert_eq!(content(&m, 1, 1), "=SUM(B3:C4)");
+        assert_eq!(shown(&m, 1, 1), "10");
+        assert_eq!(m.selection.active(), c(5, 5));
+    }
+
+    #[test]
+    fn arrows_point_in_enter_mode_and_f4_cycles() {
+        let mut m = model(&[]);
+        m.input(Input::Key(
+            GridKey::Nav(fs_core::navigation::NavKey::Arrow(Direction::Down)),
+            Mods::default(),
+        ));
+        typed(&mut m, "=");
+        edit(&mut m, EditKey::Arrow(Direction::Up, false));
+        edit(&mut m, EditKey::Arrow(Direction::Right, true));
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=A1:B1"));
+        edit(&mut m, EditKey::CycleReference);
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=$A$1:$B$1"));
+        // In Enter mode without a formula, an arrow commits and moves.
+        edit(&mut m, EditKey::Cancel);
+        typed(&mut m, "hi");
+        edit(&mut m, EditKey::Arrow(Direction::Right, false));
+        settle(&mut m);
+        assert_eq!(content(&m, 2, 1), "hi");
+        assert_eq!(m.selection.active(), c(2, 2));
+    }
+
+    #[test]
+    fn ctrl_enter_fills_the_selection_shifting_references() {
+        let mut m = model(&[(1, 1, "1"), (2, 1, "2"), (3, 1, "3")]);
+        click(&mut m, 1, 2, 1);
+        m.input(Input::Key(
+            GridKey::Nav(fs_core::navigation::NavKey::Arrow(Direction::Down)),
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        ));
+        m.input(Input::Key(
+            GridKey::Nav(fs_core::navigation::NavKey::Arrow(Direction::Down)),
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        ));
+        typed(&mut m, "=A1*10");
+        edit(&mut m, EditKey::Fill);
+        settle(&mut m);
+        assert_eq!(content(&m, 3, 2), "=A3*10");
+        assert_eq!(
+            (shown(&m, 1, 2), shown(&m, 2, 2), shown(&m, 3, 2)),
+            ("10".to_owned(), "20".to_owned(), "30".to_owned())
+        );
+        // One undo takes the whole fill back.
+        m.input(Input::Key(GridKey::Undo, Mods::default()));
+        settle(&mut m);
+        assert_eq!(content(&m, 3, 2), "");
+    }
+
+    #[test]
+    fn enter_and_tab_move_like_excel() {
+        let mut m = model(&[]);
+        for text in ["a", "b"] {
+            typed(&mut m, text);
+            edit(&mut m, EditKey::Commit(Advance::Right));
+        }
+        typed(&mut m, "c");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert_eq!(content(&m, 1, 3), "c");
+        // Back to the column the Tabs started from.
+        assert_eq!(m.selection.active(), c(2, 1));
+        edit(&mut m, EditKey::Commit(Advance::Up));
+        m.input(Input::Key(GridKey::Advance(Advance::Up), Mods::default()));
+        assert_eq!(m.selection.active(), c(1, 1));
+    }
+
+    #[test]
+    fn delete_and_backspace() {
+        let mut m = model(&[(1, 1, "1"), (2, 1, "=A1+1"), (1, 2, "x")]);
+        m.input(Input::NameBox("A1:B2".to_owned()));
+        m.input(Input::Key(GridKey::Delete, Mods::default()));
+        settle(&mut m);
+        assert_eq!(
+            (content(&m, 1, 1), content(&m, 2, 1)),
+            (String::new(), String::new())
+        );
+        m.input(Input::Key(GridKey::Undo, Mods::default()));
+        settle(&mut m);
+        assert_eq!(shown(&m, 2, 1), "2");
+        // Backspace edits the active cell from empty.
+        m.input(Input::Key(GridKey::Backspace, Mods::default()));
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some(""));
+        assert_eq!(m.status(), "Enter");
+    }
+
+    #[test]
+    fn the_name_box_selects_or_complains() {
+        let mut m = model(&[]);
+        m.input(Input::NameBox("c5:d9".to_owned()));
+        assert_eq!(m.selection.active(), c(5, 3));
+        assert_eq!(m.selection.last().cell_count(), 10);
+        assert_eq!(m.name_box(), "C5");
+        m.input(Input::NameBox("nonsense!".to_owned()));
+        assert_eq!(m.alerts.pop_front(), Some(Alert::InvalidReference));
+    }
+
+    #[test]
+    fn the_formula_bar_edits_the_active_cell() {
+        let mut m = model(&[(1, 1, "=2*3")]);
+        assert_eq!(m.formula_bar_text(), "=2*3");
+        let push = m.push;
+        m.input(Input::EditorFocus { formula_bar: true });
+        assert!(m.editor.as_ref().is_some_and(|e| e.in_formula_bar()));
+        assert_eq!(m.push, push, "the click placed the caret");
+        m.input(Input::EditorText {
+            text: "=2*4".to_owned(),
+        });
+        edit(&mut m, EditKey::Accept);
+        settle(&mut m);
+        assert_eq!(shown(&m, 1, 1), "8");
+        assert_eq!(m.selection.active(), c(1, 1), "the check mark stays");
+    }
+
+    #[test]
+    fn the_editor_sits_on_its_cell_and_grows() {
+        let mut m = model(&[]);
+        click(&mut m, 2, 2, 2);
+        let Some(r) = m.editor_rect() else {
+            panic!("editing")
+        };
+        let vp = m.fitted_viewport();
+        assert_eq!(
+            (r.x, r.y),
+            (m.layout.col_pos(&vp, 2), m.layout.row_pos(&vp, 2))
+        );
+        assert_eq!(r.w, m.layout.cols.size(2));
+        m.input(Input::EditorText {
+            text: "a much longer text than fits\nand a second line".to_owned(),
+        });
+        let Some(wider) = m.editor_rect() else {
+            panic!("editing")
+        };
+        assert!(wider.w > r.w);
+        assert_eq!(wider.h, 2.0 * LINE_HEIGHT);
+    }
+
+    #[test]
+    fn input_waits_in_order_while_recalculating() {
+        let mut m = model(&[]);
+        typed(&mut m, "1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.workbook.is_calculating());
+        // The view still shows the grid as it was.
+        assert!(!m.scene().items.is_empty());
+        typed(&mut m, "2");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.hide_editor);
+        m.input(Input::Resize(800.0, 500.0));
+        assert_eq!(m.viewport.width, 800.0, "a resize doesn't wait");
+        settle(&mut m);
+        assert!(!m.is_busy());
+        assert!(!m.hide_editor);
+        assert_eq!(
+            (content(&m, 1, 1), content(&m, 2, 1)),
+            ("1".to_owned(), "2".to_owned())
+        );
+        assert_eq!(m.selection.active(), c(3, 1));
+    }
+
+    #[test]
+    fn caret_follows_typing() {
+        assert_eq!(caret_after_change("=A1", "=A1+"), (4, 4));
+        assert_eq!(caret_after_change("=A1+B2", "=A1B2"), (3, 3));
+        assert_eq!(caret_after_change("abc", "aXbc"), (2, 2));
+        assert_eq!(utf16_of("a😀b", 2), 3);
+        assert_eq!(chars_of("a😀b", 3), 2);
+        assert_eq!(chars_of("ab", 9), 2);
+    }
+}

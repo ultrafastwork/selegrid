@@ -49,6 +49,9 @@ pub enum Role {
     FrozenLine,
     /// The guide line while resizing a row or column.
     ResizeGuide,
+    /// The outline of a reference in the formula being edited: one of a
+    /// few colors, by its order in the formula.
+    Reference(u8),
 }
 
 /// How a text sits horizontally on its `x`.
@@ -169,6 +172,18 @@ impl Block {
 pub struct SelectionView {
     pub blocks: Vec<Block>,
     pub active: (u32, u32),
+    /// The references of the formula being edited, outlined in color.
+    pub refs: Vec<RefOutline>,
+}
+
+/// A reference of the formula being edited, as the grid outlines it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefOutline {
+    pub block: Block,
+    /// Its color, by its order in the formula.
+    pub color: u8,
+    /// The one being pointed at (drawn thicker).
+    pub pointed: bool,
 }
 
 /// A row or column being resized: where its far edge is now.
@@ -547,6 +562,15 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
             width: 1.0,
         });
     }
+    for r in &selection.refs {
+        if let Some(rect) = block_rect(&r.block, pane) {
+            items.push(Item::Outline {
+                rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
+                role: Role::Reference(r.color),
+                width: if r.pointed { 2.0 } else { 1.0 },
+            });
+        }
+    }
 }
 
 /// How a header line relates to the selection.
@@ -768,6 +792,7 @@ mod tests {
                 right: col,
             }],
             active: (row, col),
+            refs: Vec::new(),
         }
     }
 
@@ -844,6 +869,7 @@ mod tests {
                 right: 3,
             }],
             active: (2, 2),
+            refs: Vec::new(),
         };
         let scene = build(&layout(), &vp(), &mut cells, &sel, None);
         let tints: Vec<Rect> = scene
@@ -886,6 +912,7 @@ mod tests {
                 right: 2,
             }],
             active: (1, 2),
+            refs: Vec::new(),
         };
         let scene = build(&layout(), &vp(), &mut cells, &sel, None);
         let header_text = |label: &str| {
@@ -941,6 +968,50 @@ mod tests {
             .filter(|i| matches!(i, Item::PopClip))
             .count();
         assert_eq!(clips, pops);
+    }
+
+    #[test]
+    fn formula_references_are_outlined() {
+        let mut cells = Cells::new(&[]);
+        let mut sel = one_cell(1, 1);
+        let block = Block {
+            top: 2,
+            left: 2,
+            bottom: 3,
+            right: 3,
+        };
+        sel.refs = vec![
+            RefOutline {
+                block,
+                color: 0,
+                pointed: false,
+            },
+            RefOutline {
+                block: Block {
+                    top: 5_000,
+                    left: 1,
+                    bottom: 5_000,
+                    right: 1,
+                },
+                color: 1,
+                pointed: true,
+            },
+        ];
+        let scene = build(&layout(), &vp(), &mut cells, &sel, None);
+        let outlines: Vec<(Role, f64)> = scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Outline {
+                    role: role @ Role::Reference(_),
+                    width,
+                    ..
+                } => Some((*role, *width)),
+                _ => None,
+            })
+            .collect();
+        // The second is off screen.
+        assert_eq!(outlines, vec![(Role::Reference(0), 1.0)]);
     }
 
     #[test]

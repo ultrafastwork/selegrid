@@ -134,6 +134,18 @@ impl SetCells {
         Self::same("Typing", sheet, cells, input)
     }
 
+    /// Each cell its own input (Ctrl+Enter with a formula, whose relative
+    /// references shift from cell to cell). `inputs` has one per cell.
+    pub fn each(sheet: u32, cells: Vec<(u32, u32)>, inputs: Vec<String>) -> Self {
+        Self {
+            sheet,
+            label: "Typing",
+            cells,
+            inputs,
+            old: Vec::new(),
+        }
+    }
+
     /// Clears the contents of cells, keeping their format (Delete).
     pub fn clear(sheet: u32, cells: Vec<(u32, u32)>) -> Self {
         Self::same("Clear", sheet, cells, String::new())

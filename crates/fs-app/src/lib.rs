@@ -14,6 +14,7 @@ use nsh_core::element::desktop::{quit, window as app_window};
 use nsh_core::prelude::*;
 
 pub mod bench;
+pub mod editing;
 pub mod grid;
 pub mod model;
 pub mod paint;
@@ -138,6 +139,7 @@ pub fn App() -> impl IntoElement {
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
             .child(toolbar(grid))
+            .child(grid.formula_bar())
             .child(grid.view())
             .child(status_bar(grid))
     })
@@ -167,7 +169,7 @@ fn toolbar(grid: Grid) -> impl IntoElement {
                 .rounded(px(4.0))
                 .hover(|s| s.bg(theme().accent))
                 .on_press(move || {
-                    grid.update(|m| m.toggle_freeze());
+                    grid.send(editing::Input::ToggleFreeze);
                     grid.focus.focus();
                 })
                 .child(text(move || SharedString::from(label())).text_sm()),

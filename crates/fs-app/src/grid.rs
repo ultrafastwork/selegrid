@@ -1,13 +1,21 @@
 //! The grid view: one canvas that draws the visible cells, headers and
-//! selection, and forwards the pointer, wheel and keys to [`GridModel`].
+//! selection, the in-cell editor over it, and the formula bar above. Input
+//! goes to [`GridModel::input`]; this file only translates events, moves
+//! the keyboard focus, runs recalculations on a worker thread and shows the
+//! model's dialogs.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use fs_core::navigation::{Direction, NavKey};
-use nsh_core::keymap::Keystroke;
+use fs_core::{Advance, EditMode, RecalcJob};
+use nsh_base::{alert_dialog, theme};
+use nsh_core::ScrollbarSetting;
+use nsh_core::element::input;
+use nsh_core::keymap::{Keystroke, OverFocused, When};
 use nsh_core::prelude::*;
 
+use crate::editing::{CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{Palette, painter};
 
@@ -17,8 +25,8 @@ pub fn measure(font: &str, text: &str) -> f64 {
 }
 
 /// The grid's state in the reactive system: the model, a counter bumped on
-/// every change (the canvas and status bar read it to draw again), the
-/// pointer's shape and the handle that focuses the canvas.
+/// every change (what draws reads it to draw again), the pointer's shape,
+/// the handles of the canvas and the two text boxes, and running tasks.
 #[derive(Clone, Copy)]
 pub struct Grid {
     pub model: Stored<GridModel>,
@@ -26,11 +34,28 @@ pub struct Grid {
     cursor: Signal<Cursor>,
     /// The running drag auto-scroll, if any (dropping it stops it).
     auto_scroll: Stored<Option<Spawned<()>>>,
+    /// The canvas, which has the keyboard while no cell is edited.
     pub focus: ElementRef,
+    /// The in-cell editor.
+    pub cell_input: ElementRef,
+    /// The formula bar's text box.
+    pub bar_input: ElementRef,
+    /// The editor was showing after the last change.
+    editing: Stored<bool>,
+    /// The model's `push` the text boxes have.
+    pushed: Stored<u64>,
+    /// The recalculations running on a worker thread, one after another.
+    recalc: Stored<Option<Spawned<()>>>,
+    recalc_running: Stored<bool>,
+    /// Redraws the status bar when a recalculation takes long.
+    hint: Stored<Option<Spawned<()>>>,
+    /// The dialogs shown one after another.
+    alerts: Stored<Option<Spawned<()>>>,
+    alert_open: Stored<bool>,
 }
 
-/// The keys the grid takes before the platform's own defaults (focus moves,
-/// the Alt menu). Others, such as Alt+F4, keep their usual meaning.
+/// The keys the canvas takes before the platform's own defaults (focus
+/// moves, the Alt menu). Others, such as Alt+F4, keep their usual meaning.
 fn captured_keys() -> KeyCapture {
     let mut names: Vec<String> = Vec::new();
     for key in [
@@ -45,10 +70,20 @@ fn captured_keys() -> KeyCapture {
         "alt+pagedown",
         "alt+shift+pageup",
         "alt+shift+pagedown",
+        "ctrl+a",
+        "space",
+        "shift+space",
+        "ctrl+space",
+        "ctrl+z",
+        "ctrl+y",
+        "enter",
+        "shift+enter",
+        "tab",
+        "shift+tab",
+        "f2",
+        "delete",
+        "backspace",
     ] {
-        names.push(key.to_owned());
-    }
-    for key in ["ctrl+a", "shift+space", "ctrl+space", "ctrl+z", "ctrl+y"] {
         names.push(key.to_owned());
     }
     let keys: Arc<[Keystroke]> = names
@@ -64,10 +99,13 @@ fn captured_keys() -> KeyCapture {
     KeyCapture::Keys(keys)
 }
 
-/// The grid key for a key event, if the grid uses it.
-fn grid_key(e: &KeyEvent) -> Option<GridKey> {
+/// What a key on the canvas means, if anything.
+fn canvas_input(e: &KeyEvent) -> Option<Input> {
     let m = e.modifiers;
-    let nav = |k| Some(GridKey::Nav(k));
+    let mods = mods_of(m);
+    let key = |k| Some(Input::Key(k, mods));
+    let nav = |k| key(GridKey::Nav(k));
+    let plain = !m.ctrl && !m.alt;
     match e.key.as_ref() {
         "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
         "ArrowDown" => nav(NavKey::Arrow(Direction::Down)),
@@ -77,13 +115,28 @@ fn grid_key(e: &KeyEvent) -> Option<GridKey> {
         "End" => nav(NavKey::End),
         "PageUp" => nav(NavKey::PageUp),
         "PageDown" => nav(NavKey::PageDown),
-        " " if m.shift && !m.ctrl => Some(GridKey::WholeRows),
-        " " if m.ctrl && !m.shift => Some(GridKey::WholeCols),
+        // Typed characters come through `on_key_char`, but not a space.
+        " " if plain && !m.shift => Some(Input::Type(" ".to_owned())),
+        " " if m.shift && !m.ctrl => key(GridKey::WholeRows),
+        " " if m.ctrl && !m.shift => key(GridKey::WholeCols),
+        "Enter" if plain => key(GridKey::Advance(if m.shift {
+            Advance::Up
+        } else {
+            Advance::Down
+        })),
+        "Tab" if plain => key(GridKey::Advance(if m.shift {
+            Advance::Left
+        } else {
+            Advance::Right
+        })),
+        "F2" if plain && !m.shift => key(GridKey::StartEdit),
+        "Delete" if plain && !m.shift => key(GridKey::Delete),
+        "Backspace" if plain && !m.shift => key(GridKey::Backspace),
         _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
             // By the physical key, as Excel does on other layouts.
-            "KeyA" => Some(GridKey::SelectAll),
-            "KeyZ" => Some(GridKey::Undo),
-            "KeyY" => Some(GridKey::Redo),
+            "KeyA" => key(GridKey::SelectAll),
+            "KeyZ" => key(GridKey::Undo),
+            "KeyY" => key(GridKey::Redo),
             _ => None,
         },
         _ => None,
@@ -102,6 +155,21 @@ fn point(p: Point<Points>) -> (f64, f64) {
     (f64::from(p.x.0), f64::from(p.y.0))
 }
 
+/// Binds `keystroke` while the current owner lives, in text boxes too and
+/// ahead of their own use of it.
+fn bind(keystroke: &str, handler: impl Fn() + 'static) {
+    on_key_with(
+        keystroke,
+        KeyOptions {
+            when: When::Always,
+            over_focused: OverFocused::Always,
+            repeat: true,
+            ..KeyOptions::default()
+        },
+        move |_| handler(),
+    );
+}
+
 impl Grid {
     pub fn new(model: GridModel) -> Self {
         Self {
@@ -110,14 +178,30 @@ impl Grid {
             cursor: signal(Cursor::Default),
             auto_scroll: stored(None),
             focus: element_ref(),
+            cell_input: element_ref(),
+            bar_input: element_ref(),
+            editing: stored(false),
+            pushed: stored(0),
+            recalc: stored(None),
+            recalc_running: stored(false),
+            hint: stored(None),
+            alerts: stored(None),
+            alert_open: stored(false),
         }
     }
 
-    /// Changes the model and draws again.
+    /// Changes the model and draws again, then follows up: a recalculation
+    /// to run, the keyboard focus, the editor's selection, dialogs.
     pub fn update<R>(&self, f: impl FnOnce(&mut GridModel) -> R) -> R {
         let result = self.model.with(f);
         self.revision.update(|r| *r = r.wrapping_add(1));
+        self.follow_up(false);
         result
+    }
+
+    /// Hands input to the model.
+    pub fn send(&self, input: Input) {
+        self.update(|m| m.input(input));
     }
 
     /// Reads the model; call inside a reactive closure that should rerun
@@ -125,6 +209,112 @@ impl Grid {
     pub fn read<R>(&self, f: impl FnOnce(&GridModel) -> R) -> R {
         self.revision.get();
         self.model.with(|m| f(m))
+    }
+
+    /// The text box the editor types in.
+    fn editor_input(self, in_bar: bool) -> ElementRef {
+        if in_bar {
+            self.bar_input
+        } else {
+            self.cell_input
+        }
+    }
+
+    /// After a change: starts a waiting recalculation, gives the keyboard
+    /// to the editor (or back to the canvas), copies a selection the model
+    /// set into the text box, and shows the next dialog. `refocus`: put the
+    /// focus back in the editor even if it was there (a press on the canvas
+    /// took it).
+    fn follow_up(self, refocus: bool) {
+        if !self.recalc_running.with(|r| *r)
+            && let Some(job) = self.model.with(|m| m.take_job())
+        {
+            self.run_recalc(job);
+        }
+        let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
+            Some(e) if !m.hide_editor => {
+                let (a, c) = e.selection();
+                let (a, c) = (utf16_of(e.text(), a), utf16_of(e.text(), c));
+                (true, e.in_formula_bar(), m.push, (a.min(c), a.max(c)))
+            }
+            _ => (false, false, m.push, (0, 0)),
+        });
+        let was = self.editing.with(|e| std::mem::replace(e, shown));
+        let target = self.editor_input(in_bar);
+        if shown && (!was || refocus) {
+            target.focus();
+        } else if !shown && was {
+            self.focus.focus();
+        }
+        if shown && self.pushed.with(|p| std::mem::replace(p, push)) != push {
+            target.set_selection(range.0, range.1);
+        }
+        self.show_alerts();
+    }
+
+    /// Runs `job` on a worker thread, then the recalculations that the
+    /// input waiting for it starts.
+    fn run_recalc(self, job: RecalcJob) {
+        let grid = self;
+        self.recalc_running.replace(true);
+        self.recalc.replace(Some(spawn(async move {
+            let mut job = job;
+            loop {
+                grid.hint
+                    .replace(Some(set_timeout(CALCULATING_HINT, move || {
+                        grid.revision.update(|r| *r = r.wrapping_add(1));
+                    })));
+                match blocking(move || job.run()).await {
+                    Ok(done) => grid.update(|m| m.finish_recalc(done)),
+                    Err(err) => {
+                        // `run` catches panics, so this is a shutdown; the
+                        // engine is gone with the worker.
+                        log::error!("the recalculation worker ended: {err}");
+                        grid.update(|m| {
+                            m.message = Some(format!("Recalculation stopped: {err}"));
+                        });
+                        break;
+                    }
+                }
+                match grid.model.with(|m| m.take_job()) {
+                    Some(next) => job = next,
+                    None => break,
+                }
+            }
+            grid.hint.replace(None);
+            grid.recalc_running.replace(false);
+        })));
+    }
+
+    /// Shows the model's dialogs one after another, then gives the
+    /// keyboard back.
+    fn show_alerts(self) {
+        if self.alert_open.with(|o| *o) || self.model.with(|m| m.alerts.is_empty()) {
+            return;
+        }
+        let grid = self;
+        self.alert_open.replace(true);
+        self.alerts.replace(Some(spawn(async move {
+            while let Some(alert) = grid.model.with(|m| m.alerts.pop_front()) {
+                let (title, body) = alert.text();
+                let mut dialog = alert_dialog().title(title).action("ok", "OK");
+                if !body.is_empty() {
+                    dialog = dialog.description(body);
+                }
+                if let Err(err) = dialog.close_on_escape(true).show().await {
+                    log::error!("could not show the dialog {title:?}: {err}");
+                }
+            }
+            grid.alert_open.replace(false);
+            let in_bar = grid.model.with(|m| match &m.editor {
+                Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
+                _ => None,
+            });
+            match in_bar {
+                Some(in_bar) => grid.editor_input(in_bar).focus(),
+                None => grid.focus.focus(),
+            }
+        })));
     }
 
     /// Starts the drag auto-scroll if the pointer is past an edge and it
@@ -147,10 +337,7 @@ impl Grid {
                 let dt = last.map_or(1.0 / 60.0, |l| {
                     now.saturating_duration_since(l).as_secs_f64().min(0.1)
                 });
-                let changed = grid.model.with(|m| m.auto_scroll(dt));
-                if changed {
-                    grid.revision.update(|r| *r = r.wrapping_add(1));
-                }
+                grid.send(Input::AutoScroll(dt));
                 let more = grid.model.with(|m| m.auto_scroll_speed() != (0.0, 0.0));
                 if more {
                     grid.auto_scroll_tick(Some(now));
@@ -171,8 +358,118 @@ impl Grid {
         }
     }
 
-    /// The canvas element of the grid.
+    /// The canvas with the in-cell editor over it, and the editing keys.
     pub fn view(self) -> impl IntoElement {
+        let grid = self;
+        // Typing on the grid starts editing (characters, not keys; the
+        // binding only fires while no text box has the keyboard).
+        on_key_char(KeyOptions::default(), move |text| {
+            grid.send(Input::Type(text.to_owned()));
+        });
+        grid.cell_input.on_focus_in(move || {
+            grid.send(Input::EditorFocus { formula_bar: false });
+        });
+        let editing = move || grid.read(|m| m.editor.is_some() && !m.hide_editor);
+        view()
+            .flex_1()
+            .relative()
+            .overflow_hidden()
+            .child(grid.canvas())
+            .child(grid.cell_editor())
+            .child(when(editing, move || grid.edit_keys()))
+    }
+
+    /// The keys of an edit, bound while it lasts: they come before the
+    /// text box's own use. An empty view holds the arrows' region.
+    fn edit_keys(self) -> impl IntoElement {
+        let grid = self;
+        let key = move |k: EditKey| move || grid.send(Input::EditKey(k));
+        bind("enter", key(EditKey::Commit(Advance::Down)));
+        bind("shift+enter", key(EditKey::Commit(Advance::Up)));
+        bind("tab", key(EditKey::Commit(Advance::Right)));
+        bind("shift+tab", key(EditKey::Commit(Advance::Left)));
+        bind("ctrl+enter", key(EditKey::Fill));
+        bind("alt+enter", key(EditKey::NewLine));
+        bind("escape", key(EditKey::Cancel));
+        bind("f4", key(EditKey::CycleReference));
+        bind("f2", key(EditKey::ToggleMode));
+        // The arrows point or commit in Enter and Point modes; in Edit
+        // mode they move the caret, as the text box does on its own.
+        let arrows_act = move || {
+            grid.read(|m| {
+                m.editor
+                    .as_ref()
+                    .is_some_and(|e| e.mode() != EditMode::Edit || e.arrows_point())
+            })
+        };
+        view().absolute().child(when(arrows_act, move || {
+            for (name, dir) in [
+                ("up", Direction::Up),
+                ("down", Direction::Down),
+                ("left", Direction::Left),
+                ("right", Direction::Right),
+            ] {
+                bind(name, key(EditKey::Arrow(dir, false)));
+                bind(&format!("shift+{name}"), key(EditKey::Arrow(dir, true)));
+            }
+            view().absolute()
+        }))
+    }
+
+    /// The text box over the edited cell, off the view while nothing is
+    /// edited.
+    fn cell_editor(self) -> impl IntoElement {
+        let grid = self;
+        let rect = move || grid.read(|m| if m.hide_editor { None } else { m.editor_rect() });
+        let is_ours = move || {
+            grid.model.with(|m| {
+                m.editor
+                    .as_ref()
+                    .is_some_and(|e| !e.in_formula_bar() && !m.hide_editor)
+            })
+        };
+        input()
+            .element_ref(&grid.cell_input)
+            .multiline(true)
+            .scrollbar(ScrollbarSetting::Hidden)
+            .auto_correct(false)
+            .value(move || {
+                grid.read(|m| {
+                    m.editor
+                        .as_ref()
+                        .map(|e| e.text().to_owned())
+                        .unwrap_or_default()
+                })
+            })
+            .on_change(move |text: &str| {
+                if is_ours() {
+                    grid.send(Input::EditorText {
+                        text: text.to_owned(),
+                    });
+                }
+            })
+            .on_selection_change(move |s: &Selection| {
+                if is_ours() {
+                    grid.send(selection_input(grid, s));
+                }
+            })
+            .absolute()
+            .left(move || px(rect().map_or(-10_000.0, |r| r.x) as f32))
+            .top(move || px(rect().map_or(-10_000.0, |r| r.y) as f32))
+            .w(move || px(rect().map_or(100.0, |r| r.w) as f32))
+            .h(move || px(rect().map_or(LINE_HEIGHT, |r| r.h) as f32))
+            .pl(px(2.0))
+            .pt(px(1.0))
+            .border(px(1.0))
+            .border_color(move || theme().ring)
+            .bg(move || theme().background)
+            .text_color(move || theme().foreground)
+            .font_family("Calibri")
+            .text_size(px(14.6667))
+    }
+
+    /// The grid's canvas.
+    fn canvas(self) -> impl IntoElement {
         let grid = self;
         canvas(move || {
             grid.revision.get();
@@ -188,7 +485,8 @@ impl Grid {
                 drawing
             })
         })
-        .flex_1()
+        .absolute()
+        .inset(px(0.0))
         .focusable(true)
         .element_ref(&grid.focus)
         .capture_keys(captured_keys())
@@ -198,7 +496,7 @@ impl Grid {
                 f64::from(frame.size.width.0),
                 f64::from(frame.size.height.0),
             );
-            grid.update(|m| m.resize(w, h));
+            grid.send(Input::Resize(w, h));
         })
         .on_wheel(move |e: &WheelEvent| {
             // A wheel notch scrolls three rows, as in Excel; touchpads
@@ -211,20 +509,27 @@ impl Grid {
             if e.modifiers.shift && dx == 0.0 {
                 (dx, dy) = (dy, 0.0);
             }
-            if grid.model.with(|m| m.scroll_by(dx, dy)) {
-                // A drag goes on extending under the pointer.
-                grid.update(|m| {
-                    if m.drag.is_some() {
-                        let (x, y) = (f64::from(e.position.x.0), f64::from(e.position.y.0));
-                        m.drag_to(x, y);
-                    }
-                });
-            }
+            let (x, y) = point(e.position);
+            grid.send(Input::Wheel { dx, dy, x, y });
         })
         .on_press_down(move |e: &PressEvent| {
-            grid.focus.focus();
             let (x, y) = point(e.position);
-            grid.update(|m| m.press(x, y, mods_of(e.modifiers), e.clicks));
+            grid.model.with(|m| {
+                m.input(Input::Press {
+                    x,
+                    y,
+                    mods: mods_of(e.modifiers),
+                    clicks: e.clicks,
+                });
+            });
+            grid.revision.update(|r| *r = r.wrapping_add(1));
+            // Pointing keeps the keyboard in the editor; otherwise the
+            // canvas takes it.
+            let editing = grid.model.with(|m| m.editor.is_some() && !m.hide_editor);
+            if !editing {
+                grid.focus.focus();
+            }
+            grid.follow_up(editing);
             let shape = grid.model.with(|m| m.pointer_shape(x, y));
             grid.set_cursor(shape);
         })
@@ -232,11 +537,11 @@ impl Grid {
             let (x, y) = point(e.position);
             let dragging = grid.model.with(|m| m.drag.is_some());
             if dragging && e.pressed_button.is_some() {
-                grid.update(|m| m.drag_to(x, y));
+                grid.send(Input::DragTo(x, y));
                 grid.start_auto_scroll();
             } else if dragging {
                 // The button came up where we did not hear it.
-                grid.update(|m| m.release(x, y));
+                grid.send(Input::Release(x, y));
             }
             let shape = grid.model.with(|m| m.pointer_shape(x, y));
             grid.set_cursor(shape);
@@ -244,23 +549,123 @@ impl Grid {
         .on_mouse_leave(move |e: &MouseEvent| {
             let (x, y) = point(e.position);
             if grid.model.with(|m| m.drag.is_some()) {
-                grid.update(|m| m.pointer_left(x, y));
+                grid.send(Input::PointerLeft(x, y));
                 grid.start_auto_scroll();
             }
         })
         .on_press_up(move |e: &PressEvent| {
             let (x, y) = point(e.position);
             if grid.model.with(|m| m.drag.is_some()) {
-                grid.update(|m| m.release(x, y));
+                grid.send(Input::Release(x, y));
             }
             grid.auto_scroll.replace(None);
             let shape = grid.model.with(|m| m.pointer_shape(x, y));
             grid.set_cursor(shape);
         })
         .on_key_down(move |e: &KeyEvent| {
-            if let Some(key) = grid_key(e) {
-                grid.update(|m| m.key(key, mods_of(e.modifiers)));
+            if let Some(input) = canvas_input(e) {
+                grid.send(input);
             }
         })
     }
+
+    /// The row above the grid: the name box, cancel and enter buttons,
+    /// and the formula bar.
+    pub fn formula_bar(self) -> impl IntoElement {
+        let grid = self;
+        // What the user is typing in the name box, until Return.
+        let name_typed = signal(None::<String>);
+        let name_ref = element_ref();
+        grid.bar_input.on_focus_in(move || {
+            grid.send(Input::EditorFocus { formula_bar: true });
+        });
+        let is_ours = move || {
+            grid.model.with(|m| {
+                m.editor
+                    .as_ref()
+                    .is_some_and(|e| e.in_formula_bar() && !m.hide_editor)
+            })
+        };
+        let editing = move || grid.read(|m| m.editor.is_some() && !m.hide_editor);
+        let button = move |label: &'static str, key: EditKey| {
+            view()
+                .w(px(24.0))
+                .items_center()
+                .rounded(px(3.0))
+                .hover(|s| s.bg(theme().accent))
+                .opacity(move || if editing() { 1.0_f32 } else { 0.4 })
+                .on_press(move || grid.send(Input::EditKey(key)))
+                .child(text(label).text_sm())
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b(px(1.0))
+            .border_color(move || theme().border)
+            .child(
+                input()
+                    .element_ref(&name_ref)
+                    .w(px(96.0))
+                    .px_1()
+                    .border(px(1.0))
+                    .border_color(move || theme().border)
+                    .text_sm()
+                    .select_text_on_focus(true)
+                    .auto_correct(false)
+                    .value(move || {
+                        name_typed
+                            .get()
+                            .unwrap_or_else(|| grid.read(|m| m.name_box()))
+                    })
+                    .on_change(move |text: &str| name_typed.set(Some(text.to_owned())))
+                    .on_submit(move |text: &str| {
+                        name_typed.set(None);
+                        grid.send(Input::NameBox(text.to_owned()));
+                        grid.focus.focus();
+                    })
+                    .on_blur(move || name_typed.set(None)),
+            )
+            .child(button("\u{2715}", EditKey::Cancel))
+            .child(button("\u{2713}", EditKey::Accept))
+            .child(text("fx").text_sm().italic().px_1())
+            .child(
+                input()
+                    .element_ref(&grid.bar_input)
+                    .flex_1()
+                    .px_1()
+                    .border(px(1.0))
+                    .border_color(move || theme().border)
+                    .text_sm()
+                    .multiline(true)
+                    .max_h(px(120.0))
+                    .auto_correct(false)
+                    .value(move || grid.read(|m| m.formula_bar_text()))
+                    .on_change(move |text: &str| {
+                        if is_ours() {
+                            grid.send(Input::EditorText {
+                                text: text.to_owned(),
+                            });
+                        }
+                    })
+                    .on_selection_change(move |s: &Selection| {
+                        if is_ours() {
+                            grid.send(selection_input(grid, s));
+                        }
+                    }),
+            )
+    }
+}
+
+/// A text box's selection (UTF-16) as the editor's (characters).
+fn selection_input(grid: Grid, s: &Selection) -> Input {
+    grid.model.with(|m| {
+        let text = m.editor.as_ref().map_or("", |e| e.text());
+        Input::EditorSelection {
+            anchor: chars_of(text, s.start),
+            caret: chars_of(text, s.end),
+        }
+    })
 }

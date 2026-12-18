@@ -117,6 +117,17 @@ pub trait Engine: Send {
     /// Why a formula (with its leading `=`) can't be entered in the cell,
     /// or `None` if it parses.
     fn formula_error(&self, sheet: u32, row: u32, col: u32, formula: &str) -> Option<String>;
+
+    /// `input` written for cell `from` as it reads in cell `to` of the same
+    /// sheet: a formula's relative references shift by the distance, as
+    /// when Excel copies it (Ctrl+Enter). Other input stays as it is.
+    fn shift_input(
+        &mut self,
+        sheet: u32,
+        input: &str,
+        from: (u32, u32),
+        to: (u32, u32),
+    ) -> Result<String, CalcError>;
 }
 
 /// A rectangle of cells, 1-based and inclusive.
@@ -565,6 +576,24 @@ impl Engine for IronCalcEngine {
             _ => Some("Unexpected text after the end of the formula.".to_owned()),
         }
     }
+
+    fn shift_input(
+        &mut self,
+        sheet: u32,
+        input: &str,
+        from: (u32, u32),
+        to: (u32, u32),
+    ) -> Result<String, CalcError> {
+        use ironcalc::base::expressions::types::CellReferenceIndex;
+        if !input.starts_with('=') || from == to {
+            return Ok(input.to_owned());
+        }
+        let (row, column) = coords(from.0, from.1)?;
+        let source = CellReferenceIndex { sheet, row, column };
+        let (row, column) = coords(to.0, to.1)?;
+        let target = CellReferenceIndex { sheet, row, column };
+        Ok(self.model.extend_copied_value(input, &source, &target)?)
+    }
 }
 
 fn to_usize(n: i32) -> usize {
@@ -836,6 +865,20 @@ mod tests {
         assert_eq!(refs[3].sheet.as_deref(), Some("Sheet2"));
         assert_eq!(refs[3].area, a(6, 6, 6, 6));
         assert!(formula_references("A1+B2").is_empty(), "not a formula");
+    }
+
+    #[test]
+    fn shifts_relative_references() {
+        let mut e = engine();
+        assert_eq!(
+            e.shift_input(0, "=B1+$C$1+D$2", (1, 1), (3, 2)),
+            Ok("=C3+$C$1+E$2".to_owned())
+        );
+        assert_eq!(
+            e.shift_input(0, "text", (1, 1), (3, 2)),
+            Ok("text".to_owned())
+        );
+        assert!(e.shift_input(0, "=A1", (1, 1), (0, 2)).is_err());
     }
 
     #[test]

@@ -25,8 +25,24 @@ fn adaptive(role: Role) -> AdaptiveColor {
         }
         Role::SelectionTint => AdaptiveColor::rgb(0x000000, 0xffffff).opacity(0.12),
         Role::FrozenLine => AdaptiveColor::rgb(0x9b9b9b, 0x6a6a6a),
+        Role::Reference(i) => {
+            let (light, dark) = REFERENCE_COLORS[usize::from(i) % REFERENCE_COLORS.len()];
+            AdaptiveColor::rgb(light, dark)
+        }
     }
 }
+
+/// The colors of a formula's references while it is edited, in Excel's
+/// order (blue, red, purple, green, ...).
+pub const REFERENCE_COLORS: [(u32, u32); 7] = [
+    (0x4472c4, 0x7aa6ff),
+    (0xc00000, 0xff7070),
+    (0x7030a0, 0xc08ae6),
+    (0x00a050, 0x4fd18b),
+    (0xc65911, 0xf2a35e),
+    (0x0090b0, 0x4cc9e6),
+    (0xb08000, 0xe6c04c),
+];
 
 /// The colors of every role for one appearance.
 pub struct Palette {

@@ -318,6 +318,15 @@ impl Engine for Calculating {
     fn formula_error(&self, _: u32, _: u32, _: u32, _: &str) -> Option<String> {
         None
     }
+    fn shift_input(
+        &mut self,
+        _: u32,
+        _: &str,
+        _: (u32, u32),
+        _: (u32, u32),
+    ) -> Result<String, CalcError> {
+        busy()
+    }
 }
 
 #[cfg(test)]
@@ -444,6 +453,15 @@ mod tests {
         }
         fn formula_error(&self, s: u32, r: u32, c: u32, f: &str) -> Option<String> {
             self.0.formula_error(s, r, c, f)
+        }
+        fn shift_input(
+            &mut self,
+            s: u32,
+            i: &str,
+            a: (u32, u32),
+            b: (u32, u32),
+        ) -> Result<String, CalcError> {
+            self.0.shift_input(s, i, a, b)
         }
     }
 

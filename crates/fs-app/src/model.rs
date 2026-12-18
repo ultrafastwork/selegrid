@@ -2,16 +2,21 @@
 //! in [`crate::grid`] only forwards events here, so all of this is tested
 //! without a window.
 
-use std::collections::BTreeSet;
-use std::time::Duration;
+use std::collections::{BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use fs_calc::{Engine, MAX_COLS, MAX_ROWS, ValueKind};
 use fs_core::command::{SetColumnWidths, SetFrozenPanes, SetRowHeights};
 use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
-use fs_core::{CellRange, CellRef, Command, History, Selection, Workbook};
-use fs_render::scene::{
-    self, Align, Block, CELL_PADDING, CellSource, CellText, ResizeGuide, Scene, SelectionView,
+use fs_core::{
+    Advance, CellEditor, CellRange, CellRef, Command, History, RecalcJob, Selection, Workbook,
 };
+use fs_render::scene::{
+    self, Align, Block, CELL_PADDING, CellSource, CellText, RefOutline, ResizeGuide, Scene,
+    SelectionView,
+};
+
+use crate::editing::{Alert, Input};
 use fs_render::units::{
     DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
     column_chars_to_points, column_points_to_chars, row_points_to_pt, row_pt_to_points,
@@ -91,6 +96,8 @@ pub struct DrawStats {
 pub enum Drag {
     /// Extending the selection (from a cell or a header).
     Select,
+    /// Pointing at a range for the formula being edited.
+    Point,
     /// Resizing column `col`, which starts at `start` in the view; the
     /// pointer was `grab` points right of its edge when pressed.
     ResizeCol {
@@ -141,6 +148,15 @@ pub enum GridKey {
     Undo,
     /// Ctrl+Y.
     Redo,
+    /// Delete: clears the selected cells' contents.
+    Delete,
+    /// Backspace: edits the active cell from empty.
+    Backspace,
+    /// F2: edits the active cell.
+    StartEdit,
+    /// Enter, Shift+Enter, Tab, Shift+Tab (not editing): moves inside the
+    /// selection.
+    Advance(Advance),
 }
 
 /// Everything the grid view shows. The view bumps its revision after
@@ -157,12 +173,35 @@ pub struct GridModel {
     pub drag: Option<Drag>,
     /// Where the pointer was last seen during a drag (view points; may be
     /// outside the view).
-    pointer: (f64, f64),
+    pub(crate) pointer: (f64, f64),
     /// The last error or hint for the status bar.
     pub message: Option<String>,
     widths: TextWidthCache,
-    measure: Measure,
+    pub(crate) measure: Measure,
     pub stats: Option<DrawStats>,
+    /// The cell being edited, if any.
+    pub editor: Option<CellEditor>,
+    /// Bumped when the model changes the editor's text or selection itself
+    /// (starting, pointing, F4): the view copies them into the text box.
+    pub push: u64,
+    /// The editor is hidden: its commit waits for a recalculation.
+    pub hide_editor: bool,
+    /// The column Tab started from, where Enter goes back to.
+    pub(crate) tab_origin: Option<u32>,
+    /// Input held while the engine recalculates.
+    pub(crate) queue: VecDeque<Input>,
+    /// A recalculation for the view to run on a worker thread.
+    pub(crate) job: Option<RecalcJob>,
+    /// When the running recalculation started.
+    pub(crate) calc_since: Option<Instant>,
+    /// A recalculation has been timed (until then, they run on a worker).
+    pub(crate) recalc_measured: bool,
+    /// What the grid showed when the engine went out to recalculate.
+    pub(crate) frozen_scene: Option<Scene>,
+    /// What the formula bar showed then.
+    pub(crate) frozen_content: String,
+    /// Messages for the view to show in a dialog.
+    pub alerts: VecDeque<Alert>,
 }
 
 impl GridModel {
@@ -188,6 +227,17 @@ impl GridModel {
             widths: TextWidthCache::new(),
             measure,
             stats: None,
+            editor: None,
+            push: 0,
+            hide_editor: false,
+            tab_origin: None,
+            queue: VecDeque::new(),
+            job: None,
+            calc_since: None,
+            recalc_measured: false,
+            frozen_scene: None,
+            frozen_content: String::new(),
+            alerts: VecDeque::new(),
         }
     }
 
@@ -246,11 +296,39 @@ impl GridModel {
                 })
                 .collect(),
             active: (active.row, active.col),
+            refs: self.reference_outlines(),
         }
     }
 
-    /// What the view shows now.
+    /// The references of the formula being edited, as the grid outlines
+    /// them.
+    fn reference_outlines(&self) -> Vec<RefOutline> {
+        let Some(editor) = &self.editor else {
+            return Vec::new();
+        };
+        let pointed = editor.pointed().map(|p| p.range());
+        editor
+            .references()
+            .into_iter()
+            .map(|(r, color)| RefOutline {
+                block: Block {
+                    top: r.top,
+                    left: r.left,
+                    bottom: r.bottom,
+                    right: r.right,
+                },
+                color: u8::try_from(color).unwrap_or(u8::MAX),
+                pointed: pointed == Some(r),
+            })
+            .collect()
+    }
+
+    /// What the view shows now. While the engine recalculates, what it
+    /// showed when it went out (nothing changes meanwhile: input waits).
     pub fn scene(&mut self) -> Scene {
+        if self.workbook.is_calculating() {
+            return self.frozen_scene.clone().unwrap_or_default();
+        }
         let viewport = self.fitted_viewport();
         let selection = self.selection_view();
         let mut cells = SheetCells {
@@ -264,19 +342,34 @@ impl GridModel {
         scene
     }
 
-    /// The status bar's text: the active cell (or the block being
-    /// selected), End mode and the last message.
-    pub fn status(&self) -> String {
+    /// What the name box shows: the active cell, or the size of the block
+    /// being selected.
+    pub fn name_box(&self) -> String {
         let last = self.selection.last();
-        let mut parts = vec![
-            if self.drag == Some(Drag::Select) && !last.is_single_cell() {
-                block_size(last)
-            } else {
-                self.selection.active().to_string()
-            },
-        ];
+        if self.drag == Some(Drag::Select) && !last.is_single_cell() {
+            block_size(last)
+        } else {
+            self.selection.active().to_string()
+        }
+    }
+
+    /// The status bar's text: the mode (Ready, Enter, Edit, Point), End
+    /// mode, a recalculation that takes long, circular references and the
+    /// last message.
+    pub fn status(&self) -> String {
+        let mode = self.editor.as_ref().map_or("Ready", |e| e.mode().label());
+        let mut parts = vec![mode.to_owned()];
         if self.navigator.end_mode {
             parts.push("End Mode".to_owned());
+        }
+        if self
+            .calc_since
+            .is_some_and(|t| t.elapsed() >= crate::editing::CALCULATING_HINT)
+        {
+            parts.push("Calculating...".to_owned());
+        }
+        if let Some(&(_, row, col)) = self.workbook.circular_references().first() {
+            parts.push(format!("Circular References: {}", CellRef { row, col }));
         }
         if let Some(message) = &self.message {
             parts.push(message.clone());
@@ -298,7 +391,16 @@ impl GridModel {
             Ok(()) => self.message = None,
             Err(err) => self.message = Some(format!("{label} failed: {err}")),
         }
+        self.after_change();
+    }
+
+    /// After a command, undo or redo: the layout again, and a
+    /// recalculation when cells changed.
+    fn after_change(&mut self) {
         self.reload_layout();
+        if self.workbook.needs_recalc() {
+            self.recalc();
+        }
     }
 
     pub fn undo(&mut self) {
@@ -309,7 +411,7 @@ impl GridModel {
                 self.message = Some(format!("Undo {} failed: {err}", label.unwrap_or("")));
             }
         }
-        self.reload_layout();
+        self.after_change();
     }
 
     pub fn redo(&mut self) {
@@ -320,7 +422,7 @@ impl GridModel {
                 self.message = Some(format!("Redo {} failed: {err}", label.unwrap_or("")));
             }
         }
-        self.reload_layout();
+        self.after_change();
     }
 
     // ----- Pointer -------------------------------------------------------
@@ -331,7 +433,7 @@ impl GridModel {
         match self.drag {
             Some(Drag::ResizeCol { .. }) => return PointerShape::ColResize,
             Some(Drag::ResizeRow { .. }) => return PointerShape::RowResize,
-            Some(Drag::Select) => return PointerShape::Normal,
+            Some(Drag::Select | Drag::Point) => return PointerShape::Normal,
             None => {}
         }
         match self.layout.hit(&self.fitted_viewport(), x, y) {
@@ -354,6 +456,7 @@ impl GridModel {
     /// double click as 2.
     pub fn press(&mut self, x: f64, y: f64, mods: Mods, clicks: u32) {
         self.pointer = (x, y);
+        self.tab_origin = None;
         self.navigator.end_mode = false;
         self.message = None;
         let vp = self.fitted_viewport();
@@ -423,6 +526,7 @@ impl GridModel {
         self.pointer = (x, y);
         match self.drag {
             Some(Drag::Select) => self.extend_to_pointer(),
+            Some(Drag::Point) => self.point_to_pointer(),
             Some(Drag::ResizeCol {
                 col,
                 start,
@@ -467,7 +571,7 @@ impl GridModel {
     /// to be just past the nearest edge, so the drag keeps scrolling that
     /// way until it comes back.
     pub fn pointer_left(&mut self, x: f64, y: f64) {
-        if self.drag != Some(Drag::Select) {
+        if !matches!(self.drag, Some(Drag::Select | Drag::Point)) {
             return;
         }
         let (w, h) = (self.viewport.width, self.viewport.height);
@@ -487,6 +591,12 @@ impl GridModel {
 
     /// The cell a selection drag reaches at the pointer.
     fn extend_to_pointer(&mut self) {
+        let (row, col) = self.cell_at_pointer();
+        self.selection.extend_to(CellRef { row, col });
+    }
+
+    /// The cell a drag reaches at the pointer.
+    pub(crate) fn cell_at_pointer(&self) -> (u32, u32) {
         let vp = self.fitted_viewport();
         let (x, y) = self.pointer;
         let (mut row, mut col) = self.layout.cell_near(&vp, x, y);
@@ -499,14 +609,14 @@ impl GridModel {
         if x < vp.header_width && vp.scroll_x > 0.0 {
             col = left;
         }
-        self.selection.extend_to(CellRef { row, col });
+        (row, col)
     }
 
     /// How fast (points per second) a selection drag scrolls now: when the
     /// pointer is above or left of the cells, or at or past the bottom or
     /// right edge; faster the farther out.
     pub fn auto_scroll_speed(&self) -> (f64, f64) {
-        if self.drag != Some(Drag::Select) {
+        if !matches!(self.drag, Some(Drag::Select | Drag::Point)) {
             return (0.0, 0.0);
         }
         let vp = self.fitted_viewport();
@@ -535,9 +645,14 @@ impl GridModel {
             return false;
         }
         let before = self.selection.clone();
+        let pushed = self.push;
         let moved = self.scroll_by(vx * dt, vy * dt);
-        self.extend_to_pointer();
-        moved || self.selection != before
+        if self.drag == Some(Drag::Point) {
+            self.point_to_pointer();
+        } else {
+            self.extend_to_pointer();
+        }
+        moved || self.selection != before || self.push != pushed
     }
 
     /// The button came up at (`x`, `y`): a resize is applied.
@@ -693,6 +808,9 @@ impl GridModel {
     /// A key went down. Whether the grid used it.
     pub fn key(&mut self, key: GridKey, mods: Mods) -> bool {
         self.message = None;
+        if !matches!(key, GridKey::Advance(_)) {
+            self.tab_origin = None;
+        }
         let vp = self.fitted_viewport();
         match key {
             GridKey::Nav(NavKey::PageUp | NavKey::PageDown) if mods.ctrl => return false,
@@ -753,6 +871,13 @@ impl GridModel {
             }
             GridKey::Undo => self.undo(),
             GridKey::Redo => self.redo(),
+            GridKey::Delete => self.clear_contents(),
+            GridKey::Backspace => self.type_text(""),
+            GridKey::StartEdit => self.start_edit(false),
+            GridKey::Advance(step) => {
+                self.advance(step);
+                self.reveal(self.selection.active());
+            }
         }
         true
     }
@@ -924,7 +1049,7 @@ mod tests {
             m.selection.last(),
             CellRange::from_corners(c(2, 2), c(6, 3))
         );
-        assert_eq!(m.status(), "5R x 2C");
+        assert_eq!(m.name_box(), "5R x 2C");
         // Past the bottom: scrolls down and the block follows.
         m.drag_to(x2, 650.0);
         assert!(m.auto_scroll_speed().1 > 0.0);
