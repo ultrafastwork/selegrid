@@ -42,7 +42,8 @@ impl From<String> for CalcError {
 /// What the rest of the app needs from a formula engine.
 ///
 /// Kept small on purpose: methods are added as milestones need them.
-pub trait Engine {
+/// `Send`, so recalculation can run on a worker thread.
+pub trait Engine: Send {
     /// Sets a cell to what the user typed: a number, text, or a formula
     /// starting with `=`. An empty string clears the cell's content.
     /// Does not recalculate; call [`Engine::evaluate`].
@@ -90,6 +91,143 @@ pub trait Engine {
 
     /// Freezes the first `rows` rows and `cols` columns (0 for none).
     fn set_frozen_panes(&mut self, sheet: u32, rows: u32, cols: u32) -> Result<(), CalcError>;
+
+    /// A copy of the cell (value or formula, and format), for undo.
+    fn snapshot(&self, sheet: u32, row: u32, col: u32) -> Result<CellSnapshot, CalcError>;
+
+    /// Puts back a cell copied with [`Engine::snapshot`]. Does not
+    /// recalculate; call [`Engine::evaluate`].
+    fn restore(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        snapshot: &CellSnapshot,
+    ) -> Result<(), CalcError>;
+
+    /// The cells holding a value or a formula in the range, row by row.
+    /// Formatted empty cells are left out.
+    fn filled_cells(&self, sheet: u32, range: CellArea) -> Result<Vec<(u32, u32)>, CalcError>;
+
+    /// The cells (sheet, row, column) that are part of a circular reference,
+    /// as of the last [`Engine::evaluate`]. Cells that only depend on one
+    /// are left out.
+    fn circular_cells(&self) -> Vec<(u32, u32, u32)>;
+
+    /// Why a formula (with its leading `=`) can't be entered in the cell,
+    /// or `None` if it parses.
+    fn formula_error(&self, sheet: u32, row: u32, col: u32, formula: &str) -> Option<String>;
+}
+
+/// A rectangle of cells, 1-based and inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellArea {
+    pub top: u32,
+    pub left: u32,
+    pub bottom: u32,
+    pub right: u32,
+}
+
+/// A copy of one cell taken by [`Engine::snapshot`]. Opaque: only the
+/// engine that made it can put it back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellSnapshot(Option<ironcalc::base::types::Cell>);
+
+/// A reference written in a formula, with where it sits in the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormulaRef {
+    /// Character offsets in the formula (counting its leading `=`), end
+    /// exclusive, without the whitespace the lexer may attach in front.
+    pub start: usize,
+    pub end: usize,
+    /// The sheet named in the reference, if any.
+    pub sheet: Option<String>,
+    /// The cells it covers (a whole column runs from row 1 to the last).
+    pub area: CellArea,
+}
+
+/// The references (`A1`, `$B$2:C5`, `D:D`, `Sheet2!A1`) in a formula that
+/// starts with `=`, in order. Text inside strings is not read as references.
+pub fn formula_references(formula: &str) -> Vec<FormulaRef> {
+    use ironcalc::base::expressions::{lexer::util::get_tokens, token::TokenType};
+    let Some(body) = formula.strip_prefix('=') else {
+        return Vec::new();
+    };
+    let chars: Vec<char> = body.chars().collect();
+    let mut refs = Vec::new();
+    for marked in get_tokens(body) {
+        let (sheet, area) = match marked.token {
+            TokenType::Reference {
+                sheet, row, column, ..
+            } => {
+                let (row, col) = (to_u32(row), to_u32(column));
+                (
+                    sheet,
+                    CellArea {
+                        top: row,
+                        left: col,
+                        bottom: row,
+                        right: col,
+                    },
+                )
+            }
+            TokenType::Range { sheet, left, right } => (
+                sheet,
+                CellArea {
+                    top: to_u32(left.row.min(right.row)),
+                    left: to_u32(left.column.min(right.column)),
+                    bottom: to_u32(left.row.max(right.row)),
+                    right: to_u32(left.column.max(right.column)),
+                },
+            ),
+            _ => continue,
+        };
+        if area.top == 0 || area.left == 0 {
+            continue;
+        }
+        let token_start = usize::try_from(marked.start).unwrap_or(0);
+        let end = usize::try_from(marked.end).unwrap_or(0).min(chars.len());
+        let start = (token_start..end)
+            .find(|&i| !chars[i].is_whitespace())
+            .unwrap_or(end);
+        refs.push(FormulaRef {
+            // +1: positions count the leading '='.
+            start: start + 1,
+            end: end + 1,
+            sheet,
+            area: CellArea {
+                bottom: area.bottom.min(MAX_ROWS),
+                right: area.right.min(MAX_COLS),
+                ..area
+            },
+        });
+    }
+    refs
+}
+
+/// Excel's F4 on a formula being edited: cycles the references the caret
+/// or selection touches through `A1` → `$A$1` → `A$1` → `$A1` → `A1`.
+/// `start` and `end` are character offsets in `text`. Returns the new text
+/// and the new selection; unchanged when nothing is touched or `text` is
+/// not a formula.
+pub fn cycle_reference(text: &str, start: usize, end: usize) -> (String, usize, usize) {
+    use ironcalc::base::{
+        expressions::lexer::util::cycle_reference as cycle, language::get_default_language,
+        locale::get_default_locale,
+    };
+    match cycle(
+        text,
+        start,
+        end,
+        get_default_locale(),
+        get_default_language(),
+    ) {
+        Ok((text, start, end)) => {
+            let (start, end) = (to_usize(start), to_usize(end));
+            (text, start, end)
+        }
+        Err(_) => (text.to_owned(), start, end),
+    }
 }
 
 /// The kind of a cell's value (for a formula, of its result).
@@ -127,6 +265,35 @@ impl IronCalcEngine {
         let model = ironcalc::base::Model::new_empty("Book1", "en", "UTC", "en")?;
         Ok(Self { model })
     }
+
+    /// Whether the cell is a formula IronCalc evaluated to `#CIRC!` (part
+    /// of a circular reference, or depending on one).
+    fn is_circ(&self, sheet: u32, row: i32, col: i32) -> bool {
+        use ironcalc::base::{
+            expressions::token::Error,
+            types::{Cell, FormulaValue},
+        };
+        let Ok(worksheet) = self.model.workbook.worksheet(sheet) else {
+            return false;
+        };
+        matches!(
+            worksheet.cell(row, col).as_deref(),
+            Some(Cell::CellFormula {
+                v: FormulaValue::Error {
+                    ei: Error::CIRC,
+                    ..
+                },
+                ..
+            })
+        )
+    }
+}
+
+/// `A1`-style name of a cell, as IronCalc writes error origins
+/// (`Sheet1!A1`).
+fn origin_name(sheet: &str, row: i32, col: i32) -> String {
+    let column = ironcalc::base::expressions::utils::number_to_column(col).unwrap_or_default();
+    format!("{sheet}!{column}{row}")
 }
 
 /// Converts 1-based coordinates to IronCalc's, rejecting ones outside the sheet.
@@ -157,6 +324,11 @@ impl Engine for IronCalcEngine {
 
     fn display_value(&self, sheet: u32, row: u32, col: u32) -> Result<String, CalcError> {
         let (row, col) = coords(row, col)?;
+        if self.is_circ(sheet, row, col) {
+            // Excel keeps a circular formula's last value, 0 when it never
+            // had one, instead of an error.
+            return Ok("0".to_owned());
+        }
         self.model
             .get_formatted_cell_value(sheet, row, col)
             .map_err(CalcError)
@@ -172,6 +344,9 @@ impl Engine for IronCalcEngine {
             return Ok(ValueKind::Empty);
         }
         let (row, col) = coords(row, col)?;
+        if self.is_circ(sheet, row, col) {
+            return Ok(ValueKind::Number);
+        }
         Ok(match self.model.get_cell_type(sheet, row, col)? {
             CellType::Number => ValueKind::Number,
             CellType::LogicalValue => ValueKind::Boolean,
@@ -260,6 +435,140 @@ impl Engine for IronCalcEngine {
         self.model.set_frozen_columns(sheet, cols as i32)?;
         Ok(())
     }
+
+    fn snapshot(&self, sheet: u32, row: u32, col: u32) -> Result<CellSnapshot, CalcError> {
+        use ironcalc::base::types::Cell;
+        let (row, col) = coords(row, col)?;
+        let cell = self.model.workbook.worksheet(sheet)?.cell(row, col);
+        // A spill cell belongs to its anchor's formula, which makes it again
+        // when evaluated (IronCalc's own undo does the same).
+        Ok(CellSnapshot(match cell.as_deref() {
+            None | Some(Cell::SpillCell { .. }) => None,
+            Some(cell) => Some(cell.clone()),
+        }))
+    }
+
+    fn restore(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        snapshot: &CellSnapshot,
+    ) -> Result<(), CalcError> {
+        use ironcalc::base::types::{ArrayKind, Cell};
+        let (row, col) = coords(row, col)?;
+        let worksheet = self.model.workbook.worksheet_mut(sheet)?;
+        // A dynamic array formula being replaced takes its spilled values
+        // with it, as in IronCalc's undo; the next evaluate spills again.
+        let spill = match worksheet.cell(row, col).as_deref() {
+            Some(Cell::ArrayFormula {
+                kind: ArrayKind::Dynamic,
+                r,
+                ..
+            }) => Some(*r),
+            _ => None,
+        };
+        if let Some((width, height)) = spill {
+            for r in row..row.saturating_add(height) {
+                for c in col..col.saturating_add(width) {
+                    let spilled = matches!(
+                        worksheet.cell(r, c).as_deref(),
+                        Some(Cell::SpillCell { a, .. }) if *a == (row, col)
+                    );
+                    if spilled && (r, c) != (row, col) {
+                        worksheet.sheet_data.remove_cell(r, c);
+                    }
+                }
+            }
+        }
+        match &snapshot.0 {
+            Some(cell) => {
+                worksheet.sheet_data.set_cell(row, col, cell.clone());
+            }
+            None => {
+                worksheet.sheet_data.remove_cell(row, col);
+            }
+        }
+        Ok(())
+    }
+
+    fn filled_cells(&self, sheet: u32, range: CellArea) -> Result<Vec<(u32, u32)>, CalcError> {
+        use ironcalc::base::types::Cell;
+        let (top, left) = coords(range.top, range.left)?;
+        let (bottom, right) = coords(range.bottom, range.right)?;
+        let data = &self.model.workbook.worksheet(sheet)?.sheet_data;
+        let mut cells = Vec::new();
+        for row in data.rows() {
+            if row < top || row > bottom {
+                continue;
+            }
+            for (col, cell) in data.cells_in_row_between(row, left, right) {
+                if !matches!(*cell, Cell::EmptyCell { .. } | Cell::SpillCell { .. }) {
+                    cells.push((to_u32(row), to_u32(col)));
+                }
+            }
+        }
+        Ok(cells)
+    }
+
+    fn circular_cells(&self) -> Vec<(u32, u32, u32)> {
+        use ironcalc::base::{
+            expressions::token::Error,
+            types::{Cell, FormulaValue},
+        };
+        let mut cells = Vec::new();
+        for (index, worksheet) in self.model.workbook.worksheets.iter().enumerate() {
+            let name = worksheet.get_name();
+            for (row, col, cell) in worksheet.sheet_data.cells() {
+                // A cell in the loop is the origin of its own #CIRC!; one
+                // that only reads the loop carries another cell's.
+                if let Cell::CellFormula {
+                    v: FormulaValue::Error { ei: Error::CIRC, d },
+                    ..
+                } = &*cell
+                    && d.o == origin_name(&name, row, col)
+                {
+                    let sheet = u32::try_from(index).unwrap_or(u32::MAX);
+                    cells.push((sheet, to_u32(row), to_u32(col)));
+                }
+            }
+        }
+        cells
+    }
+
+    fn formula_error(&self, sheet: u32, row: u32, col: u32, formula: &str) -> Option<String> {
+        use ironcalc::base::expressions::{
+            parser::{Node, new_parser_english},
+            types::CellReferenceRC,
+        };
+        let body = formula.strip_prefix('=')?;
+        let workbook = &self.model.workbook;
+        let names = workbook.worksheets.iter().map(|s| s.get_name()).collect();
+        let context = CellReferenceRC {
+            sheet: workbook.worksheet(sheet).ok()?.get_name(),
+            row: i32::try_from(row).ok()?,
+            column: i32::try_from(col).ok()?,
+        };
+        let mut parser = new_parser_english(
+            names,
+            workbook.get_defined_names_with_scope(),
+            workbook.tables.clone(),
+        );
+        if let Node::ParseErrorKind { message, .. } = parser.parse(body, &context) {
+            return Some(message);
+        }
+        // IronCalc's parser stops after the first whole expression and
+        // ignores what follows (`=1)`, `=1 2`). A trailing `+` shows whether
+        // it read to the end: if it did, the `+` lacks its operand.
+        match parser.parse(&format!("{body}+"), &context) {
+            Node::ParseErrorKind { .. } => None,
+            _ => Some("Unexpected text after the end of the formula.".to_owned()),
+        }
+    }
+}
+
+fn to_usize(n: i32) -> usize {
+    usize::try_from(n).unwrap_or(0)
 }
 
 /// A non-negative IronCalc index as ours (negative ones, which IronCalc
@@ -394,6 +703,226 @@ mod tests {
         assert_eq!(e.set_frozen_panes(0, 2, 1), Ok(()));
         assert_eq!(e.frozen_panes(0), Ok((2, 1)));
         assert!(e.set_frozen_panes(0, MAX_ROWS, 0).is_err());
+    }
+
+    #[test]
+    fn engine_is_send() {
+        fn send<T: Send>() {}
+        send::<IronCalcEngine>();
+        send::<Box<dyn Engine>>();
+    }
+
+    #[test]
+    fn snapshots_put_cells_back() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "5");
+        set(&mut e, 2, 1, "=A1*2");
+        let value = e.snapshot(0, 1, 1).unwrap_or(CellSnapshot(None));
+        let formula = e.snapshot(0, 2, 1).unwrap_or(CellSnapshot(None));
+        let empty = e.snapshot(0, 3, 1).unwrap_or(CellSnapshot(Some(
+            ironcalc::base::types::Cell::EmptyCell { s: 0 },
+        )));
+        assert_eq!(empty, CellSnapshot(None));
+        set(&mut e, 1, 1, "hello");
+        set(&mut e, 2, 1, "7");
+        set(&mut e, 3, 1, "=1+1");
+        for (row, snap) in [(1, &value), (2, &formula), (3, &empty)] {
+            assert_eq!(e.restore(0, row, 1, snap), Ok(()));
+        }
+        e.evaluate();
+        assert_eq!(shown(&e, 1, 1), "5");
+        assert_eq!(shown(&e, 2, 1), "10");
+        assert_eq!(e.content(0, 2, 1), Ok("=A1*2".to_owned()));
+        assert_eq!(e.is_blank(0, 3, 1), Ok(true));
+        assert_eq!(e.used_extent(0), Ok(Some((2, 1))));
+    }
+
+    #[test]
+    fn restoring_over_a_spilling_formula_clears_its_spill() {
+        let mut e = engine();
+        let before = e.snapshot(0, 1, 1).unwrap_or(CellSnapshot(None));
+        set(&mut e, 1, 1, "=SEQUENCE(3)");
+        e.evaluate();
+        assert_eq!(shown(&e, 3, 1), "3");
+        assert_eq!(e.restore(0, 1, 1, &before), Ok(()));
+        e.evaluate();
+        assert_eq!(e.used_extent(0), Ok(None));
+    }
+
+    #[test]
+    fn filled_cells_skip_empty_ones() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "a");
+        set(&mut e, 2, 3, "=1");
+        set(&mut e, 5, 2, "b");
+        set(&mut e, 2, 2, "x");
+        set(&mut e, 2, 2, "");
+        let area = CellArea {
+            top: 1,
+            left: 2,
+            bottom: 4,
+            right: 3,
+        };
+        assert_eq!(e.filled_cells(0, area), Ok(vec![(2, 3)]));
+        let all = CellArea {
+            top: 1,
+            left: 1,
+            bottom: MAX_ROWS,
+            right: MAX_COLS,
+        };
+        assert_eq!(e.filled_cells(0, all), Ok(vec![(1, 1), (2, 3), (5, 2)]));
+    }
+
+    #[test]
+    fn circular_references_show_zero_and_are_listed() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "=B1+1");
+        set(&mut e, 1, 2, "=A1+1");
+        set(&mut e, 1, 3, "=A1*2");
+        set(&mut e, 2, 1, "=A2");
+        e.evaluate();
+        assert_eq!(shown(&e, 1, 1), "0");
+        assert_eq!(e.value_kind(0, 1, 1), Ok(ValueKind::Number));
+        assert_eq!(shown(&e, 2, 1), "0");
+        let mut cells = e.circular_cells();
+        cells.sort_unstable();
+        assert!(cells.contains(&(0, 2, 1)), "{cells:?}");
+        assert!(
+            cells.contains(&(0, 1, 1)) || cells.contains(&(0, 1, 2)),
+            "{cells:?}"
+        );
+        assert!(!cells.contains(&(0, 1, 3)), "{cells:?}");
+        set(&mut e, 1, 2, "1");
+        set(&mut e, 2, 1, "");
+        e.evaluate();
+        assert_eq!(e.circular_cells(), vec![]);
+        assert_eq!(shown(&e, 1, 1), "2");
+    }
+
+    #[test]
+    fn formula_errors() {
+        let e = engine();
+        for bad in [
+            "=1+", "=SUM(1,", "=1+*2", "=(1", "=\"abc", "=1)", "=*", "=1 2", "=SUM(1))", "=1,2",
+        ] {
+            assert!(e.formula_error(0, 1, 1, bad).is_some(), "{bad}");
+        }
+        for good in [
+            "=1+2",
+            "=SUM(A1:B2)",
+            "=NOSUCHFUNCTION(1)",
+            "=-A1%",
+            "=\"a\"&B$3",
+        ] {
+            assert_eq!(e.formula_error(0, 1, 1, good), None, "{good}");
+        }
+        assert_eq!(e.formula_error(0, 1, 1, "plain text"), None);
+    }
+
+    #[test]
+    fn references_in_a_formula() {
+        let refs = formula_references("=A1+ $B$2:C3*SUM(D:D)&\"E5\"+Sheet2!F6");
+        let spans: Vec<(usize, usize)> = refs.iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(spans, vec![(1, 3), (5, 12), (17, 20), (27, 36)]);
+        let a = |top, left, bottom, right| CellArea {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        assert_eq!(refs[0].area, a(1, 1, 1, 1));
+        assert_eq!(refs[1].area, a(2, 2, 3, 3));
+        assert_eq!(refs[2].area, a(1, 4, MAX_ROWS, 4));
+        assert_eq!(refs[3].sheet.as_deref(), Some("Sheet2"));
+        assert_eq!(refs[3].area, a(6, 6, 6, 6));
+        assert!(formula_references("A1+B2").is_empty(), "not a formula");
+    }
+
+    #[test]
+    fn f4_cycles_references() {
+        assert_eq!(
+            cycle_reference("=A1+B2", 3, 3),
+            ("=$A$1+B2".to_owned(), 5, 5)
+        );
+        assert_eq!(cycle_reference("=$A$1", 5, 5), ("=A$1".to_owned(), 4, 4));
+        assert_eq!(cycle_reference("=1+2", 2, 2), ("=1+2".to_owned(), 2, 2));
+        assert_eq!(cycle_reference("A1", 1, 1), ("A1".to_owned(), 1, 1));
+    }
+
+    /// Recalculation cost (the M2 target: under 100 ms after editing a cell
+    /// 10,000 formulas depend on): `cargo test -p fs-calc --profile
+    /// dev-release -- --ignored --nocapture recalc_cost`.
+    #[test]
+    #[ignore]
+    fn recalc_cost() {
+        use std::time::Instant;
+        let time = |e: &mut IronCalcEngine, what: &str| {
+            let mut runs = Vec::new();
+            for n in 0..5 {
+                set(e, 1, 1, &(n + 2).to_string());
+                let started = Instant::now();
+                e.evaluate();
+                runs.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            runs.sort_by(f64::total_cmp);
+            println!(
+                "{what}: median {:.1} ms (min {:.1}, max {:.1})",
+                runs[2], runs[0], runs[4]
+            );
+        };
+
+        // 10,000 formulas reading A1 directly.
+        let mut e = engine();
+        set(&mut e, 1, 1, "1");
+        for row in 1..=10_000 {
+            set(&mut e, row, 2, &format!("=$A$1*{row}+1"));
+        }
+        e.evaluate();
+        time(&mut e, "10,000 direct dependents");
+
+        // A chain of 10,000: each reads the one above.
+        let mut e = engine();
+        set(&mut e, 1, 1, "1");
+        set(&mut e, 1, 2, "=A1+1");
+        for row in 2..=10_000 {
+            set(&mut e, row, 2, &format!("=B{}+$A$1", row - 1));
+        }
+        e.evaluate();
+        time(&mut e, "chain of 10,000");
+
+        // 10,000 SUMs over 100-row windows of 10,000 values read by A1.
+        let mut e = engine();
+        set(&mut e, 1, 1, "1");
+        for row in 1..=10_000 {
+            set(&mut e, row, 3, &format!("=$A$1+{row}"));
+            set(&mut e, row, 4, &format!("=SUM(C{row}:C{})", row + 99));
+        }
+        e.evaluate();
+        time(&mut e, "10,000 + 10,000 SUM(100 cells)");
+
+        // The 10,000 direct dependents in a sheet that also holds 1,000,000
+        // plain values (10 columns), which IronCalc walks on every evaluate.
+        let mut e = engine();
+        for row in 1..=100_000 {
+            for col in 5..=14 {
+                set(&mut e, row, col, &(row * col).to_string());
+            }
+        }
+        set(&mut e, 1, 1, "1");
+        for row in 1..=10_000 {
+            set(&mut e, row, 2, &format!("=$A$1*{row}+1"));
+        }
+        e.evaluate();
+        time(&mut e, "10,000 dependents + 1,000,000 values");
+
+        // 100,000 formulas, all depending on A1.
+        let mut e = engine();
+        set(&mut e, 1, 1, "1");
+        for row in 1..=100_000 {
+            set(&mut e, row, 2, &format!("=$A$1*{row}+1"));
+        }
+        e.evaluate();
+        time(&mut e, "100,000 direct dependents");
     }
 
     #[test]
