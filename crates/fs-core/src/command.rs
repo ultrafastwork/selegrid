@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use fs_calc::CalcError;
+use fs_calc::{CalcError, CellSnapshot};
 
 use crate::workbook::Workbook;
 
@@ -108,6 +108,89 @@ impl History {
     /// The label of the edit redo would make again.
     pub fn redo_label(&self) -> Option<&'static str> {
         self.redo.last().map(|c| c.label())
+    }
+}
+
+/// Sets cells to what the user typed (typing, Ctrl+Enter, Delete).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetCells {
+    sheet: u32,
+    label: &'static str,
+    cells: Vec<(u32, u32)>,
+    /// One input per cell, or a single one for all of them.
+    inputs: Vec<String>,
+    /// The cells as they were, once applied.
+    old: Vec<CellSnapshot>,
+}
+
+impl SetCells {
+    /// Typing `input` into one cell.
+    pub fn typing(sheet: u32, row: u32, col: u32, input: String) -> Self {
+        Self::same("Typing", sheet, vec![(row, col)], input)
+    }
+
+    /// The same input in every cell (Ctrl+Enter).
+    pub fn fill(sheet: u32, cells: Vec<(u32, u32)>, input: String) -> Self {
+        Self::same("Typing", sheet, cells, input)
+    }
+
+    /// Clears the contents of cells, keeping their format (Delete).
+    pub fn clear(sheet: u32, cells: Vec<(u32, u32)>) -> Self {
+        Self::same("Clear", sheet, cells, String::new())
+    }
+
+    fn same(label: &'static str, sheet: u32, cells: Vec<(u32, u32)>, input: String) -> Self {
+        Self {
+            sheet,
+            label,
+            cells,
+            inputs: vec![input],
+            old: Vec::new(),
+        }
+    }
+
+    fn input(&self, i: usize) -> &str {
+        self.inputs
+            .get(i)
+            .or_else(|| self.inputs.first())
+            .map_or("", String::as_str)
+    }
+
+    /// Puts back the first `n` cells, after a failure.
+    fn put_back(&self, wb: &mut Workbook, n: usize) {
+        for (&(row, col), old) in self.cells.iter().zip(&self.old).take(n).rev() {
+            if let Err(err) = wb.restore(self.sheet, row, col, old) {
+                log::error!("could not restore R{row}C{col}: {err}");
+            }
+        }
+    }
+}
+
+impl Command for SetCells {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        let mut old = Vec::with_capacity(self.cells.len());
+        for &(row, col) in &self.cells {
+            old.push(wb.engine().snapshot(self.sheet, row, col)?);
+        }
+        self.old = old;
+        for (i, &(row, col)) in self.cells.iter().enumerate() {
+            if let Err(err) = wb.set_input(self.sheet, row, col, self.input(i)) {
+                self.put_back(wb, i);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        for (&(row, col), old) in self.cells.iter().zip(&self.old).rev() {
+            wb.restore(self.sheet, row, col, old)?;
+        }
+        Ok(())
     }
 }
 
@@ -380,6 +463,74 @@ mod tests {
         assert_eq!(h.undo_label(), Some("Unfreeze Panes"));
         assert_eq!(h.undo(&mut wb), Ok(true));
         assert_eq!(wb.engine().frozen_panes(0), Ok((1, 2)));
+    }
+
+    fn shown(wb: &mut Workbook, row: u32, col: u32) -> String {
+        wb.recalculate();
+        wb.engine().display_value(0, row, col).unwrap_or_default()
+    }
+
+    #[test]
+    fn typing_undo_redo() {
+        let mut wb = wb();
+        let mut h = History::new();
+        let typed = |h: &mut History, wb: &mut Workbook, row, col, s: &str| {
+            h.run(wb, Box::new(SetCells::typing(0, row, col, s.to_owned())))
+        };
+        assert_eq!(typed(&mut h, &mut wb, 1, 1, "2"), Ok(()));
+        assert_eq!(typed(&mut h, &mut wb, 1, 2, "=A1*10"), Ok(()));
+        assert_eq!(shown(&mut wb, 1, 2), "20");
+        assert_eq!(typed(&mut h, &mut wb, 1, 1, "3"), Ok(()));
+        assert_eq!(shown(&mut wb, 1, 2), "30");
+        assert_eq!(h.undo_label(), Some("Typing"));
+        assert_eq!(h.undo(&mut wb), Ok(true));
+        assert_eq!(shown(&mut wb, 1, 2), "20");
+        assert_eq!(h.undo(&mut wb), Ok(true));
+        assert_eq!(shown(&mut wb, 1, 2), "");
+        assert_eq!(h.redo(&mut wb), Ok(true));
+        assert_eq!(shown(&mut wb, 1, 2), "20");
+        assert_eq!(wb.engine().content(0, 1, 2), Ok("=A1*10".to_owned()));
+    }
+
+    #[test]
+    fn fill_and_clear() {
+        let mut wb = wb();
+        let mut h = History::new();
+        let cells = vec![(1, 1), (2, 1), (3, 1)];
+        assert_eq!(
+            h.run(&mut wb, Box::new(SetCells::fill(0, cells, "x".to_owned()))),
+            Ok(())
+        );
+        assert_eq!(shown(&mut wb, 3, 1), "x");
+        let filled = wb.engine().filled_cells(
+            0,
+            fs_calc::CellArea {
+                top: 1,
+                left: 1,
+                bottom: 2,
+                right: 1,
+            },
+        );
+        let filled = filled.unwrap_or_default();
+        assert_eq!(filled, vec![(1, 1), (2, 1)]);
+        assert_eq!(h.run(&mut wb, Box::new(SetCells::clear(0, filled))), Ok(()));
+        assert_eq!(h.undo_label(), Some("Clear"));
+        assert_eq!(shown(&mut wb, 1, 1), "");
+        assert_eq!(shown(&mut wb, 3, 1), "x");
+        assert_eq!(h.undo(&mut wb), Ok(true));
+        assert_eq!(shown(&mut wb, 2, 1), "x");
+        assert_eq!(h.undo(&mut wb), Ok(true));
+        assert_eq!(wb.used_extent(0), None);
+    }
+
+    #[test]
+    fn a_failed_typing_changes_nothing() {
+        let mut wb = wb();
+        let mut h = History::new();
+        let bad = SetCells::fill(0, vec![(1, 1), (0, 1)], "x".to_owned());
+        assert!(h.run(&mut wb, Box::new(bad)).is_err());
+        assert_eq!(wb.used_extent(0), None);
+        assert_eq!(h.undo_label(), None);
     }
 
     #[test]

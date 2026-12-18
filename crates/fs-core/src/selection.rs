@@ -1,7 +1,8 @@
 //! The selection: one or more blocks of cells and the active cell, with
 //! Excel's rules for clicks, drags, Shift and Ctrl, headers and select-all.
 
-use crate::{CellRef, MAX_COLS, MAX_ROWS};
+use crate::address::column_number;
+use crate::{CellRef, MAX_COLS, MAX_ROWS, ParseAddressError};
 
 /// A block of cells, inclusive, always with `top <= bottom` and
 /// `left <= right`.
@@ -81,6 +82,33 @@ impl CellRange {
     pub fn cell_count(&self) -> u64 {
         u64::from(self.bottom - self.top + 1) * u64::from(self.right - self.left + 1)
     }
+
+    /// Parses what the name box takes: `B7`, `A1:C5`, whole columns `B:D`
+    /// or whole rows `2:5` (case and `$` ignored).
+    pub fn parse(s: &str) -> Result<Self, ParseAddressError> {
+        let err = || ParseAddressError::new(s);
+        let s = s.trim();
+        let Some((a, b)) = s.split_once(':') else {
+            return s.parse::<CellRef>().map(Self::cell);
+        };
+        if let (Ok(a), Ok(b)) = (a.parse::<CellRef>(), b.parse::<CellRef>()) {
+            return Ok(Self::from_corners(a, b));
+        }
+        let bare = |p: &str| p.trim().trim_start_matches('$').to_owned();
+        let (a, b) = (bare(a), bare(b));
+        if let (Some(x), Some(y)) = (column_number(&a), column_number(&b)) {
+            return Ok(Self::cols(x, y));
+        }
+        let row = |p: &str| {
+            p.parse::<u32>()
+                .ok()
+                .filter(|r| (1..=MAX_ROWS).contains(r) && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        match (row(&a), row(&b)) {
+            (Some(x), Some(y)) => Ok(Self::rows(x, y)),
+            _ => Err(err()),
+        }
+    }
 }
 
 /// How the last block extends (Shift+click, drag, Shift+arrows).
@@ -92,6 +120,16 @@ pub enum Extend {
     Rows,
     /// Whole columns from the anchor's column to the focus's.
     Cols,
+}
+
+/// Where Enter (Down), Shift+Enter (Up), Tab (Right) and Shift+Tab (Left)
+/// move the active cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advance {
+    Down,
+    Up,
+    Right,
+    Left,
 }
 
 /// The selected blocks and the active cell.
@@ -321,6 +359,71 @@ impl Selection {
         self.select_cell(to);
     }
 
+    /// Enter, Shift+Enter, Tab and Shift+Tab after typing: with one cell
+    /// selected, moves to the next cell; with more, moves the active cell
+    /// inside the selection without changing it, wrapping at the edges of
+    /// a block and on to the next block.
+    pub fn advance(&mut self, step: Advance) {
+        if self.ranges.len() == 1 && self.last().is_single_cell() {
+            let (rows, cols) = match step {
+                Advance::Down => (1, 0),
+                Advance::Up => (-1, 0),
+                Advance::Right => (0, 1),
+                Advance::Left => (0, -1),
+            };
+            self.move_by(rows, cols);
+            return;
+        }
+        let r = self.last();
+        let CellRef { row, col } = self.active;
+        // The next cell inside `r`, or None past its end.
+        let inside = match step {
+            Advance::Down if row < r.bottom => Some((row + 1, col)),
+            Advance::Down if col < r.right => Some((r.top, col + 1)),
+            Advance::Up if row > r.top => Some((row - 1, col)),
+            Advance::Up if col > r.left => Some((r.bottom, col - 1)),
+            Advance::Right if col < r.right => Some((row, col + 1)),
+            Advance::Right if row < r.bottom => Some((row + 1, r.left)),
+            Advance::Left if col > r.left => Some((row, col - 1)),
+            Advance::Left if row > r.top => Some((row - 1, r.right)),
+            _ => None,
+        };
+        let forward = matches!(step, Advance::Down | Advance::Right);
+        let (row, col) = match inside {
+            Some(cell) => cell,
+            None => {
+                // On to the next block (the first when this is the last),
+                // which becomes the last one: rotate the list.
+                if forward {
+                    self.ranges.rotate_left(1);
+                } else {
+                    self.ranges.rotate_right(1);
+                }
+                let next = self.last();
+                if forward {
+                    (next.top, next.left)
+                } else {
+                    (next.bottom, next.right)
+                }
+            }
+        };
+        let last = self.last();
+        self.active = CellRef { row, col };
+        self.anchor = self.active;
+        self.focus = CellRef {
+            row: if row == last.top {
+                last.bottom
+            } else {
+                last.top
+            },
+            col: if col == last.left {
+                last.right
+            } else {
+                last.left
+            },
+        };
+    }
+
     /// Moves the focus by (`rows`, `cols`) and extends to it (Shift+arrow).
     /// A block of whole rows only grows or shrinks by rows, columns by
     /// columns.
@@ -459,6 +562,71 @@ mod tests {
         assert_eq!(s.last(), CellRange::cols(2, 4));
         s.extend_by(0, 1);
         assert_eq!(s.last(), CellRange::cols(2, 5));
+    }
+
+    #[test]
+    fn enter_and_tab_move_inside_the_selection() {
+        let mut s = Selection::new(c(1, 1));
+        s.advance(Advance::Up);
+        assert_eq!(s.active(), c(1, 1));
+        s.advance(Advance::Down);
+        s.advance(Advance::Right);
+        assert_eq!(s.ranges(), &[CellRange::cell(c(2, 2))]);
+
+        let block = CellRange::from_corners(c(2, 2), c(3, 3));
+        s.select_range(block, c(2, 2));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            s.advance(Advance::Down);
+            seen.push(s.active());
+        }
+        assert_eq!(seen, vec![c(3, 2), c(2, 3), c(3, 3), c(2, 2), c(3, 2)]);
+        assert_eq!(s.ranges(), &[block], "the selection stays");
+        s.advance(Advance::Up);
+        s.advance(Advance::Up);
+        assert_eq!(s.active(), c(3, 3), "wraps backwards");
+        s.advance(Advance::Right);
+        assert_eq!(s.active(), c(2, 2));
+        s.advance(Advance::Left);
+        assert_eq!(s.active(), c(3, 3));
+
+        // Two blocks: on to the next one, and back to the first.
+        let mut s = Selection::new(c(1, 1));
+        s.extend_to(c(2, 1));
+        s.add_cell(c(5, 5));
+        s.advance(Advance::Down);
+        assert_eq!(s.active(), c(1, 1));
+        assert_eq!(s.last(), CellRange::from_corners(c(1, 1), c(2, 1)));
+        s.advance(Advance::Down);
+        s.advance(Advance::Down);
+        assert_eq!(s.active(), c(5, 5));
+        assert_eq!(s.ranges().len(), 2);
+        s.advance(Advance::Up);
+        assert_eq!(s.active(), c(2, 1));
+    }
+
+    #[test]
+    fn parses_name_box_ranges() {
+        assert_eq!(CellRange::parse("b7"), Ok(CellRange::cell(c(7, 2))));
+        assert_eq!(
+            CellRange::parse(" $C$5:a1 "),
+            Ok(CellRange::from_corners(c(1, 1), c(5, 3)))
+        );
+        assert_eq!(CellRange::parse("D:b"), Ok(CellRange::cols(2, 4)));
+        assert_eq!(CellRange::parse("$3:5"), Ok(CellRange::rows(3, 5)));
+        for bad in [
+            "",
+            "A",
+            "A1:",
+            ":B2",
+            "0:3",
+            "A:3",
+            "XFE:XFE",
+            "1:1048577",
+            "hello",
+        ] {
+            assert!(CellRange::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -30,6 +30,12 @@ impl fmt::Display for CellRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseAddressError(String);
 
+impl ParseAddressError {
+    pub(crate) fn new(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+}
+
 impl fmt::Display for ParseAddressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "\"{}\" is not a valid cell reference", self.0)
