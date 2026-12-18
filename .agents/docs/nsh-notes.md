@@ -1,18 +1,33 @@
 # NSH notes
 
 What we learned about NSH (Native Shell) by reading the installed CLI and the crate sources. Never write NSH APIs
-from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src/*/nsh-core-0.9.0` (and
-`nsh-base-0.9.0`, `nsh-platform-windows-0.9.0`). Online docs: <https://nsh.dev>, model-readable at
-<https://nsh.dev/llms.txt>.
+from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src/*/nsh-core-<version>` (and
+`nsh-base-<version>`, `nsh-platform-windows-<version>`; `<version>` is the pin in `crates/fs-app/Cargo.toml`,
+**0.10.1** now). Online docs: <https://nsh.dev>, model-readable at <https://nsh.dev/llms.txt>.
 
 ## Version
 
-- Installed CLI: **nsh 0.9.0** (scoop, `C:\Users\<you>\scoop\apps\nsh\current`). AGENTS.md said "about v0.1";
-  it is much further along than that.
-- crates.io already has **0.10.1** of `nsh-core`/`nsh-macros`/`nsh-testing`. The CLI's generated README says to keep
-  the `nsh-*` crates at the CLI's version, because `nsh run`/`nsh test` build their runners from the same version.
-  So we pin `=0.9.0`. Upgrading means `scoop update nsh` (owner's call) and bumping the pins together.
+- **Policy (owner, M1): use the latest NSH.** Current: CLI **nsh 0.10.1** (scoop,
+  `C:\Users\<you>\scoop\apps\nsh\current`) and the `nsh-*` crates pinned `=0.10.1`.
+- The CLI's generated README says to keep the `nsh-*` crates at the CLI's version, because `nsh run`/`nsh test`
+  build their runners from the same version. So the pins are exact and move together with the CLI.
+- At the start of each milestone, check for a newer release: `scoop status` (or `scoop info nsh`) and
+  `cargo search nsh-core --limit 1`. If there is one (the owner asked for the latest, so this is pre-approved):
+  1. `scoop update nsh`, then `nsh --version`.
+  2. Set every `nsh-*` pin in `crates/fs-app/Cargo.toml` to that exact version (`=x.y.z`) and `cargo build -p fs-app`.
+  3. Compare the public items of the files the APIs below come from (`element/host.rs`, `element/builder.rs`,
+     `ops.rs`, `element/ambient.rs`, and `nsh-platform-windows`'s `app.rs`, `fps.rs`, `canvas.rs`) between the old
+     and new sources, fix what broke, and note changes in "Upgrades" below.
+  4. Delete `crates/fs-app/.nsh/rust` (generated runners for the old version; `nsh test` regenerates them).
+  5. Update the version numbers here and in `README.md`, then run `./scripts/check.ps1` and commit.
 - The scoop install has no local docs besides `README.md`; the crate sources are the reference (well commented).
+
+## Upgrades
+
+- **0.9.0 → 0.10.1 (2026-12-19, start of M1).** Built without code changes. The APIs listed below are unchanged;
+  additions we may use: `on_drag_enter`/`on_drag_over`/`on_drag_leave`/`on_drop` (drag and drop, M8 images),
+  `on_aux_click` (middle click), `pass_secondary_press`, and the Windows app's `set_ui_scale` (zoom, M10).
+  Removed: `stays_open_on_press_outside` (unused). The `nsh::fps` line format is the same.
 
 ## What NSH is
 
@@ -37,7 +52,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - `AppOptions { trace, fps, .. }`: `fps: true` logs frame rate, frame phases, commits, CPU and memory once a second
   (log target `nsh::fps`). Use this for the M1 scrolling measurement.
 
-## APIs we will need (from the sources, 0.9.0)
+## APIs we will need (from the sources; checked against 0.9.0 and 0.10.1)
 
 - Window: `nsh_core::element::desktop::window().id("main").content(|| ...)`. Quit: `desktop::quit()`.
 - Layout: `view()` with Tailwind-style builder methods (`flex_1`, `p_6`, `gap_3`, `bg`, `text_color`) and

@@ -19,7 +19,7 @@ UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 
 - Windows 11, x86_64
 - Rust stable 1.100 or newer, MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`)
-- NSH CLI 0.9.0 (`scoop install nsh`), only needed for `nsh test` and packaging. The app's NSH crates are pinned to
+- NSH CLI 0.10.1 (`scoop install nsh`), only needed for `nsh test` and packaging. The app's NSH crates are pinned to
   the same version.
 
 ## Build and run

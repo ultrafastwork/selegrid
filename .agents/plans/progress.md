@@ -50,7 +50,6 @@ Build times are single runs on the owner's machine (one at a time, nothing else 
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
 
 ## Decisions made without the owner
-- NSH crates pinned to `=0.9.0` to match the installed CLI (crates.io has 0.10.1; upgrading is the owner's call).
 - Pure-Rust NSH app (no TSX/QuickJS): fits "Rust with an NSH UI", no JS VM at startup.
 - `fs-calc` wraps IronCalc's `Model`, not `UserModel`: our own `Command`s own undo (AGENTS.md rule), and `UserModel`
   recalculates after every edit. Revisit in M2.
@@ -61,13 +60,13 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - App id `dev.fastspreadsheet.app` (Windows taskbar grouping). Change before packaging if the owner wants another.
 
 ## Open questions for the owner
-1. **Upgrade NSH to 0.10?** Still open: at the start of M1 `nsh --version` showed 0.9.0, so the pins stay at
-   `=0.9.0`. Recommended: the owner runs `scoop update nsh`; the next session then sets every `nsh-*` pin to the
-   exact version `nsh --version` prints, rebuilds, re-checks the APIs in `nsh-notes.md` and notes changes there.
+(none yet)
 
 The M0 on-screen check was not done before M1 started; its checklist is repeated in the M1 report.
 
 ## Decisions made with the owner
+- (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins
+  `=0.10.1`). Each milestone starts by checking for a newer release; steps in `nsh-notes.md` ("Version").
 - (Start of M1, recommended answers applied because the owner gave none.) Keep wrapping IronCalc's `Model`, not
   `UserModel`: our `Command`s own undo. Keep the app id `dev.fastspreadsheet.app`.
 - Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of

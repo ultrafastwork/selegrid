@@ -17,7 +17,9 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 
 - Windows 11, x86_64, MSVC toolchain, stable Rust only. No nightly, no Forge.
 - The shell is PowerShell. Use Windows paths and PowerShell syntax.
-- NSH is installed via scoop (v0.9.0 as of M0) and still young. Never write NSH APIs from memory. Check `.agents/docs/nsh-notes.md` first, then `nsh --help` and the crate sources in `~/.cargo/registry/src/*/nsh-core-<version>` (the scoop install has no local docs or examples). Record surprises in `nsh-notes.md`.
+- NSH is installed via scoop and still young. The owner wants the latest NSH: the CLI and the `nsh-*` crate pins
+  (`crates/fs-app/Cargo.toml`, exact `=x.y.z`) move together to the newest release; see "Version" in `nsh-notes.md`
+  for the upgrade steps. Never write NSH APIs from memory. Check `.agents/docs/nsh-notes.md` first, then `nsh --help` and the crate sources in `~/.cargo/registry/src/*/nsh-core-<version>` (the scoop install has no local docs or examples). Record surprises in `nsh-notes.md`.
 - Don't install system software. Suggest it to the owner instead.
 
 ## Commands
