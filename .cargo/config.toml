@@ -1,0 +1,5 @@
+# rust-lld ships with the Rust toolchain. Measured in M0: incremental rebuilds 15-30% faster
+# than MSVC link.exe, clean builds 3-8% faster (see .agents/plans/progress.md).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+

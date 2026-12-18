@@ -1,0 +1,61 @@
+# Roadmap
+
+Work one milestone at a time. A milestone is done when its items work, the `milestone-checkpoint` skill passes, and the owner has checked it on screen. If the owner asks for something out of order, do it and note the change in `progress.md`.
+
+## M0 — Setup
+- Git repo, Cargo workspace with the crates from `architecture.md`, build profiles, `scripts/check.ps1`.
+- NSH: check the installed version and docs, then get an NSH window open from `fs-app`. Write `nsh-notes.md`.
+- IronCalc: read its docs and limits, then write `engine-gaps.md`.
+- Measure clean and incremental build times, with and without `rust-lld`.
+
+## M1 — Grid
+- Virtualized grid with row and column headers, smooth scrolling.
+- Selection: click, drag, Shift, Ctrl, whole rows and columns, select all.
+- Keyboard: arrows, Ctrl+arrows, Page Up/Down, Home/End, Ctrl+Home/End.
+- Resize rows and columns (drag, double-click to autofit), freeze panes.
+
+## M2 — Editing and formulas
+- Editing in the cell and in the formula bar, plus a name box.
+- IronCalc recalculation and error values (#DIV/0!, #REF!, #NAME?, …).
+- A1 references, `$` absolute and relative references, F4 to cycle them.
+- Undo/redo.
+
+## M3 — Files
+- Open and save .xlsx and .csv, with Save As.
+- Recent files, unsaved-changes prompt, autosave and crash recovery.
+- Round-trip tests on generated and real files.
+
+## M4 — Formatting
+- Number formats: General, number, currency, accounting, percent, date, time, custom codes.
+- Font, size, bold/italic/underline/strikethrough, text and fill colors.
+- Borders, alignment, wrap text, merge cells, format painter, cell styles.
+
+## M5 — Clipboard and fill
+- Copy, cut, and paste within the app and to and from Excel (TSV and HTML on the Windows clipboard).
+- Paste special (values, formats, formulas, transpose).
+- Fill handle with series (numbers, dates, weekdays, months), adjusting references when formulas are copied.
+
+## M6 — Sheets and structure
+- Multiple sheets: add, rename, reorder, delete, tab colors.
+- Insert and delete rows and columns with reference updates, hide and unhide.
+- Find and replace, Go To.
+
+## M7 — Data tools
+- Sort and AutoFilter.
+- Conditional formatting: value rules, color scales, data bars.
+- Data validation (lists).
+
+## M8 — Images
+- Insert PNG, JPEG, GIF, SVG, and WebP from a file or the clipboard.
+- Move and resize with handles, anchored to cells.
+- Keep images in .xlsx on save and load.
+
+## M9 — Charts
+- Column, bar, line, pie, and scatter charts from a selection.
+- Editable title and series, saved to .xlsx where possible.
+
+## M10 — Polish
+- Ribbon-style toolbar, right-click menus, Excel keyboard shortcuts.
+- Zoom, print, and export to PDF.
+- Dark mode following Windows, high-DPI and multi-monitor support.
+- Installer.

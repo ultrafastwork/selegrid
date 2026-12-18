@@ -1,0 +1,65 @@
+# AGENTS.md
+
+FastSpreadsheet is a fast, native spreadsheet editor for Windows 11, aiming at Excel-level features: formatting, formulas, images, multiple sheets, and faithful .xlsx round-tripping. It's written in Rust with an NSH (Native Shell) UI and the IronCalc formula engine.
+
+This file holds the standing rules for every session. What to build, and in what order, lives in `.agents/`.
+
+## Where things are
+
+- `.agents/docs/` holds reference material: `architecture.md` (crate layout and design rules), `performance.md` (targets), plus notes you write as you learn (`nsh-notes.md`, `engine-gaps.md`).
+- `.agents/plans/` holds `roadmap.md` (milestones and their done criteria) and `progress.md` (current state). Read `progress.md` at the start of each session to find where work stands.
+- `.agents/prompts/` holds reusable prompts the owner pastes in. You don't need to read them unless asked.
+- `.agents/skills/` holds procedures, and it's the only place to edit them. Use `milestone-checkpoint` whenever you finish a milestone. Some tools only discover skills in their own folders, such as `.claude/skills/`. Those folders hold short pointer files that send you back to `.agents/skills/`. When you add a skill, add a matching pointer.
+
+If you change a design decision, update the matching file in `.agents/docs/` in the same commit and tell the owner.
+
+## Environment
+
+- Windows 11, x86_64, MSVC toolchain, stable Rust only. No nightly, no Forge.
+- The shell is PowerShell. Use Windows paths and PowerShell syntax.
+- NSH is installed via scoop (v0.9.0 as of M0) and still young. Never write NSH APIs from memory. Check `nsh --help`, the installed docs and examples, and record surprises in `.agents/docs/nsh-notes.md`.
+- Don't install system software. Suggest it to the owner instead.
+
+## Commands
+
+- Full check: `./scripts/check.ps1` (fmt, clippy with `-D warnings`, tests). Run it before every commit.
+- Tests only: `cargo test --workspace`
+- Fast optimized build for performance checks: `cargo build --profile dev-release`
+- Run the app: `cargo run -p fs-app` (dev build shows logs in the console with `$env:RUST_LOG='info'`). Details in `.agents/docs/nsh-notes.md`.
+- Startup time: `fs-app.exe --startup-bench <file>` appends the ms from process start to the first frame to `<file>`, then quits.
+- Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
+
+Update this list when commands change.
+
+## Dependencies
+
+- Add crates with `cargo add` so you get the current version.
+- Prefer maintained crates (a release within about the last year). Use `default-features = false` when the defaults aren't needed. Avoid heavy proc-macro crates.
+- Say why you picked a new dependency in the commit message.
+
+## Code rules
+
+- Spreadsheet logic never depends on UI code. Everything outside `fs-app` must be testable with `cargo test` and no window open.
+- Only `fs-calc` imports IronCalc. Only `fs-app` imports NSH.
+- Every user edit goes through an undoable `Command`.
+- The UI thread never waits on file I/O or long recalculation.
+- No `unwrap()` or `expect()` on user data or file contents. Return errors and show them to the user.
+- No `todo!()`, stubs, or silently ignored errors in finished work. List anything unfinished under "Known gaps" in `progress.md`.
+- Opening and saving a file must never lose content without warning the user first.
+
+## Behavior
+
+- Match Excel's behavior by default (shortcuts, fill series, paste rules, error values). The owner's habits come from Excel.
+- When speed and a feature conflict, protect speed and tell the owner about the trade-off.
+
+## Verifying work
+
+- You can't see the app window. Test logic with unit tests, xlsx round-trips with golden tests, and the grid's layout math with plain tests. Use NSH's headless trace or test mode if it has one.
+- For anything only a person can check, give the owner a short list of what to click and what should happen.
+- Build test .xlsx files in code with `rust_xlsxwriter`. Don't commit large binaries. Ask the owner for real Excel files when a feature needs them.
+
+## Working with the owner
+
+- Work one milestone at a time. Stop at the end of each milestone and wait for the owner.
+- Ask before choices that would be costly to undo: a new major dependency, an architecture change, or file-format behavior. For small choices, pick what's closest to Excel, note it in `progress.md`, and keep going.
+- Commit after each working step with a clear message. Never rewrite git history, force-push, or delete the owner's files without asking.
