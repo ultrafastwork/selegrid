@@ -671,23 +671,22 @@ impl Kept {
         }
     }
 
-    /// Puts what was kept into `xlsx`, the bytes IronCalc wrote.
+    /// Puts what was kept into `xlsx`, the bytes IronCalc wrote, and turns
+    /// IronCalc's own error values into ones Excel knows (Excel refuses a
+    /// file with `#CIRC!` in it).
     pub fn merge_into(&self, xlsx: Vec<u8>) -> Result<Vec<u8>, String> {
-        if !self.has_parts() {
-            return Ok(xlsx);
-        }
         let mut src = ZipArchive::new(Cursor::new(xlsx.as_slice())).map_err(|e| e.to_string())?;
         let text = |src: &mut ZipArchive<Cursor<&[u8]>>, path: &str| {
             read_text(src, path).ok_or_else(|| format!("the engine wrote no {path}"))
         };
         let mut types = ContentTypes::parse(&text(&mut src, "[Content_Types].xml")?)?;
-        let info = read_workbook(&text(&mut src, "xl/workbook.xml")?)?;
+        let workbook_xml = text(&mut src, "xl/workbook.xml")?;
+        let info = read_workbook(&workbook_xml)?;
         let mut workbook_rels = xml::rels(&text(&mut src, "xl/_rels/workbook.xml.rels")?)?;
         let mut replaced: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut errors_fixed = false;
         for entry in &info.sheets {
-            let Some(kept) = self.sheets.get(&entry.sheet_id) else {
-                continue;
-            };
+            let kept = self.sheets.get(&entry.sheet_id);
             let Some(path) = workbook_rels
                 .iter()
                 .find(|r| r.id == entry.rel_id)
@@ -695,7 +694,18 @@ impl Kept {
             else {
                 continue;
             };
-            let sheet_xml = text(&mut src, &path)?;
+            let mut sheet_xml = text(&mut src, &path)?;
+            let fixed = fix_error_values(&sheet_xml);
+            if let Some(fixed) = fixed {
+                sheet_xml = fixed;
+                errors_fixed = true;
+            } else if kept.is_none() {
+                continue;
+            }
+            let Some(kept) = kept else {
+                replaced.insert(path, sheet_xml.into_bytes());
+                continue;
+            };
             replaced.insert(path.clone(), splice(&sheet_xml, kept)?.into_bytes());
             if !kept.rels.is_empty() {
                 let rels_path = xml::rels_path(&path);
@@ -716,6 +726,12 @@ impl Kept {
                 replaced.insert(rels_path, xml::rels_xml(&rels).into_bytes());
             }
         }
+        if errors_fixed {
+            // Excel recalculates on opening, so it shows its own values for
+            // the cells whose errors were replaced.
+            let calc = workbook_xml.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
+            replaced.insert("xl/workbook.xml".to_owned(), calc.into_bytes());
+        }
         if !self.workbook_rels.is_empty() {
             workbook_rels.extend(self.workbook_rels.iter().cloned());
             replaced.insert(
@@ -723,17 +739,23 @@ impl Kept {
                 xml::rels_xml(&workbook_rels).into_bytes(),
             );
         }
-        for (path, part) in &self.parts {
-            if let Some(ct) = &part.content_type
-                && types.of(path) != Some(ct.as_str())
-            {
-                types.overrides.insert(path.clone(), ct.clone());
+        if !self.parts.is_empty() {
+            for (path, part) in &self.parts {
+                if let Some(ct) = &part.content_type
+                    && types.of(path) != Some(ct.as_str())
+                {
+                    types.overrides.insert(path.clone(), ct.clone());
+                }
             }
+            replaced.insert(
+                "[Content_Types].xml".to_owned(),
+                types.to_xml().into_bytes(),
+            );
         }
-        replaced.insert(
-            "[Content_Types].xml".to_owned(),
-            types.to_xml().into_bytes(),
-        );
+        if replaced.is_empty() {
+            drop(src);
+            return Ok(xlsx);
+        }
 
         let mut out = ZipWriter::new(Cursor::new(Vec::with_capacity(xlsx.len() + 4096)));
         // The rewritten parts are whole sheets: deflate level 3 is about
@@ -766,6 +788,61 @@ impl Kept {
         }
         Ok(out.finish().map_err(zip_err)?.into_inner())
     }
+}
+
+/// IronCalc's error values Excel doesn't know, and what a saved cell holds
+/// instead: a circular reference shows 0 in Excel (its last value, 0 when
+/// it never had one); the others become `#N/A` (Excel recalculates the
+/// file on opening anyway).
+const ENGINE_ERRORS: [(&str, Option<&str>); 3] = [
+    ("#CIRC!", None),
+    ("#ERROR!", Some("#N/A")),
+    ("#N/IMPL", Some("#N/A")),
+];
+
+/// `sheet` with IronCalc's own error values replaced (`None`: there were
+/// none). Cells look like `<c r="A1" t="e"><f>B1</f><v>#CIRC!</v></c>`.
+fn fix_error_values(sheet: &str) -> Option<String> {
+    if !ENGINE_ERRORS.iter().any(|(e, _)| sheet.contains(e)) {
+        return None;
+    }
+    // (where the value starts, the error, its replacement)
+    let mut hits: Vec<(usize, &str, Option<&str>)> = Vec::new();
+    for (error, instead) in ENGINE_ERRORS {
+        let value = format!("<v>{error}</v>");
+        hits.extend(
+            sheet
+                .match_indices(&value)
+                .map(|(at, _)| (at, error, instead)),
+        );
+    }
+    hits.sort_by_key(|h| h.0);
+    let mut out = String::with_capacity(sheet.len());
+    let mut done = 0;
+    for (at, error, instead) in hits {
+        match instead {
+            Some(instead) => {
+                out.push_str(&sheet[done..at]);
+                out.push_str(&format!("<v>{instead}</v>"));
+            }
+            None => {
+                // A number now: the cell's `t="e"` goes too.
+                let cell = sheet[..at].rfind("<c ").filter(|&c| c >= done);
+                match cell.and_then(|c| sheet[c..at].find('>').map(|gt| (c, c + gt))) {
+                    Some((c, gt)) => {
+                        out.push_str(&sheet[done..c]);
+                        out.push_str(&sheet[c..gt].replace(" t=\"e\"", ""));
+                        out.push_str(&sheet[gt..at]);
+                    }
+                    None => out.push_str(&sheet[done..at]),
+                }
+                out.push_str("<v>0</v>");
+            }
+        }
+        done = at + format!("<v>{error}</v>").len();
+    }
+    out.push_str(&sheet[done..]);
+    Some(out)
 }
 
 /// The `uri` attribute of an `<ext>` element.
@@ -969,6 +1046,21 @@ mod tests {
         let ext = r#"<ext uri="u" xmlns:x14="x14ns"><x14:a xr:b="1"/></ext>"#;
         let got = rename_ids(ext, &r, &renamed).ok().flatten().map(|(_, p)| p);
         assert_eq!(got, Some(["xr".to_owned()].into()));
+    }
+
+    #[test]
+    fn engine_errors_become_excel_values() {
+        let sheet = r#"<sheetData><row r="1"><c r="A1" s="2" t="e"><f>B1+1</f><v>#CIRC!</v></c><c r="B1" t="e"><f>X()</f><v>#N/IMPL</v></c><c r="C1" t="e"><v>#DIV/0!</v></c><c r="D1" t="s"><v>0</v></c></row></sheetData>"#;
+        assert_eq!(
+            fix_error_values(sheet).as_deref(),
+            Some(
+                r#"<sheetData><row r="1"><c r="A1" s="2"><f>B1+1</f><v>0</v></c><c r="B1" t="e"><f>X()</f><v>#N/A</v></c><c r="C1" t="e"><v>#DIV/0!</v></c><c r="D1" t="s"><v>0</v></c></row></sheetData>"#
+            )
+        );
+        assert_eq!(
+            fix_error_values("<c r=\"A1\" t=\"e\"><v>#REF!</v></c>"),
+            None
+        );
     }
 
     #[test]

@@ -230,13 +230,17 @@ pub fn write_file(
     bytes: Vec<u8>,
     kept: Option<&Kept>,
 ) -> Result<(), String> {
-    let bytes = match (format, kept) {
-        (FileFormat::Xlsx, Some(kept)) => catch_unwind(AssertUnwindSafe(|| kept.merge_into(bytes)))
-            .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
-            .map_err(|why| {
-                format!("The parts kept from the original file couldn't be put back: {why}")
-            })?,
-        _ => bytes,
+    let nothing_kept = Kept::default();
+    let bytes = match format {
+        // Always through `merge_into`: it also turns IronCalc's own error
+        // values into ones Excel opens.
+        FileFormat::Xlsx => {
+            let kept = kept.unwrap_or(&nothing_kept);
+            catch_unwind(AssertUnwindSafe(|| kept.merge_into(bytes)))
+                .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
+                .map_err(|why| format!("The file couldn't be finished: {why}"))?
+        }
+        FileFormat::Csv(_) => bytes,
     };
     replace_file(path, &bytes).map_err(|e| io_message(path, &e))
 }

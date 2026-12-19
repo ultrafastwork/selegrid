@@ -3,9 +3,19 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M2 — Editing and formulas: built, checkpoint passed. Claude did the M0/M1/M2 on-screen checks with the
-computer-use tools on 2026-12-19 and fixed four bugs (below); what only the owner can judge is left unticked in
-`onscreen-checks.md`. Next: M3.
+M3 — Files: built, checkpoint passed (2026-12-19). Waiting for the owner's on-screen check (`onscreen-checks.md`,
+M3 section) before M4. Claude couldn't use the computer-use tools this session (the owner was on Remote Control,
+where the app can't be approved), so nothing of M3 has been seen on screen yet; the file logic is tested in code
+and the saved files were checked in the installed Excel (below).
+
+## Short check before M3 (2026-12-19)
+The owner asked Claude to try the unticked parts of `onscreen-checks.md` its tools can do (Shift/Ctrl on headers,
+row-edge resize, undo of freezing, Enter inside a selected block, clicking another cell after `=A1`, fixing a
+circular reference). The tools couldn't reach the app (Remote Control), so Claude covered each in `GridModel` tests
+instead (`header_clicks_select_whole_lines`, `freeze_and_unfreeze_panes`, `enter_walks_inside_a_selected_block`,
+`after_a_typed_reference_a_click_commits_and_selects`, `fixing_a_circular_reference_clears_the_status_bar`; row
+edges already had `resizing_a_selected_row_resizes_every_selected_row`). All pass, so no logic bug; the NSH wiring
+of these is still the owner's to see. NSH 0.10.1 is still the latest (scoop and crates.io).
 
 ## On-screen check by Claude (2026-12-19)
 Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and what's left for the owner). Fixed:
@@ -19,6 +29,30 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - **The window had no title** (title bar, taskbar, Alt+Tab): it's "FastSpreadsheet" now.
 
 ## Done
+- **M3 (2026-12-19)**
+  - Start: NSH 0.10.1 and IronCalc 0.9.1 still the latest; the unticked M1/M2 items got model tests (above).
+  - `fs-calc`: `IronCalcEngine::from_xlsx`, `Engine::to_xlsx`, `sheet_names`, `rename_sheet`; IronCalc's importer and
+    exporter run inside `catch_unwind` (its exporter panics on a formula without a value: we recalculate first).
+  - `fs-core`: the recalculation job can also export (`Workbook::start_export` with an `Exporter` closure, on the
+    worker, recalculating first only if needed); `Workbook::loaded` (formulas keep the file's values);
+    `History::changes` (unsaved changes).
+  - `fs-io` (new): `open` (progress callback; .xlsx, .csv/.txt/.tsv, other files by content), `exporter` +
+    `write_file` (temp file then rename: a failed save leaves the old file), `keep.rs` (what IronCalc drops, kept
+    and spliced back; see `architecture.md` "Files"), `csv.rs` (encodings, delimiter detection, Excel-like typing,
+    quoting), `recent.rs`, `recovery.rs` (AutoRecover store with per-app locks). 21 unit tests, 6 round-trip tests
+    on rust_xlsxwriter files (image, chart, note, data validation, AutoFilter, table, print setup, tab color,
+    outline, rich text, CSV in Windows-1252 with semicolons).
+  - Checked in the installed Excel through COM (`scripts/excel-check.ps1`, which refuses repaired files; a
+    deliberately broken file fails it): our saved copies of the test workbook, and of a workbook Excel itself wrote
+    with sparklines, a data bar, a hyperlink, a shape, print titles and a threaded comment, open without repairs
+    and with every one of those still there.
+  - `fs-app`: `document.rs` (file state and the model's side of New/Open/Save/AutoRecover, 10 tests), `files.rs`
+    (File menu as a native popup: New, Open, Save, Save As, 10 recent files, Exit; Ctrl+N, Ctrl+O, Ctrl+F12, Ctrl+S,
+    Shift+F12, F12; "Want to save your changes to 'Book1'?" before New, Open and closing, including the window's
+    close button and Alt+F4; warnings before a save loses something; opening on a worker with progress in the status
+    bar; dropped files; `fs-app.exe <file>`; AutoRecover every 10 minutes at a pause in typing, offered back after a
+    crash). Title bar "Budget - FastSpreadsheet"; status bar "Opening x (45%)", "Saving x...", and "Sheet Data (1 of
+    2)" for workbooks with several sheets (tabs are M6).
 - **M2 (2026-12-19)**
   - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest; no open questions or owner notes to apply.
   - Measured first: recalculation after editing a cell 10,000 formulas depend on takes 4 ms (target 100 ms).
@@ -76,6 +110,35 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M3) **Nothing of M3 was seen on screen** (File menu, dialogs, close prompt, drop, recovery offer, progress in the
+  status bar): the logic is tested in `GridModel` and `fs-io`, the NSH wiring isn't. M3 list in `onscreen-checks.md`.
+- (M3) **Big files are slow in IronCalc**: a 50.6 MB file (11.3M cells) opens in 16–28 s (runs vary), 95% of it in
+  IronCalc's importer (one thread; it builds a tree of each sheet's XML); peak memory 1.8 GB while loading, 675 MB
+  after. Saving it: export 15–22 s (IronCalc), merge and write 2.6 s. The UI stays responsive and the status bar
+  shows progress (a percentage while reading, then seconds: IronCalc gives no progress). While saving, input waits
+  (the engine is out). Fix candidates: a streaming importer upstream, or reading sheets in parallel.
+- (M3) Sheets we rewrite (to put kept parts back) use deflate level 3: about 20% bigger than at the default level
+  (the 50.6 MB file saved as 61 MB) for a third of the time. Owner may prefer size; it's one constant in `keep.rs`.
+- (M3) Kept parts (drawings, validation, AutoFilter, tables, print areas...) are positional: right until rows and
+  columns can be inserted or deleted (M6 must move them, or warn). A table whose header cell is edited may be
+  repaired by Excel (the table part keeps the old column name).
+- (M3) Lost on save, with a warning before saving: PivotTables, slicers/timelines, links to other workbooks, data
+  connections, macros, chart sheets, macro/dialog sheets, pictures in cells/data types, mixed formatting inside a
+  cell, outlines (grouped rows/columns), some formatting (pattern and gradient fills, rotation, indents, shrink to
+  fit, half-point font sizes, super/subscript, double underlines), the 1904 date system, workbook structure
+  protection, custom document properties, custom XML.
+- (M3) Lost without a warning (view settings, not content): zoom, page-layout view, the selected cells, which sheet
+  tab was active (IronCalc marks the first visible one), window size, document title/subject in File > Info, the
+  thumbnail.
+- (M3) Only .xlsx and CSV/TXT/TSV: no .xls, .xlsm, .xlsb, .ods. The open dialog offers .xlsx and .csv.
+- (M3) Opening replaces the workbook in this window (after the save prompt); Excel opens another window.
+- (M3) Only one sheet shows (the one active in the file); the others are kept and saved. Saving as CSV writes the one
+  showing.
+- (M3) CSV: values are typed as Excel en-US would (IronCalc's `en` locale); a CSV is written from A1 (Excel starts at
+  the used range's corner, dropping blank leading rows and columns); the delimiter comes from the first 20 lines.
+- (M3) Ctrl+S while editing a cell commits the edit, then saves (Excel ignores Ctrl+S in Edit mode). Picked as the
+  friendlier one; easy to switch.
+- (M3) Drag and drop opens the first file dropped only.
 - (M2) Ctrl+Enter fills at most 100,000 cells (0.6 s on the UI thread: IronCalc re-parses the formula for each
   cell); a bigger selection fills only the active cell and says so. Fix: shift references ourselves from one parse,
   or do the shifting on the worker thread.
@@ -110,7 +173,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   tool won't move the pointer over the desktop).
 - Ctrl+Page Up/Down (switch sheets) does nothing until sheets arrive (M5).
 - After undoing a size change, IronCalc keeps the old default size as a custom one (`engine-gaps.md` #16).
-- Memory: 1.18 GB for the 1,000,000 × 10 benchmark sheet, all IronCalc storage (`engine-gaps.md` #14; M3 target).
+- Memory: 1.18 GB for the 1,000,000 × 10 benchmark sheet filled cell by cell, all IronCalc storage (`engine-gaps.md` #14). A 1,000,000-cell file opened takes 63 MB; 11.3M cells, 675 MB (M3 Measurements).
 - No headless UI test file (`*.test.tsx`) yet: the grid's and editor's behaviour is tested in `GridModel` without
   NSH; the NSH wiring (focus, key bindings, text boxes, pointer events) was checked on screen by Claude on
   2026-12-19. All four bugs found were in that wiring, so an NSH-level test of it is worth adding (M3 or later).
@@ -144,6 +207,13 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | Ctrl+Enter `=A1*2` into 100,000 cells: fill / with recalc | 620 / 695 ms |
 | 2026-12-19 | Cold start to first frame, dev-release, M2 (target < 500 ms), 6 runs | median 203 ms (180–219) |
 | 2026-12-19 | Scroll 1,000,000 × 10, 1200 × 707 pt view, dev-release, M2: frame gap mean / grid code mean, p95 | wheel 16.9 / 0.76, 1.00; fast 16.7 / 2.99, 4.02; jumps 16.7 / 1.80, 4.94 ms |
+| 2026-12-19 | M3 open a 1,000,000-cell .xlsx (100,000 × 10, 4.8 MB; numbers, texts, 250,000 formulas), dev-release (target: report memory) | open 1.35–2.4 s; memory once open 63 MB private (peak 142–242 MB while loading) |
+| 2026-12-19 | Same file: recalculate / export (IronCalc) / merge kept parts and write | 0.25 / 1.3–2.0 / 0.27 s |
+| 2026-12-19 | M3 open a 50.6 MB .xlsx (940,000 × 12 = 11.3M cells), dev-release (target: UI responsive, shows progress) | 16.2–28 s on a worker (UI responsive by design: input waits only for the open itself, status bar shows progress); of which reading what to keep 0.9 s (4.2 s before skipping cells by text search); memory once open 675 MB, peak 1.8 GB |
+| 2026-12-19 | Same file: recalculate / export (IronCalc) / merge and write | 2.9–3.7 / 14.9–22 / 2.6–3.3 s (14.3 s at deflate level 6, 5.2 s at level 1 but 95 MB) |
+| 2026-12-19 | Cold start to first frame, dev-release, M3 (target < 500 ms), 7 runs | median 240 ms (232–267) |
+| 2026-12-19 | Scroll 1,000,000 × 10, 1200 × 707 pt view, dev-release, M3: frame gap mean / grid code mean, p95 | wheel 16.7 / 1.06, 1.48; fast 16.8 / 2.86, 3.60; jumps 16.7 / 1.96, 5.00 ms |
+| 2026-12-19 | M3 recalc: 10,000 dependents (engine / through the grid model) | median 3.3 / 2.4 ms (target 100 ms) |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -179,8 +249,30 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - (M2) The in-cell editor is a text box over the cell with Calibri 11 and a thin accent border; it grows right to
   the view's edge and down with its lines (Excel wraps at the edge; we stop growing).
 
+- (M3) **Keeping what IronCalc drops**: our own splicing of the original file's XML and parts (`fs-io/keep.rs`),
+  not `umya-spreadsheet` (a second full xlsx model, heavy, and it rewrites what it keeps). This was
+  `architecture.md`'s fallback; it needs no new crate (zip and quick-xml come with IronCalc).
+- (M3) Before a save that loses something, one warning per file listing it (Save Anyway / Cancel), like Excel's
+  compatibility checker; CSV gets Excel's "possible data loss" warning once per workbook.
+- (M3) CSV keeps the file's encoding and delimiter; a new CSV is UTF-8 with a byte-order mark and commas (Excel's
+  "CSV UTF-8"). Excel names a CSV's sheet after the file; so do we.
+- (M3) Formulas read from a file keep their saved values; recalculated on open only when the file asks
+  (`fullCalcOnLoad`, written by programs that save formulas without values), else at the first edit.
+- (M3) AutoRecover: every 10 minutes (Excel's default) while there are unsaved changes, at a pause in typing; in
+  `%LOCALAPPDATA%\FastSpreadsheet\Recovery`. A recovered workbook opens unsaved under its name; Save asks where.
+  Recent files: 10, in `%APPDATA%\FastSpreadsheet\recent.txt`.
+- (M3) Opening replaces the workbook in the window (one window for now). The File menu is a native popup menu
+  (no Backstage until the ribbon, M10).
+- (M3) Rewritten sheets use deflate level 3 (speed over ~20% size; see Known gaps).
+
 ## Open questions for the owner
-(none)
+None block M4. Recommendations Claude will follow unless told otherwise:
+1. Real Excel files: send a few workbooks you use (with charts, pivots, comments, odd formatting) so the round trip
+   is tested on them too; the generated and Excel-written test files all pass.
+2. Big files: accept IronCalc's speed for now (50 MB opens in 16–28 s, saves in ~20 s) and revisit with an
+   upstream fix or our own parallel importer later (recommended), rather than now.
+3. Opening a file while one is open: keep replacing it in the same window until there are windows per workbook
+   (recommended), or open a second app window now.
 
 The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The lines left unticked in
 `onscreen-checks.md` (light/dark, smoothness, wheel notch, touchpad, IME and non-ASCII typing, a few untried
@@ -196,8 +288,7 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Apply the owner's notes, if any, from the unticked lines of `onscreen-checks.md`, and any answers.
+1. Apply the owner's notes from the M3 on-screen check (and the older unticked lines) and any answers above.
 2. Check for a newer NSH ("Version" in `nsh-notes.md`).
-3. M3 (files) from `.agents/plans/roadmap.md`: open/save .xlsx and .csv on a worker thread, keep or warn about
-   what IronCalc drops, and measure the 50 MB file and 1M-cell memory targets. Re-measure recalculation on real
-   files (IronCalc walks every cell on each recalculation).
+3. M4 (formatting) from `.agents/plans/roadmap.md`. Formatting changes must flow into what `keep.rs` reports as lost
+   (e.g. once we draw pattern fills, they stop being "lost" only if IronCalc keeps them) and into CSV/xlsx saves.

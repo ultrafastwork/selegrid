@@ -149,6 +149,30 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   check needs full-screen control. The tool types non-ASCII and long strings through the clipboard (Ctrl+V), which
   the grid doesn't handle until paste exists.
 
+## Learned while building files (M3, 0.10.1; none of it seen on screen yet)
+
+- **File dialogs**: `pick_paths(OpenDialog::files().filter(FileFilter::new("Excel Workbook", ["xlsx"])))` and
+  `pick_save_path(SaveDialog::new().file_name("Book1.xlsx").filter(..).directory(..))` (`nsh_core::file_dialog`) are
+  futures: `Result<Option<..>, String>`, `None` when cancelled. The first filter is preselected. The save dialog
+  doesn't promise to add an extension: we add `.xlsx` when the name has none we know.
+- **Asking before the window closes**: `WindowAttributes` (`nsh_core::desktop`, `Default` with `Option` fields;
+  set `close_on_press = Some(false)`) on `app_window().attributes(..)`, plus `.on_close_press(|reason| ..)`; the
+  close button and Alt+F4 then only report, and the app calls `quit()` when ready.
+- **Window title** follows a closure: `app_window().title(move || grid.read(|m| m.title()))`.
+- **Menus**: `nsh_core::element::desktop::popup_menu(vec![MenuItem::new("Save\tCtrl+S").on_select(..),
+  MenuItem::separator(), ..])` shows a native menu at the pointer when called (the returned answer need not be
+  awaited). `MenuItem::shortcut` panics on a bad keystroke and may bind it; we write the shortcut after a tab in
+  the label and bind keys with `on_key_with` instead. `subtitle` shows on macOS only.
+- **Dialogs with choices**: `alert_dialog().action("save", "Save").destructive("discard", "Don't Save")
+  .cancel("cancel", "Cancel").show().await` → `AlertDialogResult { action: Option<SharedString>, .. }`.
+- **Dropped files**: `.on_file_drop(|e: &FileDropEvent| ..)`; `e.uris` are `file:///C:/a%20b.xlsx` URLs
+  (`files::path_of_file_url`).
+- **App-wide shortcuts**: `on_key_with("ctrl+s", KeyOptions { when: When::Always, over_focused:
+  OverFocused::Always, .. })` works while a text box has the focus too.
+- **`Stored<T>`** has `with(|v: &mut T| ..)` and `replace`, no `update` (that's `Signal`'s).
+- **Timers in a task**: `timer(duration).await` (a `Delay`); a polling loop of these waits on model state (our
+  Save flows wait for `SaveState::Done`). `blocking(f)` returns a tokio `JoinHandle` (`Result<R, JoinError>`).
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

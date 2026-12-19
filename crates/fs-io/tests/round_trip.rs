@@ -293,6 +293,30 @@ fn a_plain_workbook_loses_nothing() {
 }
 
 #[test]
+fn circular_references_save_as_excel_values() {
+    let mut engine = ok(fs_calc::IronCalcEngine::new_empty());
+    ok(engine.set_input(0, 1, 1, "=B1+1"));
+    ok(engine.set_input(0, 1, 2, "=A1+1"));
+    ok(engine.set_input(0, 2, 1, "=NOSUCH(1)"));
+    engine.evaluate();
+    let bytes = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
+    let path = temp("circular.xlsx");
+    ok(fs_io::write_file(&path, FileFormat::Xlsx, bytes, None));
+    let mut package = Package::read(&path);
+    let sheet = package.text("xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("#CIRC!"), "{sheet}");
+    assert!(sheet.contains("<v>0</v>"), "{sheet}");
+    assert!(
+        package
+            .text("xl/workbook.xml")
+            .contains("fullCalcOnLoad=\"1\"")
+    );
+    // And it opens again with the formulas.
+    let again = open(&path);
+    assert_eq!(again.engine.content(0, 1, 1), Ok("=B1+1".to_owned()));
+}
+
+#[test]
 fn opens_the_sheet_that_was_active() {
     let mut wb = Workbook::new();
     wb.add_worksheet();
@@ -345,12 +369,11 @@ fn a_failed_save_leaves_the_old_file() {
     ok(std::fs::write(&path, b"old"));
     // Saving into a folder that doesn't exist fails before touching it.
     let bad = temp("no-such-dir").join("x.xlsx");
-    assert!(fs_io::write_file(&bad, FileFormat::Xlsx, b"new".to_vec(), None).is_err());
-    ok(fs_io::write_file(
-        &path,
-        FileFormat::Xlsx,
-        b"new".to_vec(),
-        None,
-    ));
+    let csv = FileFormat::Csv(fs_io::CsvFormat::default());
+    assert!(fs_io::write_file(&bad, csv, b"new".to_vec(), None).is_err());
+    ok(fs_io::write_file(&path, csv, b"new".to_vec(), None));
+    assert_eq!(ok(std::fs::read(&path)), b"new");
+    // Bytes that aren't a workbook fail an .xlsx save, and the file stays.
+    assert!(fs_io::write_file(&path, FileFormat::Xlsx, b"junk".to_vec(), None).is_err());
     assert_eq!(ok(std::fs::read(&path)), b"new");
 }

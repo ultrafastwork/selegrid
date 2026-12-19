@@ -33,15 +33,16 @@ touchpads, IME and non-ASCII typing (the tool types those through the clipboard,
       Owner: try letting go outside the window while it scrolls, which the tool can't do.)
 - [ ] Shift+click extends; Ctrl+click adds more blocks; clicking a column or row header selects it, dragging over
       headers selects several, Shift/Ctrl work on headers too; the corner box selects everything.
-      (Claude: all but Shift/Ctrl on headers.)
+      (Claude: all but Shift/Ctrl on headers on screen; those pass as model tests since M3.)
 - [x] Keys: arrows, Shift+arrows, Ctrl+arrows (jumps to the data edge), Page Up/Down, Alt+Page Up/Down, Home,
       Ctrl+Home, Ctrl+End, End then an arrow ("End Mode" in the status bar), Ctrl+A (region, then all),
       Shift+Space (rows), Ctrl+Space (columns).
 - [ ] Dragging a column header's right edge shows a guide line and resizes on release; same for row edges;
       with several whole columns selected, resizing one resizes all of them. (Claude: column edges; rows and
-      several columns are for the owner.)
+      several columns are for the owner; both pass as model tests.)
 - [x] Double-clicking a column edge fits the column to its widest text (type a long text in M2 to try it).
-- [ ] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing. (Claude: size changes; freezing is for the owner.)
+- [ ] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing. (Claude: size changes; freezing is for the owner,
+      a model test since M3.)
 - [x] Freeze Panes freezes rows above and columns left of the active cell (thin lines); scrolling keeps them in
       place; the button turns into Unfreeze Panes.
 - [ ] Scrolling looks smooth (the scroll benchmark measures 60 fps; your eyes are the real check).
@@ -56,7 +57,7 @@ Basic typing
       (Enter left the grid stuck at first; fixed.)
 - [x] Type a few cells with Tab, then Enter: the next row starts back in the column where you started.
 - [ ] Select a block (say B2:C4) and keep pressing Enter: the active cell walks down each column inside the
-      block, then wraps to the next column; Tab walks across rows. (Unit-tested; not tried on screen.)
+      block, then wraps to the next column; Tab walks across rows. (Model-tested; not tried on screen.)
 - [x] Escape while typing throws the text away and the cell keeps what it had.
 - [x] Typing a long text makes the box grow to the right; Alt+Enter starts a second line (the box grows down).
       (Stored, such a cell shows on one line, as Excel's with Wrap Text off; it was blank before the fix.)
@@ -86,13 +87,13 @@ Pointing and references
 - [x] After `=A1+B2`, A1 and B2 have outlines of two different colors (blue, red), matching their order.
 - [x] With the caret on or after a reference, F4 cycles `A1` → `$A$1` → `A$1` → `$A1` → `A1`.
 - [ ] After typing `=A1+`, clicking a cell adds a reference; after `=A1`, clicking another cell stores the formula
-      and selects the clicked cell. (Claude: the first half.)
+      and selects the clicked cell. (Claude: the first half on screen; the second is a model test since M3.)
 - [x] Select B1:B3, type `=A1*10` and press Ctrl+Enter: B2 holds `=A2*10`, B3 `=A3*10`. One Ctrl+Z undoes all three.
 
 Circular references
 - [ ] In A1 type `=B1`, in B1 type `=A1`: Excel's circular-reference warning appears once, both cells show 0, and
       the status bar says "Circular References: A1" (or B1). Fixing a formula makes it go away.
-      (Claude: all but the last sentence.)
+      (Claude: all but the last sentence on screen; fixing it is a model test since M3.)
 
 Undo, name box, recalculation
 - [x] Ctrl+Z / Ctrl+Y undo and redo typing, Delete, and Ctrl+Enter fills, and the dependent formulas follow.
@@ -109,3 +110,45 @@ Keyboard focus (NSH wiring we couldn't test without a window)
       typing came through whole; a person typing fast is the real check.)
 - [ ] Emoji and accented letters (`é`, `😀`) type correctly, and the caret stays in the right place. (Owner.)
 - [x] After a dialog closes, typing goes back to the cell being edited (or to the grid).
+
+## M3 — Files
+
+Nothing here has been seen on screen yet (Claude's tools couldn't reach the app in the M3 session). Test files:
+make any workbook in Excel, or use `C:\Users\<you>\AppData\Local\Temp\fs-io-tests-*\rich.xlsx` (left by
+`cargo test -p fs-io`: a picture, a chart, a note, a drop-down list, AutoFilter, a table, landscape page setup, a red
+tab, grouped rows, a mixed-format text).
+
+Title, New, Open
+- [ ] The title bar says "Book1 - FastSpreadsheet"; after opening `Budget.xlsx`, "Budget - FastSpreadsheet".
+- [ ] The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
+      Exit. Shortcuts: Ctrl+N new, Ctrl+O (and Ctrl+F12) open, Ctrl+S (and Shift+F12) save, F12 Save As.
+- [ ] Ctrl+O shows Windows' open dialog with "All Excel Files" (.xlsx, .csv); picking a workbook shows its active
+      sheet with values, column widths, frozen panes. While a big file opens, the status bar says
+      "Opening name (45%)" then "(12 s)", and the window stays responsive (it can be moved; typing waits).
+- [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `fs-app.exe C:\path\file.xlsx` opens it too.
+- [ ] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
+- [ ] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
+      and the current workbook stays.
+
+Save, Save As, unsaved changes
+- [ ] Type something, then Ctrl+S: Windows' save dialog suggests "Book1.xlsx" with "Excel Workbook" and "CSV UTF-8";
+      after saving, the title shows the new name and the file opens in Excel unchanged.
+- [ ] Edit a cell and Ctrl+S again: no dialog, the file is saved in place (the status bar flashes "Saving ...").
+- [ ] Ctrl+S while typing in a cell stores the cell first, then saves.
+- [ ] Open `rich.xlsx`, change a value, Save: a warning lists what can't be kept ("Grouped rows or columns",
+      "Text with mixed formatting..."), with Save Anyway / Cancel. Save Anyway: Excel opens the result without a
+      repair message, with the picture, chart, note, drop-down, AutoFilter, table, page setup and red tab intact.
+      Saving again doesn't warn again.
+- [ ] F12, pick CSV: Excel's "possible data loss" warning; the .csv opens in Notepad as values with commas.
+- [ ] A .csv with semicolons (European Excel) opens in columns, and saving it keeps semicolons and its encoding.
+- [ ] With unsaved changes, Ctrl+N, Ctrl+O, the window's X and Alt+F4 all ask "Want to save your changes to
+      'Book1'?" — Save (saves, then goes on), Don't Save (goes on), Cancel (nothing happens).
+- [ ] Saving to a file open in Excel (or read-only) says why it failed; the workbook stays unsaved.
+
+Recent files and AutoRecover
+- [ ] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a
+      file that no longer exists shows an error and leaves the list.
+- [ ] AutoRecover: start with `$env:FS_AUTOSAVE_SECONDS='20'; cargo run -p fs-app`, type a few cells, wait 30 s
+      without typing, then end the app in Task Manager. The next start offers "FastSpreadsheet didn't close
+      properly" with Open / Delete It / Not Now; Open shows the typed cells, unsaved under the old name.
+- [ ] A clean exit (or Don't Save) leaves nothing to recover on the next start.
