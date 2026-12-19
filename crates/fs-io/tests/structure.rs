@@ -1,0 +1,278 @@
+//! Rows, columns and sheets inserted, deleted and renamed (M6): what the
+//! file keeps outside the engine (pictures, charts, notes, data
+//! validation, AutoFilter, tables, tab colors) follows when it is saved.
+//! Set `FS_STRUCTURE_OUT` to a folder to keep the saved files (to open
+//! them in Excel with `scripts/excel-check.ps1`).
+
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+
+use fs_calc::{Axis, Engine, LineShift, SheetColor};
+use fs_io::{FileFormat, Opened};
+use rust_xlsxwriter::{Chart, ChartType, Color, DataValidation, Image, Note, Table, Workbook};
+
+/// A 1 × 1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+fn ok<T, E: std::fmt::Display>(r: Result<T, E>) -> T {
+    r.unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn out_dir() -> PathBuf {
+    let dir = match std::env::var_os("FS_STRUCTURE_OUT") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::temp_dir().join(format!("fs-io-structure-{}", std::process::id())),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn workbook() -> Vec<u8> {
+    let mut wb = Workbook::new();
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Data"));
+        ok(ws.write(0, 0, "Amount"));
+        ok(ws.write(0, 1, "Item"));
+        for row in 1..6u32 {
+            ok(ws.write(row, 0, f64::from(row) * 10.0));
+            ok(ws.write(row, 1, format!("item {row}")));
+        }
+        ok(ws.write_formula(6, 0, "=SUM(A2:A6)"));
+        ok(ws.insert_image(1, 4, &ok(Image::new_from_buffer(PNG))));
+        let mut chart = Chart::new(ChartType::Column);
+        chart.add_series().set_values("Data!$A$2:$A$6");
+        ok(ws.insert_chart(8, 4, &chart));
+        ok(ws.insert_note(2, 1, &Note::new("A note on B3")));
+        let list = DataValidation::new().allow_list_strings(&["yes", "no"]);
+        ok(ws.add_data_validation(1, 2, 5, 2, &ok(list)));
+        ok(ws.autofilter(0, 0, 5, 1));
+        ws.set_tab_color(Color::Red);
+    }
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Table"));
+        ok(ws.write(0, 0, "Name"));
+        ok(ws.write(0, 1, "Qty"));
+        ok(ws.write(0, 2, "Price"));
+        ok(ws.write(1, 0, "Tea"));
+        ok(ws.write(1, 1, 3));
+        ok(ws.write(1, 2, 2.5));
+        ok(ws.add_table(0, 0, 1, 2, &Table::new()));
+        ok(ws.write_formula(4, 0, "=SUM(Data!A2:A6)"));
+    }
+    ok(wb.save_to_buffer())
+}
+
+fn open(path: &Path) -> Opened {
+    ok(fs_io::open(path, &mut |_| {}))
+}
+
+fn save(opened: &mut Opened, path: &Path) {
+    opened.engine.evaluate();
+    let exported = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&opened.engine));
+    ok(fs_io::write_file(
+        path,
+        FileFormat::Xlsx,
+        exported,
+        Some(&opened.kept),
+        opened.source.as_ref(),
+    ));
+}
+
+struct Package(zip::ZipArchive<Cursor<Vec<u8>>>);
+
+impl Package {
+    fn read(path: &Path) -> Package {
+        Package(ok(zip::ZipArchive::new(Cursor::new(ok(std::fs::read(
+            path,
+        ))))))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.index_for_name(name).is_some()
+    }
+
+    fn text(&mut self, name: &str) -> String {
+        let mut file = ok(self.0.by_name(name));
+        let mut text = String::new();
+        ok(file.read_to_string(&mut text));
+        text
+    }
+
+    /// Every relationship points at a part that is there.
+    fn check_links(&mut self) {
+        let names: Vec<String> = self
+            .0
+            .file_names()
+            .filter_map(Result::ok)
+            .map(|n| n.into_owned())
+            .collect::<Vec<_>>();
+        for rels in names.iter().filter(|n| n.ends_with(".rels")) {
+            let text = self.text(rels);
+            let dir = rels
+                .rsplit_once("_rels/")
+                .map_or("", |(d, _)| d.trim_end_matches('/'))
+                .to_owned();
+            for target in values(&text, "Target") {
+                if text.contains(&format!("Target=\"{target}\" TargetMode=\"External\"")) {
+                    continue;
+                }
+                let path = resolve(&dir, &target);
+                assert!(names.contains(&path), "{rels} points at missing {path}");
+            }
+        }
+    }
+}
+
+fn values(text: &str, name: &str) -> Vec<String> {
+    let key = format!(" {name}=\"");
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(&key) {
+        rest = &rest[i + key.len()..];
+        if let Some(end) = rest.find('"') {
+            out.push(rest[..end].to_owned());
+        }
+    }
+    out
+}
+
+fn resolve(dir: &str, target: &str) -> String {
+    let full = match target.strip_prefix('/') {
+        Some(abs) => abs.to_owned(),
+        None if dir.is_empty() => target.to_owned(),
+        None => format!("{dir}/{target}"),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for p in full.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+#[test]
+fn inserted_rows_move_what_the_file_keeps() {
+    let dir = out_dir();
+    let original = dir.join("m6-original.xlsx");
+    ok(std::fs::write(&original, workbook()));
+    let mut opened = open(&original);
+    // Two rows above everything on Data; Table renamed, colored.
+    ok(opened
+        .engine
+        .shift_lines(0, LineShift::insert(Axis::Rows, 1, 2)));
+    ok(opened.engine.rename_sheet(1, "Stock"));
+    ok(opened
+        .engine
+        .set_sheet_color(1, Some(SheetColor::Rgb("#0070C0".to_owned()))));
+    let saved = dir.join("m6-rows-inserted.xlsx");
+    save(&mut opened, &saved);
+
+    let mut p = Package::read(&saved);
+    p.check_links();
+    let data = p.text("xl/worksheets/sheet1.xml");
+    assert!(data.contains(r#"sqref="C4:C8""#), "{data}");
+    assert!(data.contains(r#"<autoFilter ref="A3:B8""#), "{data}");
+    assert_eq!(data.matches("<tabColor").count(), 1, "{data}");
+    assert!(data.contains("FFFF0000"), "{data}");
+    let notes = p.text("xl/comments1.xml");
+    assert!(notes.contains(r#"ref="B5""#), "{notes}");
+    let vml = p.text("xl/drawings/vmlDrawing1.vml");
+    assert!(vml.contains("<x:Row>4</x:Row>"), "{vml}");
+    let drawing = p.text("xl/drawings/drawing1.xml");
+    assert!(drawing.contains("<xdr:row>3</xdr:row>"), "{drawing}");
+    let chart = p.text("xl/charts/chart1.xml");
+    assert!(chart.contains("<c:f>Data!$A$4:$A$8</c:f>"), "{chart}");
+    let stock = p.text("xl/worksheets/sheet2.xml");
+    assert!(stock.contains("<f>SUM(Data!A4:A8)</f>"), "{stock}");
+    assert!(stock.contains(r#"<tabColor rgb="FF0070C0"/>"#), "{stock}");
+    let book = p.text("xl/workbook.xml");
+    assert!(book.contains(r#"name="Stock""#), "{book}");
+
+    // It opens again as it was left.
+    let mut again = open(&saved);
+    again.engine.evaluate();
+    assert_eq!(again.engine.display_value(1, 5, 1), Ok("150".to_owned()));
+    assert_eq!(
+        again.engine.sheet_color(1),
+        Some(SheetColor::Rgb("#0070C0".to_owned()))
+    );
+}
+
+#[test]
+fn deleted_lines_take_what_was_on_them() {
+    let dir = out_dir();
+    let original = dir.join("m6-original-2.xlsx");
+    ok(std::fs::write(&original, workbook()));
+    let mut opened = open(&original);
+    // Row 3 (the note's) on Data; column B (Qty) of the table.
+    ok(opened
+        .engine
+        .shift_lines(0, LineShift::delete(Axis::Rows, 3, 1)));
+    ok(opened
+        .engine
+        .shift_lines(1, LineShift::delete(Axis::Cols, 2, 1)));
+    // A column inserted inside the table.
+    ok(opened
+        .engine
+        .shift_lines(1, LineShift::insert(Axis::Cols, 2, 1)));
+    let saved = dir.join("m6-lines-deleted.xlsx");
+    save(&mut opened, &saved);
+
+    let mut p = Package::read(&saved);
+    p.check_links();
+    let data = p.text("xl/worksheets/sheet1.xml");
+    assert!(data.contains(r#"sqref="C2:C5""#), "{data}");
+    assert!(data.contains("<f>SUM(A2:A5)</f>"), "{data}");
+    let notes = p.text("xl/comments1.xml");
+    assert!(!notes.contains("<comment "), "{notes}");
+    let chart = p.text("xl/charts/chart1.xml");
+    assert!(chart.contains("<c:f>Data!$A$2:$A$5</c:f>"), "{chart}");
+    let table = p.text("xl/tables/table1.xml");
+    assert!(table.contains(r#"ref="A1:C2""#), "{table}");
+    assert!(table.contains(r#"<tableColumns count="3">"#), "{table}");
+    assert!(table.contains(r#"name="Column1""#), "{table}");
+    assert!(!table.contains(r#"name="Qty""#), "{table}");
+    let again = open(&saved);
+    assert_eq!(again.engine.content(1, 1, 2), Ok("Column1".to_owned()));
+    assert_eq!(again.engine.content(1, 1, 3), Ok("Price".to_owned()));
+}
+
+#[test]
+fn a_deleted_sheet_takes_its_parts() {
+    let dir = out_dir();
+    let original = dir.join("m6-original-3.xlsx");
+    ok(std::fs::write(&original, workbook()));
+    let mut opened = open(&original);
+    ok(opened.engine.remove_sheet(0));
+    let saved = dir.join("m6-sheet-deleted.xlsx");
+    save(&mut opened, &saved);
+
+    let mut p = Package::read(&saved);
+    p.check_links();
+    for gone in [
+        "xl/drawings/drawing1.xml",
+        "xl/charts/chart1.xml",
+        "xl/comments1.xml",
+    ] {
+        assert!(!p.has(gone), "{gone} stayed");
+    }
+    assert!(p.has("xl/tables/table1.xml"));
+    let types = p.text("[Content_Types].xml");
+    assert!(!types.contains("chart1"), "{types}");
+    let table_sheet = p.text("xl/worksheets/sheet1.xml");
+    assert!(table_sheet.contains("<f>SUM(#REF!)</f>"), "{table_sheet}");
+    assert!(table_sheet.contains("<tableParts"), "{table_sheet}");
+}

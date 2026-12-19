@@ -10,6 +10,7 @@ pub mod csv;
 pub mod keep;
 pub mod recent;
 pub mod recovery;
+mod shift;
 mod source;
 mod xml;
 
@@ -353,6 +354,9 @@ fn write_xlsx<W: Write>(
         return Err("the workbook wasn't exported as .xlsx".to_owned());
     };
     let mut package = snapshot.write().map_err(|e| e.to_string())?;
+    let kept = kept
+        .adjusted(&package.changes, source)
+        .map_err(|why| format!("The file couldn't be finished: {why}"))?;
     kept.merge(&mut package)
         .map_err(|why| format!("The file couldn't be finished: {why}"))?;
     kept.write(&package, out, source)

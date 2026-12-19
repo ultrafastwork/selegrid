@@ -597,6 +597,12 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         changes,
     } = snapshot;
     let strings = std::mem::take(&mut workbook.shared_strings);
+    // IronCalc doesn't write tab colors.
+    let tab_colors: Vec<Option<String>> = workbook
+        .worksheets
+        .iter()
+        .map(|w| tab_color_xml(&w.color))
+        .collect();
     let mut parsed = parsed.into_iter();
     let mut edited = edited.into_iter();
     let mut sheets: Vec<SheetCells> = Vec::with_capacity(workbook.worksheets.len());
@@ -759,6 +765,13 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 .find("<sheetData></sheetData>")
                 .ok_or_else(|| format!("{name} has no place for its cells"))?;
             let mut head = text[..at + "<sheetData>".len()].to_owned();
+            if let Some(tab) = tab_colors.get(index).cloned().flatten() {
+                let open = head
+                    .find("<worksheet")
+                    .and_then(|w| head[w..].find('>').map(|g| w + g + 1))
+                    .ok_or_else(|| format!("{name} has no worksheet tag"))?;
+                head.insert_str(open, &format!("<sheetPr>{tab}</sheetPr>"));
+            }
             let tail = text.as_bytes()[at + "<sheetData>".len()..].to_vec();
             if let Some((r1, r2, c1, c2)) = dimension {
                 let mut range = Vec::new();
@@ -816,6 +829,25 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         recalc_on_load,
         changes,
     })
+}
+
+/// A sheet's tab color as <tabColor>; None without one.
+fn tab_color_xml(color: &ironcalc::base::types::Color) -> Option<String> {
+    use ironcalc::base::types::Color;
+    match color {
+        Color::Rgb(rgb) => {
+            let hex = rgb.trim_start_matches('#').to_ascii_uppercase();
+            let argb = if hex.len() == 6 {
+                format!("FF{hex}")
+            } else {
+                hex
+            };
+            Some(format!("<tabColor rgb=\"{argb}\"/>"))
+        }
+        Color::Theme(theme, tint) if *tint == 0.0 => Some(format!("<tabColor theme=\"{theme}\"/>")),
+        Color::Theme(theme, tint) => Some(format!("<tabColor theme=\"{theme}\" tint=\"{tint}\"/>")),
+        Color::None => None,
+    }
 }
 
 #[cfg(test)]

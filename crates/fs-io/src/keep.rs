@@ -13,19 +13,21 @@
 //! the app can warn before saving. Cell formats aren't IronCalc's to keep:
 //! fs-calc writes styles.xml and the theme itself.
 //!
-//! The kept elements are positional (cell ranges, anchors): they stay
-//! right while rows and columns can't be inserted or deleted (M6 must
-//! adjust them, or warn).
+//! The kept elements are positional (cell ranges, anchors): saving moves
+//! them as the rows, columns and sheets moved since the file was opened
+//! ([Kept::adjusted], `shift.rs`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
 
-use fs_calc::{Body, Package, RawPart, ZipOut};
+use fs_calc::{Body, Package, RawPart, SheetChange, ZipOut};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
+use crate::shift;
 use crate::xml::{self, ContentTypes, MC_NS, REL_NS, Rel};
 
 /// The children of a worksheet in the order the file format requires
@@ -138,6 +140,9 @@ pub struct Kept {
     external_refs: Vec<String>,
     /// By path in the package.
     parts: BTreeMap<String, KeptPart>,
+    /// By part path: the sheets (their `sheetId`) whose elements lead to it;
+    /// 0 for the workbook's.
+    owners: BTreeMap<String, BTreeSet<u32>>,
     /// The features of the file that saving loses, in Excel's words, each
     /// once.
     pub lost: Vec<String>,
@@ -467,6 +472,7 @@ impl Kept {
                         continue;
                     };
                     queue.push_back(path.clone());
+                    self.owners.entry(path.clone()).or_default().insert(0);
                     let id = format!("fsw{}", self.workbook_rels.len() + 1);
                     if rel.kind() == "externalLink" {
                         external_ids.insert(rel.id.clone(), id.clone());
@@ -519,6 +525,12 @@ impl Kept {
             };
             match self.read_sheet(zip, &path) {
                 Ok(Some((sheet, targets))) => {
+                    for target in &targets {
+                        self.owners
+                            .entry(target.clone())
+                            .or_default()
+                            .insert(entry.sheet_id);
+                    }
                     queue.extend(targets);
                     self.sheets.insert(entry.sheet_id, sheet);
                 }
@@ -692,6 +704,8 @@ impl Kept {
         mut queue: VecDeque<String>,
         parts_in_file: bool,
     ) {
+        // What each part points at, to pass its owners on.
+        let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
         while let Some(path) = queue.pop_front() {
             if self.parts.contains_key(&path) {
                 continue;
@@ -728,6 +742,10 @@ impl Kept {
                 let dir = xml::folder(&path).to_owned();
                 for rel in rels.iter().filter(|r| !r.external) {
                     if let Some(target) = xml::resolve(&dir, &rel.target) {
+                        children
+                            .entry(path.clone())
+                            .or_default()
+                            .push(target.clone());
                         queue.push_back(target);
                     }
                 }
@@ -739,6 +757,22 @@ impl Kept {
                     content_type: None,
                 },
             );
+        }
+        // Owners pass down to what their parts point at.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (parent, kids) in &children {
+                let Some(owners) = self.owners.get(parent).cloned() else {
+                    continue;
+                };
+                for kid in kids {
+                    let entry = self.owners.entry(kid.clone()).or_default();
+                    for owner in &owners {
+                        changed |= entry.insert(*owner);
+                    }
+                }
+            }
         }
     }
 
@@ -759,6 +793,198 @@ impl Kept {
         {
             self.lose("Text with mixed formatting inside a cell (it keeps one format)");
         }
+    }
+
+    /// What was kept, moved as `changes` (rows and columns inserted or
+    /// deleted, sheets renamed or deleted since the file was opened) move
+    /// the workbook: the sheets' elements, their pictures, notes and
+    /// tables, the charts' ranges. Parts still in the original file are
+    /// read from `source`. What belonged only to deleted sheets, or lost
+    /// all its cells, goes.
+    pub fn adjusted(
+        &self,
+        changes: &[SheetChange],
+        source: Option<&File>,
+    ) -> Result<Cow<'_, Kept>, String> {
+        if changes.is_empty() || !self.has_parts() {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut kept = self.clone();
+        let removed: BTreeSet<u32> = changes
+            .iter()
+            .filter_map(|c| match c {
+                SheetChange::Removed { sheet_id, .. } => Some(*sheet_id),
+                _ => None,
+            })
+            .collect();
+        // Each sheet's elements, change by change.
+        for (id, sheet) in &mut kept.sheets {
+            if removed.contains(id) {
+                continue;
+            }
+            for change in changes {
+                let own = matches!(change, SheetChange::Lines { sheet_id, .. } if sheet_id == id);
+                let mut fragments = Vec::with_capacity(sheet.fragments.len());
+                for (order, text) in std::mem::take(&mut sheet.fragments) {
+                    if let Some(text) = shift::sheet_fragment(&text, change, own)? {
+                        fragments.push((order, text));
+                    }
+                }
+                sheet.fragments = fragments;
+                let mut exts = Vec::with_capacity(sheet.exts.len());
+                for text in std::mem::take(&mut sheet.exts) {
+                    if let Some(text) = shift::sheet_fragment(&text, change, own)? {
+                        exts.push(text);
+                    }
+                }
+                sheet.exts = exts;
+            }
+        }
+        // The parts.
+        let mut dropped: BTreeSet<String> = BTreeSet::new();
+        let mut original: Option<ZipArchive<&File>> = None;
+        let paths: Vec<String> = kept.parts.keys().cloned().collect();
+        for path in paths {
+            let owners = self.owners.get(&path).cloned().unwrap_or_default();
+            if !owners.is_empty() && owners.iter().all(|o| removed.contains(o)) {
+                dropped.insert(path);
+                continue;
+            }
+            let Some(part) = kept.parts.get(&path) else {
+                continue;
+            };
+            let kind = part
+                .content_type
+                .as_deref()
+                .map_or(PartKind::Other, PartKind::of);
+            let relevant: Vec<&SheetChange> = changes
+                .iter()
+                .filter(|c| match (kind, c) {
+                    (PartKind::Chart, _) => true,
+                    (PartKind::Other, _) => false,
+                    (_, SheetChange::Lines { sheet_id, .. }) => owners.contains(sheet_id),
+                    _ => false,
+                })
+                .collect();
+            if relevant.is_empty() {
+                continue;
+            }
+            let bytes = match &part.bytes {
+                Some(bytes) => bytes.clone(),
+                None => {
+                    let archive = match &mut original {
+                        Some(archive) => archive,
+                        None => {
+                            let file = source.ok_or("the original file isn't open any more")?;
+                            original.insert(ZipArchive::new(file).map_err(|e| e.to_string())?)
+                        }
+                    };
+                    read_bytes(archive, &path)
+                        .ok_or_else(|| format!("{path} couldn't be read from the original file"))?
+                }
+            };
+            let Ok(mut text) = String::from_utf8(bytes) else {
+                log::warn!("{path} isn't UTF-8: left where it was");
+                continue;
+            };
+            let mut gone = false;
+            for change in relevant {
+                let next = match (kind, change) {
+                    (PartKind::Chart, change) => shift::chart(&text, change),
+                    (PartKind::Drawing, SheetChange::Lines { shift, .. }) => {
+                        shift::drawing(&text, shift)
+                    }
+                    (PartKind::Notes, SheetChange::Lines { shift, .. }) => {
+                        shift::notes(&text, shift)
+                    }
+                    (PartKind::Vml, SheetChange::Lines { shift, .. }) => {
+                        Ok(Some(shift::vml(&text, shift)))
+                    }
+                    (
+                        PartKind::Table,
+                        SheetChange::Lines {
+                            shift,
+                            table_columns,
+                            ..
+                        },
+                    ) => {
+                        let name = shift::table_name(&text);
+                        let added: Vec<(u32, String)> = table_columns
+                            .iter()
+                            .filter(|(t, _, _)| Some(t) == name.as_ref())
+                            .map(|(_, place, column)| (*place, column.clone()))
+                            .collect();
+                        shift::table(&text, shift, &added)
+                    }
+                    _ => Ok(Some(text.clone())),
+                };
+                match next {
+                    Ok(Some(next)) => text = next,
+                    Ok(None) => {
+                        gone = true;
+                        break;
+                    }
+                    Err(why) => {
+                        // Better a part a little off than a lost save.
+                        log::warn!("{path} couldn't follow the change: {why}");
+                    }
+                }
+            }
+            if gone {
+                dropped.insert(path);
+                continue;
+            }
+            if let Some(part) = kept.parts.get_mut(&path) {
+                part.bytes = Some(text.into_bytes());
+            }
+        }
+        if dropped.is_empty() {
+            return Ok(Cow::Owned(kept));
+        }
+        for path in &dropped {
+            kept.parts.remove(path);
+            kept.parts.remove(&xml::rels_path(path));
+        }
+        // What points at the parts that went: the sheets' relationships
+        // and their `<tablePart>`s.
+        for sheet in kept.sheets.values_mut() {
+            let gone_ids: BTreeSet<String> = sheet
+                .rels
+                .iter()
+                .filter(|r| {
+                    !r.external
+                        && xml::resolve(&sheet.source_dir, &r.target)
+                            .is_some_and(|p| dropped.contains(&p))
+                })
+                .map(|r| r.id.clone())
+                .collect();
+            if gone_ids.is_empty() {
+                continue;
+            }
+            sheet.rels.retain(|r| !gone_ids.contains(&r.id));
+            let mut fragments = Vec::with_capacity(sheet.fragments.len());
+            for (order, text) in std::mem::take(&mut sheet.fragments) {
+                let kept_text = shift::rewrite(
+                    &text,
+                    &mut |names, attrs| {
+                        let points_at_gone = attrs.iter().any(|(k, v)| {
+                            k.contains(':') && !k.starts_with("xmlns") && gone_ids.contains(v)
+                        });
+                        if points_at_gone && names.len() > 1 {
+                            shift::TagAct::Drop
+                        } else {
+                            shift::TagAct::Keep
+                        }
+                    },
+                    &mut |_, _| shift::TextAct::Keep,
+                )?;
+                if let Some(text) = kept_text {
+                    fragments.push((order, text));
+                }
+            }
+            sheet.fragments = fragments;
+        }
+        Ok(Cow::Owned(kept))
     }
 
     /// Puts what was kept into `package`, the parts the engine wrote: each
@@ -797,11 +1023,14 @@ impl Kept {
             };
             // The cells stay where they are: the rest is spliced around a
             // mark in their place.
-            let sheet_xml = format!(
+            let mut sheet_xml = format!(
                 "{}{CELLS_MARK}{}",
                 String::from_utf8_lossy(&part.head),
                 String::from_utf8_lossy(&part.tail)
             );
+            let mut kept = kept.clone();
+            tab_color_into(&mut sheet_xml, &mut kept);
+            let kept = &kept;
             let spliced = splice(&sheet_xml, kept)?;
             let at = spliced
                 .find(CELLS_MARK)
@@ -929,6 +1158,83 @@ impl Kept {
         }
         zip.finish().map_err(io)
     }
+}
+
+/// The kinds of kept parts that follow structure changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Drawing,
+    Vml,
+    Notes,
+    Table,
+    Chart,
+    Other,
+}
+
+impl PartKind {
+    fn of(content_type: &str) -> Self {
+        match content_type {
+            "application/vnd.openxmlformats-officedocument.drawing+xml" => PartKind::Drawing,
+            "application/vnd.openxmlformats-officedocument.vmlDrawing" => PartKind::Vml,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"
+            | "application/vnd.ms-excel.threadedcomments+xml" => PartKind::Notes,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml" => {
+                PartKind::Table
+            }
+            "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+            | "application/vnd.ms-office.chartex+xml" => PartKind::Chart,
+            _ => PartKind::Other,
+        }
+    }
+}
+
+/// The sheet IronCalc wrote takes the tab color from the engine (it writes
+/// a `<sheetPr>` with only that): with a kept `<sheetPr>` (code name, page
+/// setup, outline settings), the engine's goes and its `<tabColor>` takes
+/// the place of the kept one.
+fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
+    let Some(at) = kept.fragments.iter().position(|(order, _)| *order == 0) else {
+        return;
+    };
+    let mut tab = None;
+    if let Some(start) = sheet_xml.find("<sheetPr>")
+        && let Some(len) = sheet_xml[start..].find("</sheetPr>")
+    {
+        let end = start + len + "</sheetPr>".len();
+        tab = Some(sheet_xml[start + "<sheetPr>".len()..start + len].to_owned());
+        sheet_xml.replace_range(start..end, "");
+    }
+    let fragment = &kept.fragments[at].1;
+    let without = shift::rewrite(
+        fragment,
+        &mut |names, _| {
+            if names.len() > 1 && names.last().is_some_and(|n| n == "tabColor") {
+                shift::TagAct::Drop
+            } else {
+                shift::TagAct::Keep
+            }
+        },
+        &mut |_, _| shift::TextAct::Keep,
+    );
+    let Ok(Some(mut text)) = without else {
+        return;
+    };
+    if let Some(tab) = tab {
+        // `tabColor` comes first in `<sheetPr>`.
+        let Some(gt) = text.find('>') else {
+            return;
+        };
+        if text[..gt].ends_with('/') {
+            let name_end = text[1..]
+                .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                .map_or(gt, |i| i + 1);
+            let name = text[1..name_end].to_owned();
+            text = format!("{}>{tab}</{name}>", &text[..gt - 1]);
+        } else {
+            text.insert_str(gt + 1, &tab);
+        }
+    }
+    kept.fragments[at].1 = text;
 }
 
 /// Stands in for a sheet's cells while kept elements are spliced around
