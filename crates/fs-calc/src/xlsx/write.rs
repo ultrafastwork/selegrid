@@ -50,6 +50,8 @@ pub struct SaveSnapshot {
     pub(crate) edited: Vec<HashSet<(i32, i32)>>,
     /// The workbook's formats, written instead of IronCalc's.
     pub(crate) styles: crate::style::StyleBook,
+    /// Structure changes since the file was opened, for what s-io keeps.
+    pub(crate) changes: Vec<crate::structure::SheetChange>,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -66,6 +68,7 @@ impl SaveSnapshot {
         formulas: Arc<Vec<SheetFormulas>>,
         edited: Vec<HashSet<(i32, i32)>>,
         styles: crate::style::StyleBook,
+        changes: Vec<crate::structure::SheetChange>,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -77,6 +80,7 @@ impl SaveSnapshot {
             formulas,
             edited,
             styles,
+            changes,
         }
     }
 }
@@ -96,6 +100,10 @@ pub struct Package {
     /// Some cells hold a value Excel must work out again: the file should
     /// ask to be recalculated when it opens (`fullCalcOnLoad`).
     pub recalc_on_load: bool,
+    /// Rows and columns inserted or deleted, sheets renamed or deleted
+    /// since the file was opened, in order: what the file keeps by position
+    /// outside the engine must follow them.
+    pub changes: Vec<crate::structure::SheetChange>,
 }
 
 /// One sheet's cells, taken out of the workbook.
@@ -586,6 +594,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         formulas,
         edited,
         styles,
+        changes,
     } = snapshot;
     let strings = std::mem::take(&mut workbook.shared_strings);
     let mut parsed = parsed.into_iter();
@@ -805,6 +814,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
     Ok(Package {
         parts,
         recalc_on_load,
+        changes,
     })
 }
 

@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub mod clip;
 pub mod foreign;
 mod formats;
+pub mod structure;
 pub mod style;
 #[doc(hidden)]
 pub mod xlsx;
@@ -378,7 +379,92 @@ pub trait Engine: Send {
     ) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
     }
+
+    // Sheets and structure (M6).
+
+    /// Inserts or deletes rows or columns of a sheet as Excel does
+    /// (references everywhere follow; `#REF!` for deleted cells).
+    fn shift_lines(&mut self, _sheet: u32, _shift: LineShift) -> Result<LinesUndo, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes back [`Engine::shift_lines`] (the last structure change made).
+    fn unshift_lines(&mut self, _undo: LinesUndo) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The hidden rows or columns of a sheet, sorted.
+    fn hidden_lines(&self, _sheet: u32, _axis: Axis) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Hides or shows the lines `(first, last)`; returns the runs of lines
+    /// that changed.
+    fn set_lines_hidden(
+        &mut self,
+        _sheet: u32,
+        _axis: Axis,
+        _lines: &[(u32, u32)],
+        _hidden: bool,
+    ) -> Result<Vec<(u32, u32)>, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Whether `name` can name sheet `except` (or a new sheet): Excel's
+    /// rules and message.
+    fn check_sheet_name(&self, _name: &str, _except: Option<u32>) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The name Excel gives a new sheet (`Sheet4`).
+    fn new_sheet_name(&self) -> String {
+        "Sheet1".to_owned()
+    }
+
+    /// Adds an empty sheet at place `index`; returns its place.
+    fn add_sheet(&mut self, _index: u32, _name: &str) -> Result<u32, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Deletes a sheet; formulas pointing at it read `#REF!`.
+    fn remove_sheet(&mut self, _index: u32) -> Result<SheetUndo, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes back [`Engine::remove_sheet`].
+    fn restore_sheet(&mut self, _undo: SheetUndo) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Moves the sheet at `from` to place `to`.
+    fn move_sheet(&mut self, _from: u32, _to: u32) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// A sheet's tab color.
+    fn sheet_color(&self, _sheet: u32) -> Option<SheetColor> {
+        None
+    }
+
+    fn set_sheet_color(
+        &mut self,
+        _sheet: u32,
+        _color: Option<SheetColor>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Whether a sheet is hidden.
+    fn sheet_hidden(&self, _sheet: u32) -> bool {
+        false
+    }
+
+    fn set_sheet_hidden(&mut self, _sheet: u32, _hidden: bool) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
 }
+
+pub use structure::{Axis, LineShift, LinesUndo, SheetChange, SheetColor, SheetUndo};
 
 /// Excel's default row height (Calibri 11), in points.
 const DEFAULT_ROW_PT: f64 = 15.0;
@@ -618,6 +704,11 @@ pub struct IronCalcEngine {
     styles: StyleBook,
     /// By sheet: row and column formats, for quick lookups.
     lines: Vec<formats::LineStyles>,
+    /// Inserted and deleted lines, renamed and deleted sheets since the
+    /// file was opened, for what the file keeps by position (structure.rs).
+    changes: Vec<structure::SheetChange>,
+    /// The highest sheet id given out: ids of deleted sheets aren't reused.
+    max_sheet_id: u32,
 }
 
 impl IronCalcEngine {
@@ -629,6 +720,8 @@ impl IronCalcEngine {
             edited: Vec::new(),
             styles,
             lines: Vec::new(),
+            changes: Vec::new(),
+            max_sheet_id: 0,
         };
         engine.mirror_styles();
         engine.index_lines();
@@ -1101,12 +1194,69 @@ impl Engine for IronCalcEngine {
     }
 
     fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError> {
-        self.model.rename_sheet_by_index(sheet, name)?;
-        // Formulas naming the sheet now read differently: the file's texts
-        // no longer hold.
-        self.formulas = Arc::new(Vec::new());
-        self.edited.clear();
-        Ok(())
+        self.rename_sheet_to(sheet, name).map(|_| ())
+    }
+
+    fn shift_lines(&mut self, sheet: u32, shift: LineShift) -> Result<LinesUndo, CalcError> {
+        IronCalcEngine::shift_lines(self, sheet, shift)
+    }
+
+    fn unshift_lines(&mut self, undo: LinesUndo) -> Result<(), CalcError> {
+        IronCalcEngine::unshift_lines(self, undo)
+    }
+
+    fn hidden_lines(&self, sheet: u32, axis: Axis) -> Vec<u32> {
+        IronCalcEngine::hidden_lines(self, sheet, axis)
+    }
+
+    fn set_lines_hidden(
+        &mut self,
+        sheet: u32,
+        axis: Axis,
+        lines: &[(u32, u32)],
+        hidden: bool,
+    ) -> Result<Vec<(u32, u32)>, CalcError> {
+        IronCalcEngine::set_lines_hidden(self, sheet, axis, lines, hidden)
+    }
+
+    fn check_sheet_name(&self, name: &str, except: Option<u32>) -> Result<(), CalcError> {
+        IronCalcEngine::check_sheet_name(self, name, except)
+    }
+
+    fn new_sheet_name(&self) -> String {
+        IronCalcEngine::new_sheet_name(self)
+    }
+
+    fn add_sheet(&mut self, index: u32, name: &str) -> Result<u32, CalcError> {
+        IronCalcEngine::add_sheet(self, index, name)
+    }
+
+    fn remove_sheet(&mut self, index: u32) -> Result<SheetUndo, CalcError> {
+        IronCalcEngine::remove_sheet(self, index)
+    }
+
+    fn restore_sheet(&mut self, undo: SheetUndo) -> Result<(), CalcError> {
+        IronCalcEngine::restore_sheet(self, undo)
+    }
+
+    fn move_sheet(&mut self, from: u32, to: u32) -> Result<(), CalcError> {
+        self.move_sheet_to(from, to)
+    }
+
+    fn sheet_color(&self, sheet: u32) -> Option<SheetColor> {
+        IronCalcEngine::sheet_color(self, sheet)
+    }
+
+    fn set_sheet_color(&mut self, sheet: u32, color: Option<SheetColor>) -> Result<(), CalcError> {
+        IronCalcEngine::set_sheet_color(self, sheet, color)
+    }
+
+    fn sheet_hidden(&self, sheet: u32) -> bool {
+        IronCalcEngine::sheet_hidden(self, sheet)
+    }
+
+    fn set_sheet_hidden(&mut self, sheet: u32, hidden: bool) -> Result<(), CalcError> {
+        IronCalcEngine::set_sheet_hidden(self, sheet, hidden)
     }
 
     fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {
@@ -1115,6 +1265,7 @@ impl Engine for IronCalcEngine {
             self.formulas.clone(),
             self.edited.clone(),
             self.styles.clone(),
+            self.changes.clone(),
         ))
     }
 
@@ -1885,10 +2036,10 @@ mod tests {
         assert!(!sheet.contains("t=\"shared\""), "{sheet}");
         assert!(sheet.contains(r#"<c r="A3"><f>A2*2</f>"#), "{sheet}");
 
-        // Renaming a sheet changes what formulas say: the texts go.
+        // Renaming a sheet renames it in the texts too: they stay.
         assert_eq!(e.rename_sheet(0, "Data"), Ok(()));
         let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
-        assert!(sheet.contains("<f>7*14+A1</f>"), "{sheet}");
+        assert!(sheet.contains("<f>(7*14)+A1</f>"), "{sheet}");
     }
 
     #[test]

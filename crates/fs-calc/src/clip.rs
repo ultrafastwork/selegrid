@@ -62,7 +62,7 @@ struct Formula {
 
 /// One coordinate of a reference in IronCalc's relative text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Coord {
+pub(crate) enum Coord {
     /// `R[n]`: n away from the cell.
     Rel(i64),
     /// `Rn`.
@@ -70,7 +70,7 @@ enum Coord {
 }
 
 impl Coord {
-    fn at(self, base: u32) -> i64 {
+    pub(crate) fn at(self, base: u32) -> i64 {
         match self {
             Coord::Rel(n) => i64::from(base) + n,
             Coord::Abs(n) => n,
@@ -80,10 +80,16 @@ impl Coord {
 
 /// A reference (`R[1]C2`) or range (`R1C1:R[2]C[0]`) in a formula.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RcRef {
-    sheet: Option<String>,
-    first: (Coord, Coord),
-    last: (Coord, Coord),
+pub(crate) struct RcRef {
+    pub(crate) sheet: Option<String>,
+    pub(crate) first: (Coord, Coord),
+    pub(crate) last: (Coord, Coord),
+    /// Byte offsets of the reference in the text (after any sheet name),
+    /// end exclusive.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    /// Where the sheet name in front starts (`start` when there is none).
+    pub(crate) sheet_start: usize,
 }
 
 /// What a paste takes from the copied cells (Paste Special).
@@ -192,7 +198,7 @@ impl Block {
 
 /// The references in IronCalc's relative formula text, or `None` when a
 /// reference can't be read (a whole row, an unusual form).
-fn rc_refs(rc: &str) -> Option<Vec<RcRef>> {
+pub(crate) fn rc_refs(rc: &str) -> Option<Vec<RcRef>> {
     let b = rc.as_bytes();
     let mut refs = Vec::new();
     let mut i = 0;
@@ -219,12 +225,22 @@ fn rc_refs(rc: &str) -> Option<Vec<RcRef>> {
                     i = skip_name(b, i);
                     continue;
                 };
-                let sheet = sheet_before(rc, i);
+                let (sheet, sheet_start) = match sheet_before(rc, i) {
+                    Some((name, at)) => (Some(name), at),
+                    None => (None, i),
+                };
                 let (last, end) = match b.get(end) {
                     Some(b':') => rc_cell(b, end + 1)?,
                     _ => (first, end),
                 };
-                refs.push(RcRef { sheet, first, last });
+                refs.push(RcRef {
+                    sheet,
+                    first,
+                    last,
+                    start: i,
+                    end,
+                    sheet_start,
+                });
                 i = end;
             }
             c if is_name_byte(c) => i = skip_name(b, i),
@@ -286,8 +302,8 @@ fn rc_coord(b: &[u8], i: usize) -> Option<(Coord, usize)> {
 }
 
 /// The sheet named before a reference starting at byte `at` (`Sheet2!R1C1`,
-/// `'My sheet'!R1C1`).
-fn sheet_before(rc: &str, at: usize) -> Option<String> {
+/// `'My sheet'!R1C1`), and where its name starts.
+fn sheet_before(rc: &str, at: usize) -> Option<(String, usize)> {
     let before = rc.get(..at)?.strip_suffix('!')?;
     if let Some(quoted) = before.strip_suffix('\'') {
         // Back to the opening quote ('' is a quote inside).
@@ -300,7 +316,7 @@ fn sheet_before(rc: &str, at: usize) -> Option<String> {
                     j -= 1;
                     continue;
                 }
-                return Some(quoted.get(j + 1..)?.replace("''", "'"));
+                return Some((quoted.get(j + 1..)?.replace("''", "'"), j));
             }
         }
         return None;
@@ -310,7 +326,7 @@ fn sheet_before(rc: &str, at: usize) -> Option<String> {
         .iter()
         .rposition(|&c| !is_name_byte(c))
         .map_or(0, |p| p + 1);
-    Some(before.get(start..)?.to_owned())
+    Some((before.get(start..)?.to_owned(), start))
 }
 
 /// Excel's R1C1 notation from IronCalc's relative text: `R[0]` is `R`,
@@ -521,7 +537,7 @@ fn relative_corner(part: &str) -> Option<(i64, i64)> {
 }
 
 /// `A` → 1, `XFD` → 16384 (any case); `None` past the sheet.
-fn column_number(letters: &str) -> Option<u32> {
+pub(crate) fn column_number(letters: &str) -> Option<u32> {
     let mut n: u32 = 0;
     for c in letters.bytes() {
         if !c.is_ascii_alphabetic() {
@@ -535,7 +551,7 @@ fn column_number(letters: &str) -> Option<u32> {
 }
 
 /// 1 → `A`, 28 → `AB`.
-fn column_letters(mut n: u32) -> String {
+pub(crate) fn column_letters(mut n: u32) -> String {
     let mut out = Vec::new();
     while n > 0 {
         let rem = (n - 1) % 26;
@@ -1088,7 +1104,7 @@ impl IronCalcEngine {
         self.put_texts(sheet, texts)
     }
 
-    fn sheet_names_list(&self) -> Vec<String> {
+    pub(crate) fn sheet_names_list(&self) -> Vec<String> {
         self.model
             .workbook
             .worksheets
