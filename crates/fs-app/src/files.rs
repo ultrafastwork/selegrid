@@ -16,7 +16,7 @@ use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryStore};
 use fs_io::{FileFormat, KeepParts, Progress};
 use nsh_base::alert_dialog;
 use nsh_core::desktop::CloseReason;
-use nsh_core::element::desktop::{MenuItem, popup_menu, quit};
+use nsh_core::element::desktop::{MenuItem, quit};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 
@@ -279,8 +279,7 @@ impl Files {
         }
         items.push(MenuItem::separator());
         items.push(MenuItem::new("Exit\tAlt+F4").on_select(move || files.close()));
-        // Shown now; its answer (once it closes) isn't needed.
-        drop(popup_menu(items));
+        self.grid.show_menu(items);
     }
 
     /// The window's close button.

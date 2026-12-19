@@ -6,7 +6,7 @@
 
 use fs_core::find::{FindOptions, LookIn};
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -256,7 +256,7 @@ fn go_to_strip(grid: Grid, open: Signal<Option<Panel>>) -> impl IntoElement {
             fixed("Names ▾"),
             || false,
             move || {
-                drop(popup_menu(names()));
+                grid.show_menu(names());
             },
         ))
         .child(button(

@@ -5,7 +5,7 @@
 use fs_calc::style::{Color, FormatChange, HAlign, Underline, VAlign};
 use fs_core::format::{BorderPreset, MergeKind, codes};
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -103,6 +103,7 @@ fn tool(
 
 /// A button that opens a menu.
 fn menu(
+    grid: Grid,
     label: impl Fn() -> SharedString + 'static,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
@@ -110,8 +111,7 @@ fn menu(
         label,
         || false,
         move || {
-            // The menu needn't be awaited; choices run their own handlers.
-            drop(popup_menu(items()));
+            grid.show_menu(items());
         },
     )
 }
@@ -345,14 +345,16 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
                 grid.focus.focus();
             },
         ))
-        .child(menu(fixed("Paste ▾"), move || grid.paste_items()))
+        .child(menu(grid, fixed("Paste ▾"), move || grid.paste_items()))
         .child(painter)
         .child(divider())
         .child(menu(
+            grid,
             move || SharedString::from(format!("{} ▾", look().font.name)),
             font_items,
         ))
         .child(menu(
+            grid,
             move || SharedString::from(format!("{} ▾", look().font.size)),
             size_items,
         ))
@@ -381,9 +383,11 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             move || look().font.strike,
             act(FormatAction::Strike),
         ))
-        .child(menu(fixed("Borders ▾"), border_items))
-        .child(menu(fixed("Fill ▾"), move || color_items(grid, true)))
-        .child(menu(fixed("Font Color ▾"), move || {
+        .child(menu(grid, fixed("Borders ▾"), border_items))
+        .child(menu(grid, fixed("Fill ▾"), move || {
+            color_items(grid, true)
+        }))
+        .child(menu(grid, fixed("Font Color ▾"), move || {
             color_items(grid, false)
         }))
         .child(divider())
@@ -417,7 +421,7 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             move || look().alignment.horizontal == HAlign::Right,
             act(FormatAction::Align(HAlign::Right)),
         ))
-        .child(menu(fixed("Orientation ▾"), orientation_items))
+        .child(menu(grid, fixed("Orientation ▾"), orientation_items))
         .child(tool(
             fixed("Indent −"),
             || false,
@@ -433,9 +437,9 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             move || look().alignment.wrap,
             act(FormatAction::Wrap),
         ))
-        .child(menu(fixed("Merge ▾"), merge_items))
+        .child(menu(grid, fixed("Merge ▾"), merge_items))
         .child(divider())
-        .child(menu(format_name, number_items))
+        .child(menu(grid, format_name, number_items))
         .child(tool(
             fixed("$"),
             || false,
@@ -468,7 +472,7 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             act(FormatAction::Decimals(false)),
         ))
         .child(divider())
-        .child(menu(fixed("Cell Styles ▾"), style_items))
+        .child(menu(grid, fixed("Cell Styles ▾"), style_items))
         .child(tool(
             fixed("Clear Formats"),
             || false,

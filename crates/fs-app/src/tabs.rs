@@ -5,7 +5,7 @@
 //! to the model as [`SheetAction`]s through the input queue.
 
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
@@ -206,7 +206,7 @@ pub fn sheet_tabs(grid: Grid) -> impl IntoElement {
             .on_context_menu(move |_: &ContextMenuEvent| {
                 let i = index();
                 send(grid, SheetAction::Activate(i));
-                drop(popup_menu(sheet_menu(grid, i, renaming)));
+                grid.show_menu(sheet_menu(grid, i, renaming));
             })
             .on_pan_start(move |_: &PanEvent| {})
             .on_pan_end(move |e: &PanEvent| {

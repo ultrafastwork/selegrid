@@ -74,6 +74,11 @@ pub struct Grid {
     clip_read: Stored<Option<Spawned<()>>>,
     /// The copied cells' dash offset, marching while there are any.
     ants: Stored<Option<AnimatedValue>>,
+    /// A popup menu is open: the canvas captures no keys meanwhile (NSH's
+    /// key hook would take the menu's Escape, arrows and Enter, and the
+    /// menu would stop answering), and the task waiting for it to close.
+    menu_open: Signal<bool>,
+    menu: Stored<Option<Spawned<()>>>,
     /// The owner the grid was made under. Tasks start under it: an input
     /// handler may run under a key binding that ends with the edit, and
     /// its owner would cancel them.
@@ -304,8 +309,24 @@ impl Grid {
             clip_write: stored(None),
             clip_read: stored(None),
             ants: stored(None),
+            menu_open: signal(false),
+            menu: stored(None),
             owner: Owner::current(),
         }
+    }
+
+    /// Shows a popup menu of `items` at the pointer. Every menu of the app
+    /// opens here: while it is open the canvas lets its keys go, or the
+    /// menu's own keys would not reach it (see `menu_open`).
+    pub fn show_menu(self, items: Vec<MenuItem>) {
+        self.menu_open.set(true);
+        let answer = popup_menu(items);
+        let grid = self;
+        let task = self.spawn_task(async move {
+            let () = answer.await;
+            grid.menu_open.set(false);
+        });
+        self.menu.replace(Some(task));
     }
 
     /// Runs `future` under the grid's owner: it lives as long as the grid,
@@ -398,7 +419,7 @@ impl Grid {
 
     /// Paste Special (Ctrl+Alt+V): Excel's common choices as a menu.
     pub fn paste_special_menu(self) {
-        drop(popup_menu(self.paste_items()));
+        self.show_menu(self.paste_items());
     }
 
     /// The Paste menu's items.
@@ -628,7 +649,9 @@ impl Grid {
                 continue;
             }
             if let Alert::DeleteSheet { index, .. } = alert {
-                let answer = dialog
+                // Delete and Cancel only, as Excel asks.
+                let answer = alert_dialog()
+                    .title(title)
                     .description(body)
                     .destructive("delete", "Delete")
                     .cancel("cancel", "Cancel")
@@ -863,7 +886,16 @@ impl Grid {
         .inset(px(0.0))
         .focusable(true)
         .element_ref(&grid.focus)
-        .capture_keys(captured_keys())
+        .capture_keys({
+            let keys = captured_keys();
+            move || {
+                if grid.menu_open.get() {
+                    KeyCapture::None
+                } else {
+                    keys.clone()
+                }
+            }
+        })
         .cursor(move || grid.cursor.get())
         .on_layout(move |frame: &Bounds<Points>| {
             let (w, h) = (
@@ -1016,7 +1048,7 @@ impl Grid {
         };
         match self.model.with(|m| m.selected_axis()) {
             Some(axis) => self.send(Input::Lines(make(axis))),
-            None => drop(popup_menu(vec![
+            None => self.show_menu(vec![
                 MenuItem::new("Entire row").on_select(move || {
                     grid.send(Input::Lines(make(Axis::Rows)));
                     grid.focus.focus();
@@ -1025,7 +1057,7 @@ impl Grid {
                     grid.send(Input::Lines(make(Axis::Cols)));
                     grid.focus.focus();
                 }),
-            ])),
+            ]),
         }
     }
 
@@ -1090,7 +1122,7 @@ impl Grid {
             }
             ContextKind::Nothing => return,
         }
-        drop(popup_menu(items));
+        self.show_menu(items);
     }
 
     /// The row above the grid: the name box, cancel and enter buttons,
