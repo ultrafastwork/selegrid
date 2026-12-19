@@ -53,6 +53,10 @@ pub enum Icon {
     AutoSum,
     FillDown,
     Clear,
+    SortFilter,
+    SortUp,
+    SortDown,
+    Sort,
     Find,
     Function,
     Financial,
@@ -192,6 +196,20 @@ pub fn borders(preset: BorderPreset) -> String {
     svg(&body)
 }
 
+/// A over Z (or Z over A) with an arrow down.
+fn sorted(up: bool) -> String {
+    let (a, z) = if up { (0.0, 7.2) } else { (7.2, 0.0) };
+    let a = format!(
+        "M1.8 {}L4 {}L6.2 {}M2.6 {}H5.4",
+        6.6 + a,
+        1.6 + a,
+        6.6 + a,
+        5.0 + a
+    );
+    let z = format!("M2 {}H6L2 {}H6", 1.8 + z, 6.6 + z);
+    line(&(a + &z)) + &accent(BLUE, "M11.4 2V13.6M8.8 11L11.4 13.6L14 11")
+}
+
 /// The icon's SVG.
 pub fn markup(icon: Icon) -> String {
     let body = match icon {
@@ -324,6 +342,19 @@ pub fn markup(icon: Icon) -> String {
                 + &accent(BLUE, "M2.4 2.2H13.6M3.8 1L2.4 2.2L3.8 3.4M12.2 1L13.6 2.2L12.2 3.4")
         }
         Icon::AutoSum => thick("M12 4.2V2.6H4L8.4 8L4 13.4H12V11.8", 1.4),
+        Icon::SortFilter => [
+            line("M2.2 2.4H6.2L2.2 7H6.2"),
+            line("M2 14L4.2 9L6.4 14M2.8 12.4H5.6"),
+            accent(ORANGE, "M8 3H14.6L12.2 6.2V10.4L10.4 11.6V6.2Z"),
+        ]
+        .concat(),
+        Icon::SortUp => sorted(true),
+        Icon::SortDown => sorted(false),
+        Icon::Sort => {
+            line("M2 2.4H6.2L2 7.2H6.2")
+                + &line("M2 14L4.1 9L6.2 14M2.8 12.4H5.4")
+                + &accent(BLUE, "M9 4H14.4M9 8H13M9 12H11.4")
+        }
         Icon::FillDown => {
             line("M2.5 2.2H13.5V5.6H2.5Z")
                 + &accent(BLUE, "M8 7.4V14M5.2 11.2L8 14L10.8 11.2")

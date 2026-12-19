@@ -15,14 +15,17 @@ use std::sync::Arc;
 pub mod clip;
 pub mod foreign;
 mod formats;
+pub mod sort;
 pub mod structure;
 pub mod style;
 #[doc(hidden)]
 pub mod xlsx;
 
+pub use clip::column_letters;
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format};
+pub use sort::{SortKey, SortOn, SortUndo};
 use style::{CellLook, FormatChange, StyleBook};
 
 /// Number of rows in a sheet, the same as Excel.
@@ -481,6 +484,36 @@ pub trait Engine: Send {
     }
 
     fn set_sheet_hidden(&mut self, _sheet: u32, _hidden: bool) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    // Data tools (M8).
+
+    /// The visible rows of rea in Excel's order by `keys`: the first one
+    /// belongs in the first visible row, and so on.
+    fn sort_order(
+        &self,
+        _sheet: u32,
+        _area: CellArea,
+        _keys: &[SortKey],
+        _match_case: bool,
+    ) -> Result<Vec<u32>, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Moves the cells of `area`'s visible rows into the order `rows`, as
+    /// Excel's sort moves them.
+    fn reorder_rows(
+        &mut self,
+        _sheet: u32,
+        _area: CellArea,
+        _rows: &[u32],
+    ) -> Result<SortUndo, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes back [`Engine::reorder_rows`].
+    fn unsort(&mut self, _undo: SortUndo) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
@@ -1313,6 +1346,29 @@ impl Engine for IronCalcEngine {
 
     fn set_sheet_hidden(&mut self, sheet: u32, hidden: bool) -> Result<(), CalcError> {
         IronCalcEngine::set_sheet_hidden(self, sheet, hidden)
+    }
+
+    fn sort_order(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        keys: &[SortKey],
+        match_case: bool,
+    ) -> Result<Vec<u32>, CalcError> {
+        self.sort_rows(sheet, area, keys, match_case)
+    }
+
+    fn reorder_rows(
+        &mut self,
+        sheet: u32,
+        area: CellArea,
+        rows: &[u32],
+    ) -> Result<SortUndo, CalcError> {
+        IronCalcEngine::reorder_rows(self, sheet, area, rows)
+    }
+
+    fn unsort(&mut self, undo: SortUndo) -> Result<(), CalcError> {
+        IronCalcEngine::unsort(self, undo)
     }
 
     fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {

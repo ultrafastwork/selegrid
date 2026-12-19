@@ -20,6 +20,7 @@ use crate::sheets::{FindAction, LineAction, SheetAction};
 use fs_core::find::FindOptions;
 use fs_io::FileFormat;
 
+use crate::data::DataAction;
 use crate::document::{Handoff, OpenedFile, WriteTarget};
 use fs_core::navigation::{Direction, NavKey};
 use fs_core::{
@@ -140,6 +141,8 @@ pub enum Input {
     Sheet(SheetAction),
     /// Insert, delete, hide or unhide the selected rows or columns.
     Lines(LineAction),
+    /// A command of the Data tab.
+    Data(DataAction),
     /// Find and Replace.
     Find {
         options: FindOptions,
@@ -217,6 +220,13 @@ pub enum Alert {
     Refused(String),
     /// A message (Find's).
     Info(String),
+    /// One column selected beside data: sort all of it, or only that?
+    /// `descending`: `None` for the Sort window.
+    SortExpand {
+        selected: CellRange,
+        expanded: CellRange,
+        descending: Option<bool>,
+    },
 }
 
 impl Alert {
@@ -254,6 +264,12 @@ impl Alert {
                 ),
             ),
             Alert::Refused(why) | Alert::Info(why) => ("FastSpreadsheet", why.clone()),
+            Alert::SortExpand { .. } => (
+                "Sort Warning",
+                "FastSpreadsheet found data next to your selection. Since you have not selected \
+                 this data, it will not be sorted. What do you want to do?"
+                    .to_owned(),
+            ),
         }
     }
 }
@@ -417,6 +433,7 @@ impl GridModel {
             Input::Sheet(action) => self.sheet_action(action),
             Input::Lines(action) => self.line_action(action),
             Input::Find { options, action } => self.find(&options, action),
+            Input::Data(action) => self.data_action(action),
         }
     }
 

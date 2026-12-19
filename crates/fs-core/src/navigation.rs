@@ -127,6 +127,7 @@ pub fn data_edge(from: CellRef, dir: Direction, data: &dyn SheetData) -> CellRef
         }
     }
 }
+
 /// The block of values around `cell` bordered by blank rows and columns
 /// (Excel's current region, which Ctrl+A selects). A blank cell with no
 /// values around it is its own region.
@@ -145,24 +146,51 @@ pub fn current_region(cell: CellRef, data: &dyn SheetData) -> CellRange {
             && col <= max_col
             && (top.max(1)..=bottom.min(max_row)).any(|row| !data.is_blank(row, col))
     };
+    // What is known blank beside the block (above, below, left, right), so
+    // a block growing by a line at a time reads each cell once.
+    let mut blank: [Option<(u32, u32)>; 4] = [None; 4];
+    let found = |known: &mut Option<(u32, u32)>, from, to, any: &dyn Fn(u32, u32) -> bool| {
+        let hit = match *known {
+            Some((a, b)) => (from < a && any(from, a - 1)) || (to > b && any(b + 1, to)),
+            None => any(from, to),
+        };
+        *known = (!hit).then_some((from, to));
+        hit
+    };
     loop {
         let mut grew = false;
         // The ring around the block, corners included.
-        let (top, bottom) = (r.top.saturating_sub(1), r.bottom.saturating_add(1));
         let (left, right) = (r.left.saturating_sub(1), r.right.saturating_add(1));
-        if r.top > 1 && any_in_row(r.top - 1, left, right) {
+        while r.top > 1
+            && found(&mut blank[0], left, right, &|a, b| {
+                any_in_row(r.top - 1, a, b)
+            })
+        {
             r.top -= 1;
             grew = true;
         }
-        if r.bottom < MAX_ROWS && any_in_row(r.bottom + 1, left, right) {
+        while r.bottom < MAX_ROWS
+            && found(&mut blank[1], left, right, &|a, b| {
+                any_in_row(r.bottom + 1, a, b)
+            })
+        {
             r.bottom += 1;
             grew = true;
         }
-        if r.left > 1 && any_in_col(r.left - 1, top, bottom) {
+        let (top, bottom) = (r.top.saturating_sub(1), r.bottom.saturating_add(1));
+        while r.left > 1
+            && found(&mut blank[2], top, bottom, &|a, b| {
+                any_in_col(r.left - 1, a, b)
+            })
+        {
             r.left -= 1;
             grew = true;
         }
-        if r.right < MAX_COLS && any_in_col(r.right + 1, top, bottom) {
+        while r.right < MAX_COLS
+            && found(&mut blank[3], top, bottom, &|a, b| {
+                any_in_col(r.right + 1, a, b)
+            })
+        {
             r.right += 1;
             grew = true;
         }
@@ -171,7 +199,6 @@ pub fn current_region(cell: CellRef, data: &dyn SheetData) -> CellRange {
         }
     }
 }
-
 /// Ctrl+A: the current region first; select all when there is none or it
 /// is already selected.
 pub fn select_all_or_region(sel: &mut Selection, data: &dyn SheetData) {

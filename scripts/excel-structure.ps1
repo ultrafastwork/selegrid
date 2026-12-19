@@ -5,7 +5,7 @@
 # Usage: ./scripts/excel-structure.ps1 original.xlsx out-folder edit [edit ...]
 #   edits as structure_edits takes them: 'insert-rows|Sheet1|5|2',
 #   'delete-cols|Data|3|1', 'add-sheet|1', 'delete-sheet|Old', 'rename|A|B',
-#   'move|Data|0', 'hide-rows|Sheet1|4|6'
+#   'move|Data|0', 'hide-rows|Sheet1|4|6', 'sort|Sheet1|A2:F90|B,D-[|case]'
 param(
     [Parameter(Mandatory)][string]$Original,
     [Parameter(Mandatory)][string]$OutFolder,
@@ -46,6 +46,19 @@ try {
                     $others = @($wb.Worksheets | Where-Object { $_.Name -ne $ws.Name })
                     $ws.Move([Type]::Missing, $others[$to - 1])
                 }
+            }
+            'sort' {
+                $ws = $wb.Worksheets.Item($p[1])
+                $ws.Sort.SortFields.Clear()
+                foreach ($key in $p[3].Split(',')) {
+                    $col = $key.TrimEnd('-')
+                    $order = if ($key.EndsWith('-')) { 2 } else { 1 }
+                    [void]$ws.Sort.SortFields.Add($ws.Range("${col}1"), 0, $order)
+                }
+                $ws.Sort.SetRange($ws.Range($p[2]))
+                $ws.Sort.Header = 2
+                $ws.Sort.MatchCase = ($p.Count -gt 4 -and $p[4] -eq 'case')
+                $ws.Sort.Apply()
             }
             default { throw "unknown edit $edit" }
         }

@@ -56,9 +56,11 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   undo, and a worst-case Find cost on a 1,000,000-row sheet, by part (UI thread vs worker):
   `cargo test -p fs-app --profile dev-release -- --ignored --nocapture structure_cost`.
   Against Excel: `./scripts/excel-structure.ps1 original.xlsx <out-folder> 'insert-rows|Sheet1|5|2' 'delete-cols|Data|3|1'
-  'add-sheet|1' 'delete-sheet|Old' 'rename|A|B' 'move|Data|0' 'hide-rows|Sheet1|4|6'` makes the same edits in Excel
+  'add-sheet|1' 'delete-sheet|Old' 'rename|A|B' 'move|Data|0' 'hide-rows|Sheet1|4|6' 'sort|Sheet1|A2:F90|B,D-'` makes the same edits in Excel
   (COM) and in ours (`cargo run -p fs-core --example structure_edits`), checks ours opens without repairs and compares
   every cell. Excel refuses edits through a PivotTable, and COM silently doesn't move a hidden sheet.
+- Data tools (M8): what sorting 1,000,000 rows costs (order, move, undo):
+  `cargo test -p fs-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

@@ -10,6 +10,7 @@ use fs_core::format::{BorderPreset, MergeKind, codes};
 
 use crate::actions::{Action, Freeze, RibbonState, SIZES};
 use crate::clipboard::{PasteKind, PasteSpecial};
+use crate::data::{ColumnKind, DataAction};
 use crate::editing::Input;
 use crate::find_bar::Panel;
 use crate::formatting::FormatAction;
@@ -157,6 +158,10 @@ fn format(action: FormatAction) -> Cmd {
     Cmd::Send(Input::Format(action))
 }
 
+fn data(action: DataAction) -> Cmd {
+    Cmd::Send(Input::Data(action))
+}
+
 fn number(code: &str) -> Cmd {
     format(FormatAction::Set(FormatChange::NumberFormat(
         code.to_owned(),
@@ -188,6 +193,7 @@ pub enum Menu {
     AutoSum,
     FillCells,
     Clear,
+    SortFilter,
     Find,
     Freeze,
     Functions(Category),
@@ -274,6 +280,8 @@ pub struct MenuContext {
     pub tabs: Vec<SheetTab>,
     pub sheet: u32,
     pub names: Vec<String>,
+    /// What the active cell's column holds: it names the sort orders.
+    pub kind: ColumnKind,
     /// The workbook's theme colors (0xRRGGBB), by theme index.
     pub theme: Vec<u32>,
 }
@@ -498,6 +506,22 @@ impl Menu {
                 ),
                 Entry::new("Clear Contents", 'C', key(GridKey::Delete)).shortcut("Del"),
             ],
+            Menu::SortFilter => {
+                let [up, down] = cx.kind.orders();
+                vec![
+                    Entry::new(
+                        format!("Sort {up}"),
+                        'S',
+                        data(DataAction::Sort { descending: false }),
+                    ),
+                    Entry::new(
+                        format!("Sort {down}"),
+                        'O',
+                        data(DataAction::Sort { descending: true }),
+                    ),
+                    Entry::new("Custom Sort...", 'U', data(DataAction::CustomSort(None))),
+                ]
+            }
             Menu::Find => vec![
                 Entry::new("Find...", 'F', Cmd::Panel(Panel::Find)).shortcut("Ctrl+F"),
                 Entry::new("Replace...", 'R', Cmd::Panel(Panel::Replace)).shortcut("Ctrl+H"),
@@ -785,15 +809,17 @@ pub struct Group {
 pub enum TabId {
     Home,
     Formulas,
+    Data,
     View,
 }
 
 impl TabId {
     /// The tabs that hold something, in Excel's order: name and key tip.
-    /// Insert (N), Data (A) and Review (R) come with their features.
-    pub const ALL: [(TabId, &'static str, &'static str); 3] = [
+    /// Insert (N) and Review (R) come with their features.
+    pub const ALL: [(TabId, &'static str, &'static str); 4] = [
         (TabId::Home, "Home", "H"),
         (TabId::Formulas, "Formulas", "M"),
+        (TabId::Data, "Data", "A"),
         (TabId::View, "View", "W"),
     ];
 
@@ -801,6 +827,7 @@ impl TabId {
         match self {
             TabId::Home => HOME,
             TabId::Formulas => FORMULAS,
+            TabId::Data => DATA,
             TabId::View => VIEW,
         }
     }
@@ -1153,6 +1180,13 @@ static HOME: &[Group] = &[
             .shortcut("Alt+="),
             Control::new("Fill", "FI", Icon::FillDown, Kind::Drop(Menu::FillCells)).labelled(),
             Control::new("Clear", "E", Icon::Clear, Kind::Drop(Menu::Clear)).labelled(),
+            Control::new(
+                "Sort & Filter",
+                "S",
+                Icon::SortFilter,
+                Kind::Drop(Menu::SortFilter),
+            )
+            .labelled(),
             Control::new("Find & Select", "FD", Icon::Find, Kind::Drop(Menu::Find)).labelled(),
         ],
     },
@@ -1244,6 +1278,37 @@ static FORMULAS: &[Group] = &[
         ],
     },
 ];
+
+static DATA: &[Group] = &[Group {
+    name: "Sort & Filter",
+    icon: Icon::SortFilter,
+    keys: "ZS",
+    folds: 0,
+    controls: &[
+        Control::new(
+            "Sort A to Z",
+            "SA",
+            Icon::SortUp,
+            Kind::Button(|| data(DataAction::Sort { descending: false })),
+        )
+        .hint("Lowest to highest, by the active cell's column."),
+        Control::new(
+            "Sort Z to A",
+            "SD",
+            Icon::SortDown,
+            Kind::Button(|| data(DataAction::Sort { descending: true })),
+        )
+        .hint("Highest to lowest, by the active cell's column."),
+        Control::new(
+            "Sort",
+            "SS",
+            Icon::Sort,
+            Kind::Button(|| data(DataAction::CustomSort(None))),
+        )
+        .labelled()
+        .hint("Sort by several columns, or by color."),
+    ],
+}];
 
 static VIEW: &[Group] = &[Group {
     name: "Window",
@@ -1403,6 +1468,12 @@ mod tests {
             ("HEA", "Clear All"),
             ("HEF", "Clear Formats"),
             ("HFDG", "Go To..."),
+            ("HSS", "Sort A to Z"),
+            ("HSO", "Sort Z to A"),
+            ("HSU", "Custom Sort..."),
+            ("ASA", "Sort A to Z"),
+            ("ASD", "Sort Z to A"),
+            ("ASS", "Sort"),
             ("WFF", "Freeze Panes"),
             ("WFR", "Freeze Top Row"),
             ("WFC", "Freeze First Column"),

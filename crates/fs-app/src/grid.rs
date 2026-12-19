@@ -14,6 +14,7 @@ use fs_core::{Advance, EditMode, RecalcJob};
 use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
+use crate::data::{DataAction, Dialog};
 use crate::document::{FileTask, WriteTarget};
 use crate::system_clipboard;
 use nsh_base::{alert_dialog, theme};
@@ -101,6 +102,8 @@ pub struct Grid {
     pub ribbon: Signal<RibbonState>,
     ribbon_key: Stored<Option<RibbonKey>>,
     hooks: Stored<Option<Hooks>>,
+    /// The window of ours open over the grid, if any.
+    pub dialog: Signal<Option<Dialog>>,
     /// The canvas takes every key (key tips or the File page show).
     all_keys: Signal<bool>,
     /// The owner the grid was made under. Tasks start under it: an input
@@ -361,6 +364,7 @@ impl Grid {
             ribbon: signal(state),
             ribbon_key: stored(None),
             hooks: stored(None),
+            dialog: signal(None),
             all_keys: signal(false),
             owner: Owner::current(),
         }
@@ -398,6 +402,12 @@ impl Grid {
             closed();
         });
         self.menu.replace(Some(task));
+    }
+
+    /// Closes the window of ours that is open.
+    pub fn close_dialog(self) {
+        self.dialog.set(None);
+        self.refocus();
     }
 
     /// Closes the open menu, if any, with nothing chosen.
@@ -691,6 +701,9 @@ impl Grid {
         if let Some(task) = self.model.with(|m| m.take_clip_task()) {
             self.clip(task);
         }
+        if let Some(dialog) = self.model.with(|m| m.dialog.take()) {
+            self.dialog.set(Some(dialog));
+        }
         self.march_ants();
         self.refresh_ribbon();
         let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
@@ -801,6 +814,40 @@ impl Grid {
                 }
                 continue;
             }
+            if let Alert::SortExpand {
+                selected,
+                expanded,
+                descending,
+            } = alert
+            {
+                let answer = alert_dialog()
+                    .title(title)
+                    .description(body)
+                    .action("expand", "Expand the selection")
+                    .action("only", "Continue with the current selection")
+                    .cancel("cancel", "Cancel")
+                    .close_on_escape(true)
+                    .show()
+                    .await;
+                let range = match answer {
+                    Ok(r) => match r.action.as_deref() {
+                        Some("expand") => Some(expanded),
+                        Some("only") => Some(selected),
+                        _ => None,
+                    },
+                    Err(err) => {
+                        log::error!("could not show the dialog {title:?}: {err}");
+                        None
+                    }
+                };
+                if let Some(range) = range {
+                    self.send(Input::Data(match descending {
+                        Some(descending) => DataAction::SortRange { range, descending },
+                        None => DataAction::CustomSort(Some(range)),
+                    }));
+                }
+                continue;
+            }
             if !body.is_empty() {
                 dialog = dialog.description(body);
             }
@@ -874,7 +921,9 @@ impl Grid {
         // Typing on the grid starts editing (characters, not keys; the
         // binding only fires while no text box has the keyboard).
         on_key_char(KeyOptions::default(), move |text| {
-            if grid.hooks().is_some_and(|h| (h.character)()) {
+            if grid.dialog.with_untracked(|d| d.is_some())
+                || grid.hooks().is_some_and(|h| (h.character)())
+            {
                 return;
             }
             grid.send(Input::Type(text.to_owned()));
@@ -1256,11 +1305,36 @@ impl Grid {
                     ),
                     MenuItem::new("Clear Contents")
                         .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
+                    MenuItem::separator(),
+                    MenuItem::submenu("Sort", grid.sort_items()),
                 ]);
             }
             ContextKind::Nothing => return,
         }
         self.show_menu(items);
+    }
+
+    /// The right-click menu's Sort.
+    fn sort_items(self) -> Vec<MenuItem> {
+        let grid = self;
+        let orders = self.model.with(|m| m.active_kind()).orders();
+        let item = move |label: String, action: DataAction| {
+            MenuItem::new(label).on_select(move || {
+                grid.send(Input::Data(action.clone()));
+            })
+        };
+        vec![
+            item(
+                format!("Sort {}", orders[0]),
+                DataAction::Sort { descending: false },
+            ),
+            item(
+                format!("Sort {}", orders[1]),
+                DataAction::Sort { descending: true },
+            ),
+            MenuItem::separator(),
+            item("Custom Sort...".to_owned(), DataAction::CustomSort(None)),
+        ]
     }
 
     /// The row above the grid: the name box, cancel and enter buttons,

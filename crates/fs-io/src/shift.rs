@@ -274,6 +274,8 @@ pub(crate) fn formula(text: &str, change: &SheetChange, own: bool) -> String {
         }
         SheetChange::Renamed { old, new, .. } => rename_in_formula(text, old, new),
         SheetChange::Removed { name, .. } => remove_sheet_in_formula(text, name),
+        // A sort: what points at the cells stays.
+        SheetChange::Moved { .. } => text.to_owned(),
     }
 }
 
@@ -472,6 +474,83 @@ fn vml_shape(shape: &str, shift: &LineShift) -> Option<String> {
             for i in anchor_places {
                 if let Ok(p0) = parts[i].parse::<u32>() {
                     parts[i] = anchor_line(p0, shift).to_string();
+                }
+            }
+            out.replace_range(start..end, &parts.join(", "));
+        }
+    }
+    Some(out)
+}
+
+/// Where a sort put each cell holding a note.
+pub(crate) type Moved = std::collections::HashMap<(u32, u32), (u32, u32)>;
+
+/// A notes part of a sorted sheet: notes go with their cells.
+pub(crate) fn moved_notes(text: &str, moved: &Moved) -> Result<Option<String>, String> {
+    rewrite(
+        text,
+        &mut |names, attrs| {
+            let local = names.last().map_or("", String::as_str);
+            if !matches!(local, "comment" | "threadedComment") {
+                return TagAct::Keep;
+            }
+            let to = xml::attr(attrs, "ref")
+                .and_then(cell_of)
+                .and_then(|at| moved.get(&at));
+            match to {
+                Some(&(row, col)) => TagAct::Set(vec![(
+                    "ref".to_owned(),
+                    format!("{}{row}", fs_calc::column_letters(col)),
+                )]),
+                None => TagAct::Keep,
+            }
+        },
+        &mut |_, _| TextAct::Keep,
+    )
+}
+
+fn cell_of(a1: &str) -> Option<(u32, u32)> {
+    let col = shift_column(a1)?;
+    let row = a1
+        .trim_start_matches(|c: char| c == '$' || c.is_ascii_alphabetic())
+        .parse()
+        .ok()?;
+    Some((row, col))
+}
+
+/// A legacy drawing of a sorted sheet: the boxes of notes go with their
+/// cells.
+pub(crate) fn moved_vml(text: &str, moved: &Moved) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<v:shape ") {
+        let Some(len) = rest[at..].find("</v:shape>") else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        let shape = &rest[at..at + len];
+        out.push_str(&moved_shape(shape, moved).unwrap_or_else(|| shape.to_owned()));
+        rest = &rest[at + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn moved_shape(shape: &str, moved: &Moved) -> Option<String> {
+    let (start, end, row) = element_text(shape, "x:Row")?;
+    let (_, _, col) = element_text(shape, "x:Column")?;
+    let row: u32 = row.trim().parse().ok()?;
+    let col: u32 = col.trim().parse().ok()?;
+    let &(to, _) = moved.get(&(row + 1, col + 1))?;
+    let mut out = shape.to_owned();
+    out.replace_range(start..end, &(to - 1).to_string());
+    if let Some((start, end, value)) = element_text(&out, "x:Anchor") {
+        let mut parts: Vec<String> = value.split(',').map(|p| p.trim().to_owned()).collect();
+        if parts.len() == 8 {
+            let by = i64::from(to) - 1 - i64::from(row);
+            for i in [2, 6] {
+                if let Ok(line) = parts[i].parse::<i64>() {
+                    parts[i] = (line + by).max(0).to_string();
                 }
             }
             out.replace_range(start..end, &parts.join(", "));
@@ -759,6 +838,25 @@ mod tests {
         assert!(out.contains("<x:Row>3</x:Row>"), "{out}");
         assert!(!out.contains("id=\"b\""), "{out}");
         assert!(out.contains("2, 15, 2, 10, 4, 15, 6, 4"), "{out}");
+    }
+
+    #[test]
+    fn notes_go_with_sorted_cells() {
+        let moved = Moved::from([((5, 2), (3, 2)), ((3, 2), (5, 2))]);
+        let c = r#"<comments><commentList><comment ref="B5" authorId="0"><text/></comment><comment ref="B9" authorId="0"><text/></comment></commentList></comments>"#;
+        let out = ok(moved_notes(c, &moved)).unwrap_or_default();
+        assert!(
+            out.contains(r#"ref="B3""#) && out.contains(r#"ref="B9""#),
+            "{out}"
+        );
+        let v = "<xml><v:shape id=\"a\"><x:Anchor>2, 15, 3, 10, 4, 15, 7, 4</x:Anchor><x:Row>4</x:Row><x:Column>1</x:Column></v:shape><v:shape id=\"b\"><x:Row>8</x:Row><x:Column>1</x:Column></v:shape></xml>";
+        let out = moved_vml(v, &moved);
+        assert!(out.contains("<x:Row>2</x:Row>"), "{out}");
+        assert!(out.contains("2, 15, 1, 10, 4, 15, 5, 4"), "{out}");
+        assert!(
+            out.contains("<x:Row>8</x:Row>") && out.ends_with("</v:shape></xml>"),
+            "{out}"
+        );
     }
 
     #[test]

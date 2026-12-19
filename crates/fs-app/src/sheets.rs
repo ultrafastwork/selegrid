@@ -96,13 +96,14 @@ pub enum ContextKind {
 /// takes about 1 µs (`structure_cost`).
 const SEARCH_HERE: u64 = 100_000;
 
-/// The labels of structure commands, whose refusals Excel shows in a
+/// The labels of structure commands and sorts, whose refusals Excel shows in a
 /// dialog.
-const STRUCTURE_LABELS: [&str; 4] = [
+const STRUCTURE_LABELS: [&str; 5] = [
     "Insert Rows",
     "Insert Columns",
     "Delete Rows",
     "Delete Columns",
+    "Sort",
 ];
 
 /// Whether a failed command's message goes into a dialog.

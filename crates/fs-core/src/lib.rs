@@ -13,6 +13,7 @@ pub mod find;
 pub mod format;
 pub mod navigation;
 pub mod selection;
+pub mod sort;
 pub mod structure;
 pub mod workbook;
 

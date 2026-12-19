@@ -863,6 +863,9 @@ impl Kept {
                     (PartKind::Chart, _) => true,
                     (PartKind::Other, _) => false,
                     (_, SheetChange::Lines { sheet_id, .. }) => owners.contains(sheet_id),
+                    (PartKind::Notes | PartKind::Vml, SheetChange::Moved { sheet_id, .. }) => {
+                        owners.contains(sheet_id)
+                    }
                     _ => false,
                 })
                 .collect();
@@ -900,6 +903,12 @@ impl Kept {
                     (PartKind::Vml, SheetChange::Lines { shift, .. }) => {
                         Ok(Some(shift::vml(&text, shift)))
                     }
+                    (PartKind::Notes, SheetChange::Moved { cells, .. }) => {
+                        shift::moved_notes(&text, &cells.iter().copied().collect())
+                    }
+                    (PartKind::Vml, SheetChange::Moved { cells, .. }) => Ok(Some(
+                        shift::moved_vml(&text, &cells.iter().copied().collect()),
+                    )),
                     (
                         PartKind::Table,
                         SheetChange::Lines {

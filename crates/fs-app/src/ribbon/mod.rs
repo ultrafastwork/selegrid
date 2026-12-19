@@ -265,6 +265,10 @@ impl Ribbon {
             },
             tabs: m.tabs().to_vec(),
             sheet: m.sheet,
+            kind: match menu {
+                Menu::SortFilter => m.active_kind(),
+                _ => Default::default(),
+            },
             names: match menu {
                 Menu::Names => m.defined_names(),
                 _ => Vec::new(),

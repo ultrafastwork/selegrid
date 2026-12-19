@@ -8,14 +8,16 @@
 //! `insert-cols|Sheet|at|count`, `delete-cols|Sheet|at|count`,
 //! `hide-rows|Sheet|first|last`, `hide-cols|Sheet|first|last`,
 //! `add-sheet|before-index`, `delete-sheet|Sheet`, `rename|Sheet|New`,
-//! `move|Sheet|to-index`.
+//! `move|Sheet|to-index`, `sort|Sheet|A2:F90|B,D-[|case]` (the range without
+//! its header; by column B, then D from the largest).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use fs_calc::Axis;
+use fs_calc::{Axis, SortKey, SortOn};
+use fs_core::sort::Sort;
 use fs_core::structure::{AddSheet, DeleteSheet, HideLines, MoveSheet, RenameSheet, ShiftLines};
-use fs_core::{Command, History, Workbook};
+use fs_core::{CellRange, Command, History, Workbook};
 
 fn sheet_index(wb: &Workbook, name: &str) -> Result<u32, String> {
     wb.engine()
@@ -71,6 +73,22 @@ fn command(wb: &Workbook, edit: &str) -> Result<Box<dyn Command>, String> {
             parts.get(2).ok_or("the new name is missing")?.to_string(),
         )),
         "move" => Box::new(MoveSheet::new(wb, sheet()?, number(parts.get(2))?)),
+        "sort" => {
+            let text = parts.get(2).copied().unwrap_or_default();
+            let range = CellRange::parse(text).map_err(|e| format!("{text}: {e}"))?;
+            let mut keys = Vec::new();
+            for key in parts.get(3).copied().unwrap_or_default().split(',') {
+                let col = key.trim_end_matches('-');
+                let at = CellRange::parse(&format!("{col}1")).map_err(|e| format!("{key}: {e}"))?;
+                keys.push(SortKey {
+                    col: at.left,
+                    descending: key.ends_with('-'),
+                    on: SortOn::Values,
+                });
+            }
+            let case = parts.get(4) == Some(&"case");
+            Box::new(Sort::new(sheet()?, range, keys, case))
+        }
         other => return Err(format!("unknown edit {other}")),
     })
 }

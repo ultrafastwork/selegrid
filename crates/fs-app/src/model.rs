@@ -27,6 +27,7 @@ use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
 use crate::sheets::{SheetTab, SheetView, tabs_of};
 
+use crate::data::Dialog;
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
 use fs_render::units::{
@@ -344,6 +345,8 @@ pub struct GridModel {
     pub(crate) frozen_content: String,
     /// Messages for the view to show in a dialog.
     pub alerts: VecDeque<Alert>,
+    /// A window of ours for the view to open.
+    pub dialog: Option<Dialog>,
     /// The file behind the workbook.
     pub doc: Document,
     /// The export the engine is out doing, if any.
@@ -429,6 +432,7 @@ impl GridModel {
             frozen_scene: None,
             frozen_content: String::new(),
             alerts: VecDeque::new(),
+            dialog: None,
             doc: Document::new_book(),
             exporting: None,
             file_task: None,
@@ -629,6 +633,19 @@ impl GridModel {
         self.after_change();
     }
 
+    /// Runs `command`; a refusal goes to a dialog, in the engine's words.
+    pub(crate) fn run_or_refuse(&mut self, command: Box<dyn Command>) {
+        let label = command.label();
+        self.message = None;
+        self.run(command);
+        if let Some(why) = self.message.take() {
+            let why = why
+                .strip_prefix(&format!("{label} failed: "))
+                .map_or_else(|| why.clone(), str::to_owned);
+            self.alerts.push_back(Alert::Refused(why));
+        }
+    }
+
     /// Makes a big edit on the recalculation worker, which recalculates
     /// after it; the grid shows what it showed until the engine is back
     /// ([`GridModel::edited`]). Input waits meanwhile, as for a long
@@ -641,6 +658,7 @@ impl GridModel {
             (_, "Insert Rows" | "Insert Columns") => "Inserting...",
             (_, "Delete Rows" | "Delete Columns" | "Delete Sheet") => "Deleting...",
             (_, "Replace") => "Replacing...",
+            (_, "Sort") => "Sorting...",
             _ => "Pasting...",
         });
         self.freeze_view();

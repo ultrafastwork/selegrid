@@ -3,9 +3,22 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M7 — Ribbon and menus: built and checked on screen by Claude with computer use (2026-12-20, below). The lines that
-need a person are unticked in `onscreen-checks.md`. Next: M8 — Data tools, once the owner says so.
+M8 — Data tools: in progress. Order: sort (done), filter, conditional formatting, validation; each piece is committed
+when it works. M7 is done; its lines that need a person are unticked in `onscreen-checks.md`.
 
+## M8 — Data tools (started 2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
+- **Sort (done)**: A to Z, Z to A and a Sort window with levels (values, cell color, font color, case, headers), on the
+  new Data tab (Alt, A, SA / SD / SS), Home > Sort & Filter and the right-click menu. Order for mixed types, header guess,
+  "expand the selection" question, hidden rows, refusals and how formulas move were all read off the installed Excel
+  (`fs-calc/src/sort.rs`, `fs-core/src/sort.rs`). Notes and links move with their cells, in saved files too.
+- **Checked**: `excel-structure.ps1` takes `sort|Sheet|A2:F90|B,D-[|case]`; 15 sorts on copies of 7 real workbooks match
+  Excel cell by cell. The only differences are the values of a circular reference the sort itself makes (we show 0,
+  Excel its last values). Not checked on screen yet.
+- **Speed**: 1,000,000 rows: 0.2 s to find the order and 2.1 s to move, on the worker (undo 1.6 s):
+  `cargo test -p fs-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
+- **Fixed on the way**: formulas linking to another workbook, which IronCalc can't read, kept their references when
+  copied, filled or sorted; they shift now, as in Excel.
 ## M7 — Ribbon and menus (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
 - **The ribbon** (`fs-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own

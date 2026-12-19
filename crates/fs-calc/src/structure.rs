@@ -204,7 +204,12 @@ pub enum SheetChange {
     },
     /// A sheet deleted.
     Removed { sheet_id: u32, name: String },
+    /// Cells holding notes moved by a sort, all at once.
+    Moved { sheet_id: u32, cells: CellMoves },
 }
+
+/// (row, column) pairs: where a cell was, and where it went.
+pub type CellMoves = Vec<((u32, u32), (u32, u32))>;
 
 // ----- A1 text ------------------------------------------------------------
 
@@ -716,7 +721,7 @@ pub struct SheetUndo {
     rewritten: Vec<(u32, i32, i32, Cell, bool)>,
 }
 
-const ARRAY_PART: &str = "You can't change part of an array.";
+pub(crate) const ARRAY_PART: &str = "You can't change part of an array.";
 
 impl IronCalcEngine {
     pub(crate) fn sheet_count(&self) -> u32 {
@@ -909,7 +914,7 @@ impl IronCalcEngine {
 
     /// Dynamic array formulas of `sheet` lose their spilled cells (the next
     /// recalculation spills them again where they now are).
-    fn reset_spills(&mut self, sheet: u32) -> Result<(), CalcError> {
+    pub(crate) fn reset_spills(&mut self, sheet: u32) -> Result<(), CalcError> {
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         let mut anchors = Vec::new();
         let mut spilled = Vec::new();
@@ -950,7 +955,7 @@ impl IronCalcEngine {
     /// Gives the cell at `to` of `sheet` the formula `rc` (IronCalc's
     /// relative text), reusing the sheet's formula with that text when
     /// there is one.
-    fn give_formula(
+    pub(crate) fn give_formula(
         &mut self,
         sheet: u32,
         to: (i32, i32),

@@ -19,6 +19,8 @@ pub mod actions;
 pub mod alt_key;
 pub mod bench;
 pub mod clipboard;
+pub mod data;
+pub mod dialogs;
 pub mod document;
 pub mod editing;
 pub mod files;
@@ -249,6 +251,7 @@ pub fn App() -> impl IntoElement {
                 .child(tabs::sheet_tabs(grid, renaming))
                 .child(status_bar(grid))
                 .child(ribbon::file_page::file_page(ribbon))
+                .child(dialogs::dialogs(grid))
         })
 }
 

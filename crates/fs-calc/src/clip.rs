@@ -525,6 +525,62 @@ fn transposed_text(text: &str, from: (i64, i64), to: (i64, i64)) -> String {
     out
 }
 
+/// The A1 formula `text` (with or without its `=`) for a cell `by` (rows,
+/// columns) further on, for formulas IronCalc couldn't read: its relative
+/// references shift, `$` ones stay. `pin_sheets`: those naming a sheet
+/// keep their rows too (a sort).
+pub(crate) fn shifted_text(text: &str, by: (i64, i64), pin_sheets: bool) -> String {
+    let typed = text.starts_with('=');
+    let full = if typed {
+        text.to_owned()
+    } else {
+        format!("={text}")
+    };
+    let chars: Vec<char> = full.chars().collect();
+    let mut out = String::with_capacity(full.len());
+    let mut at = 0;
+    for r in formula_references(&full) {
+        if r.start < at || r.end > chars.len() {
+            continue;
+        }
+        let token: String = chars[r.start..r.end].iter().collect();
+        let (prefix, parts) = match token.rfind('!') {
+            Some(i) => token.split_at(i + 1),
+            None => ("", token.as_str()),
+        };
+        out.extend(&chars[at..r.start]);
+        at = r.end;
+        if pin_sheets && !prefix.is_empty() {
+            out.push_str(&token);
+            continue;
+        }
+        let moved: Option<Vec<String>> = parts
+            .split(':')
+            .map(|part| {
+                let row_stays = part.get(1..).is_some_and(|p| p.contains('$'))
+                    || part
+                        .strip_prefix('$')
+                        .is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()));
+                let col_stays = part.starts_with('$');
+                shift_reference_text(
+                    part,
+                    if row_stays { 0 } else { by.0 },
+                    if col_stays { 0 } else { by.1 },
+                )
+            })
+            .collect();
+        match moved {
+            Some(parts) => {
+                out.push_str(prefix);
+                out.push_str(&parts.join(":"));
+            }
+            None => out.push_str("#REF!"),
+        }
+    }
+    out.extend(&chars[at..]);
+    if typed { out } else { out.split_off(1) }
+}
+
 /// The row and column of a cell reference without `$` (`B3`), else `None`.
 fn relative_corner(part: &str) -> Option<(i64, i64)> {
     let letters = part.bytes().take_while(u8::is_ascii_alphabetic).count();
@@ -551,7 +607,7 @@ pub(crate) fn column_number(letters: &str) -> Option<u32> {
 }
 
 /// 1 → `A`, 28 → `AB`.
-pub(crate) fn column_letters(mut n: u32) -> String {
+pub fn column_letters(mut n: u32) -> String {
     let mut out = Vec::new();
     while n > 0 {
         let rem = (n - 1) % 26;
@@ -782,6 +838,16 @@ impl IronCalcEngine {
         let Some(formula) = block.formulas.get(&f) else {
             return Ok(copied.cell.clone());
         };
+        if let Node::ParseErrorKind { .. } = &*formula.node {
+            // Kept as typed: its references don't shift by themselves.
+            let by = (
+                i64::from(to.0) - i64::from(block.area.top + copied.row),
+                i64::from(to.1) - i64::from(block.area.left + copied.col),
+            );
+            if by != (0, 0) {
+                return Err(format!("={}", shifted_text(&formula.rc, by, false)));
+            }
+        }
         let same = *reuse
             .entry(f)
             .or_insert_with(|| sheet == block.sheet && self.still_formula(sheet, f, formula));
@@ -1435,6 +1501,16 @@ mod tests {
         assert_eq!(content(&e, 11, 1), "hello");
         e.evaluate();
         assert_eq!(shown(&e, 2, 2), "9");
+    }
+
+    #[test]
+    fn formulas_linking_to_other_workbooks_shift_when_copied() {
+        let mut e = engine();
+        set(&mut e, 1, 3, "=A1-'[Other book.xlsx]Sheet1'!$H56*B$2");
+        let block = ok(e.copy_cells(0, area(1, 3, 1, 3), false));
+        let options = PasteOptions::default();
+        ok(e.paste_cells(0, area(3, 4, 3, 4), (3, 4), &block, options));
+        assert_eq!(content(&e, 3, 4), "=B3-'[Other book.xlsx]Sheet1'!$H58*C$2");
     }
 
     #[test]

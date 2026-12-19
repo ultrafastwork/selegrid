@@ -216,6 +216,16 @@ As built in M1:
 - **`alt_key.rs`** subclasses the window for what NSH doesn't report: a lone Alt, and the letters of popup menus. It is
   the only module allowed unsafe code.
 
+## Data tools (M8)
+
+- **Sort** (`fs-calc/src/sort.rs`): the engine finds the order (`sort_order`) and moves the cells in IronCalc's storage
+  (`reorder_rows`), so a formula's relative text moves with it, as in Excel; only references that name a sheet, ranges
+  that would leave the sheet and formulas IronCalc can't read get a new text. `fs-core/src/sort.rs` decides what a sort
+  takes (region, header, Excel's question) and holds the undoable `Sort` command, made on the worker for big ranges.
+- **Windows of our own** (`fs-app/src/dialogs.rs`): NSH's system dialogs hold only text and buttons on Windows, so the
+  Sort window and those after it are `modal()` roots drawn in the app's window. `GridModel::dialog` opens them, their
+  OK sends a `DataAction` through the input queue (`fs-app/src/data.rs`).
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.
