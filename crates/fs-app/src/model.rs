@@ -1097,6 +1097,26 @@ mod tests {
         m.press(10.0, y, SHIFT, 1);
         m.release(10.0, y);
         assert_eq!(m.selection.last(), CellRange::rows(1, 4));
+        // Ctrl+click a column header adds it as another block; Shift+click
+        // on a column header extends the last block.
+        let x8 = m.layout.col_pos(&vp, 8) + 10.0;
+        m.press(x8, 10.0, CTRL, 1);
+        m.release(x8, 10.0);
+        assert_eq!(m.selection.ranges().len(), 2);
+        assert_eq!(m.selection.last(), CellRange::cols(8, 8));
+        let x9 = m.layout.col_pos(&vp, 9) + 10.0;
+        m.press(x9, 10.0, SHIFT, 1);
+        m.release(x9, 10.0);
+        assert_eq!(m.selection.ranges().len(), 2);
+        assert_eq!(m.selection.last(), CellRange::cols(8, 9));
+        // Ctrl+drag over row headers adds several rows.
+        let y6 = m.layout.row_pos(&vp, 6) + 5.0;
+        let y7 = m.layout.row_pos(&vp, 7) + 5.0;
+        m.press(10.0, y6, CTRL, 1);
+        m.drag_to(10.0, y7);
+        m.release(10.0, y7);
+        assert_eq!(m.selection.ranges().len(), 3);
+        assert_eq!(m.selection.last(), CellRange::rows(6, 7));
         // The corner selects all.
         m.press(5.0, 5.0, NONE, 1);
         m.release(5.0, 5.0);
@@ -1236,6 +1256,11 @@ mod tests {
         m.toggle_freeze();
         assert!(!m.is_frozen());
         m.undo();
+        assert_eq!((m.layout.frozen_rows, m.layout.frozen_cols), (2, 1));
+        // Undo the freeze itself, then redo it, with the keys.
+        m.key(GridKey::Undo, CTRL);
+        assert!(!m.is_frozen());
+        m.key(GridKey::Redo, CTRL);
         assert_eq!((m.layout.frozen_rows, m.layout.frozen_cols), (2, 1));
     }
 

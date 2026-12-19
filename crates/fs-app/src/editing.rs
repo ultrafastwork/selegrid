@@ -900,6 +900,82 @@ mod tests {
     }
 
     #[test]
+    fn fixing_a_circular_reference_clears_the_status_bar() {
+        let mut m = model(&[(1, 2, "=A1")]);
+        typed(&mut m, "=B1");
+        edit(&mut m, EditKey::Commit(Advance::Up));
+        settle(&mut m);
+        assert_eq!(m.alerts.pop_front(), Some(Alert::Circular));
+        assert!(m.status().contains("Circular References: "));
+        typed(&mut m, "5");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert!(!m.status().contains("Circular"), "{}", m.status());
+        assert_eq!(shown(&m, 1, 2), "5");
+        assert!(m.alerts.is_empty());
+    }
+
+    #[test]
+    fn after_a_typed_reference_a_click_commits_and_selects() {
+        let mut m = model(&[(1, 1, "4")]);
+        click(&mut m, 2, 2, 1);
+        typed(&mut m, "=A1");
+        click(&mut m, 5, 3, 1);
+        settle(&mut m);
+        assert!(m.editor.is_none());
+        assert_eq!(content(&m, 2, 2), "=A1");
+        assert_eq!(shown(&m, 2, 2), "4");
+        assert_eq!(m.selection.active(), c(5, 3));
+        // After `=A1+` the click points instead.
+        click(&mut m, 2, 2, 1);
+        typed(&mut m, "=A1+");
+        click(&mut m, 5, 3, 1);
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("=A1+C5"));
+    }
+
+    #[test]
+    fn enter_walks_inside_a_selected_block() {
+        let mut m = model(&[]);
+        m.input(Input::NameBox("B2:C4".to_owned()));
+        let mut walk = Vec::new();
+        for _ in 0..7 {
+            walk.push(m.selection.active());
+            m.input(Input::Key(GridKey::Advance(Advance::Down), Mods::default()));
+        }
+        assert_eq!(
+            walk,
+            vec![
+                c(2, 2),
+                c(3, 2),
+                c(4, 2),
+                c(2, 3),
+                c(3, 3),
+                c(4, 3),
+                c(2, 2)
+            ]
+        );
+        // Typing in the block (now at B3) and pressing Enter keeps the block.
+        assert_eq!(m.selection.active(), c(3, 2));
+        typed(&mut m, "x");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        assert_eq!(content(&m, 3, 2), "x");
+        assert_eq!(m.selection.active(), c(4, 2));
+        assert_eq!(m.selection.last().cell_count(), 6);
+        // Tab walks across the rows, then wraps to the top.
+        m.input(Input::Key(
+            GridKey::Advance(Advance::Right),
+            Mods::default(),
+        ));
+        assert_eq!(m.selection.active(), c(4, 3));
+        m.input(Input::Key(
+            GridKey::Advance(Advance::Right),
+            Mods::default(),
+        ));
+        assert_eq!(m.selection.active(), c(2, 2));
+    }
+
+    #[test]
     fn clicking_a_cell_while_typing_a_formula_points() {
         let mut m = model(&[(3, 2, "10")]);
         typed(&mut m, "=");
