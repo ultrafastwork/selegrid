@@ -393,6 +393,21 @@ pub fn row_header_width(last_row: u32) -> f64 {
     f64::from(digits.max(3)) * DIGIT + ROW_HEADER_PADDING
 }
 
+/// How much wider than the default font any other face may be (Verdana,
+/// bold Arial and Courier New are within it).
+const OTHER_FACE_FACTOR: f64 = 1.5;
+
+/// An upper bound of `text`'s width in `look`'s font: the default font's
+/// bound, scaled by size, with room for wider faces.
+pub fn width_bound(text: &str, look: &TextLook) -> f64 {
+    let face = if look.font == 0 {
+        1.0
+    } else {
+        OTHER_FACE_FACTOR
+    };
+    width_upper_bound(text) * look.size / DEFAULT_FONT_SIZE * face
+}
+
 /// An upper bound of `text`'s width in the default 11 pt font: digits and
 /// common narrow characters are at most a digit wide, others at most two.
 /// Most cells are measured by this alone.
@@ -741,6 +756,60 @@ fn draw_pane(
     }
 }
 
+/// `segments` with the horizontal and vertical ones on the same line that
+/// touch or overlap joined into one: neighbouring cells' borders become a
+/// single line, cheaper to draw and with unbroken dashes. Others (the
+/// diagonals) stay as they are.
+fn join_segments(mut segments: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    const EPS: f64 = 0.01;
+    // (axis: 0 horizontal, 1 vertical, other; the fixed coordinate; start).
+    let key = |s: &[f64; 4]| {
+        if (s[1] - s[3]).abs() < EPS {
+            (0, s[1], s[0].min(s[2]))
+        } else if (s[0] - s[2]).abs() < EPS {
+            (1, s[0], s[1].min(s[3]))
+        } else {
+            (2, s[0], s[1])
+        }
+    };
+    segments.sort_by(|a, b| {
+        let (ka, kb) = (key(a), key(b));
+        ka.0.cmp(&kb.0)
+            .then(ka.1.total_cmp(&kb.1))
+            .then(ka.2.total_cmp(&kb.2))
+    });
+    let mut out: Vec<[f64; 4]> = Vec::with_capacity(segments.len());
+    for s in segments {
+        let (axis, at, start) = key(&s);
+        let end = match axis {
+            0 => s[0].max(s[2]),
+            1 => s[1].max(s[3]),
+            _ => {
+                out.push(s);
+                continue;
+            }
+        };
+        if let Some(last) = out.last_mut() {
+            let (last_axis, last_at, _) = key(last);
+            let last_end = if axis == 0 { last[2] } else { last[3] };
+            if last_axis == axis && (last_at - at).abs() < EPS && start <= last_end + EPS {
+                if axis == 0 {
+                    last[2] = last_end.max(end);
+                } else {
+                    last[3] = last_end.max(end);
+                }
+                continue;
+            }
+        }
+        out.push(if axis == 0 {
+            [start, at, end, at]
+        } else {
+            [at, start, at, end]
+        });
+    }
+    out
+}
+
 /// Border lines grouped by style and color, each group stroked once.
 #[derive(Default)]
 struct Borders {
@@ -807,7 +876,7 @@ impl Borders {
                 role: rgb.map_or(Role::CellText, Role::Rgb),
                 width: kind.width(),
                 dash: kind.dash(),
-                segments,
+                segments: join_segments(segments),
             });
         }
     }
@@ -963,7 +1032,7 @@ fn lay_out_text(
         align = Align::Left;
     } else {
         // Most texts are short enough to need no measuring.
-        let surely = plain_font && width_upper_bound(&text) <= room;
+        let surely = width_bound(&text, &look) <= room;
         w = if surely { 0.0 } else { width(cells, &text) };
         too_wide = !surely && w > room;
     }
@@ -1404,6 +1473,27 @@ fn column_letters(mut col: u32) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn touching_border_segments_join() {
+        let joined = join_segments(vec![
+            [0.0, 9.5, 21.0, 9.5],
+            [20.0, 9.5, 41.0, 9.5],
+            [50.0, 9.5, 60.0, 9.5],
+            [5.5, 0.0, 5.5, 20.0],
+            [5.5, 19.0, 5.5, 40.0],
+            [0.0, 0.0, 10.0, 10.0],
+        ]);
+        assert_eq!(
+            joined,
+            vec![
+                [0.0, 9.5, 41.0, 9.5],
+                [50.0, 9.5, 60.0, 9.5],
+                [5.5, 0.0, 5.5, 40.0],
+                [0.0, 0.0, 10.0, 10.0],
+            ]
+        );
+    }
 
     struct Cells {
         map: HashMap<(u32, u32), CellText>,

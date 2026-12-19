@@ -52,6 +52,16 @@ const AUTO_SCROLL_EDGE: f64 = 2.0;
 /// Measures `text` in `font` (a CSS font shorthand), in points.
 pub type Measure = fn(font: &str, text: &str) -> f64;
 
+/// Whether `text` is a shown number (digits, separators, signs, currency,
+/// percent, exponent), whose width is the sum of its characters'.
+fn is_numeric_text(text: &str) -> bool {
+    text.len() <= 64
+        && text.bytes().any(|b| b.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b" .,-+()$%E/:".contains(&b))
+}
+
 /// The cells of one sheet as the grid draws them.
 pub(crate) struct SheetCells<'a> {
     pub(crate) engine: &'a dyn Engine,
@@ -105,6 +115,18 @@ impl CellSource for SheetCells<'_> {
         let measure = self.measure;
         let mut looks = self.looks.borrow_mut();
         let font = looks.css(look.font, look.size);
+        if is_numeric_text(text) {
+            // Numbers are summed from each character's cached width: their
+            // digits are all as wide (tabular), and scrolling shows new
+            // numbers every frame, too many to measure each.
+            return text
+                .chars()
+                .map(|c| {
+                    let mut buf = [0u8; 4];
+                    self.widths.width(font, c.encode_utf8(&mut buf), measure)
+                })
+                .sum();
+        }
         self.widths.width(font, text, measure)
     }
 
@@ -894,12 +916,7 @@ impl GridModel {
                 .text;
             match engine.display_value(self.sheet, row, col) {
                 Ok(text) if !text.is_empty() => {
-                    // The bound is for the default font; others scale by
-                    // size and are measured (bold may be wider).
-                    let scale = look.size / scene::DEFAULT_FONT_SIZE;
-                    let bound = scene::width_upper_bound(&text)
-                        * scale
-                        * if look.font == 0 { 1.0 } else { 1.2 };
+                    let bound = scene::width_bound(&text, &look);
                     texts.push((bound + look.indent, text, look));
                 }
                 _ => {}
@@ -1577,7 +1594,7 @@ mod tests {
     #[test]
     #[ignore]
     fn autofit_cost() {
-        let (engine, took) = match crate::bench::filled_engine(1_000_000, 4) {
+        let (engine, took) = match crate::bench::filled_engine(1_000_000, 4, false) {
             Ok(e) => e,
             Err(err) => panic!("{err}"),
         };
@@ -1587,6 +1604,50 @@ mod tests {
             let started = std::time::Instant::now();
             let width = m.fit_width(col);
             println!("column {col}: {width:?} in {:?}", started.elapsed());
+        }
+    }
+
+    /// What a frame of a formatted sheet costs, by part: `cargo test -p
+    /// fs-app --profile dev-release -- --ignored --nocapture
+    /// formatted_frame_cost`.
+    #[test]
+    #[ignore]
+    fn formatted_frame_cost() {
+        for formatted in [false, true] {
+            let (engine, _) = match crate::bench::filled_engine(200_000, 10, formatted) {
+                Ok(e) => e,
+                Err(err) => panic!("{err}"),
+            };
+            let mut m = GridModel::new(Workbook::from_engine(Box::new(engine)), 0, fake_measure);
+            m.resize(1200.0, 640.0);
+            let e = m.workbook.engine();
+            let started = std::time::Instant::now();
+            let mut n = 0;
+            for row in (1..150_000).step_by(37).take(1000) {
+                for col in 1..=10 {
+                    std::hint::black_box(e.display(0, row, col).ok());
+                    n += 1;
+                }
+            }
+            let display = started.elapsed() / n;
+            let started = std::time::Instant::now();
+            for row in (1..150_000).step_by(37).take(1000) {
+                for col in 1..=10 {
+                    std::hint::black_box(e.style_index(0, row, col));
+                }
+            }
+            let style = started.elapsed() / n;
+            let started = std::time::Instant::now();
+            let frames = 200;
+            for i in 0..frames {
+                m.viewport.scroll_y = f64::from(i) * 800.0;
+                std::hint::black_box(m.scene());
+            }
+            let frame = started.elapsed() / frames;
+            println!(
+                "formatted {formatted}: display {display:?}/cell, style_index {style:?}/cell, \
+                 scene {frame:?}/frame"
+            );
         }
     }
 }

@@ -85,7 +85,7 @@ pub fn painter(
     let mut fill: Option<Role> = None;
     let mut align: Option<Align> = None;
     let mut current_font: Option<Option<(u32, f64)>> = Some(None);
-    for item in &scene.items {
+    for item in grouped(&scene.items) {
         match item {
             Item::Fill { rect, role } => {
                 if fill != Some(*role) {
@@ -191,4 +191,41 @@ pub fn painter(
         }
     }
     p
+}
+
+/// The items in drawing order, each run of texts grouped by font and color
+/// so the canvas switches them as seldom as possible (a formatted sheet's
+/// columns alternate fonts). Texts never overlap one another, so their
+/// order within a run doesn't show.
+fn grouped(items: &[Item]) -> Vec<&Item> {
+    // Font first; then cell colors apart from the theme's roles.
+    fn key(item: &Item) -> Option<(Option<(u32, u64)>, u64)> {
+        match item {
+            Item::Text { font, role, .. } => {
+                let color = match role {
+                    Role::Rgb(rgb) => u64::from(*rgb) + 1,
+                    _ => 0,
+                };
+                Some((font.map(|(k, s)| (k, s.to_bits())), color))
+            }
+            _ => None,
+        }
+    }
+    let mut out: Vec<&Item> = Vec::with_capacity(items.len());
+    let mut run_start = 0;
+    for item in items {
+        if key(item).is_some() {
+            out.push(item);
+            continue;
+        }
+        if out.len() - run_start > 1 {
+            out[run_start..].sort_by_key(|i| key(i));
+        }
+        out.push(item);
+        run_start = out.len();
+    }
+    if out.len() - run_start > 1 {
+        out[run_start..].sort_by_key(|i| key(i));
+    }
+    out
 }

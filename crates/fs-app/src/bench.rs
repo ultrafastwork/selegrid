@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use fs_calc::{Engine, IronCalcEngine};
+use fs_calc::{CalcError, Engine, IronCalcEngine};
 use nsh_core::element::desktop::quit;
 use nsh_core::prelude::*;
 
@@ -20,6 +20,8 @@ pub struct ScrollBench {
     /// Filled rows and columns.
     pub rows: u32,
     pub cols: u32,
+    /// Formats on every cell (`--bench-formatted`).
+    pub formatted: bool,
 }
 
 /// The phases: how many points each frame scrolls, and for how long.
@@ -39,7 +41,11 @@ const PHASES: [(&str, f64, Duration); 3] = [
 
 /// A workbook with `rows` × `cols` filled cells: numbers, text and
 /// decimals, as a large data sheet has. Returns it and how long filling took.
-pub fn filled_engine(rows: u32, cols: u32) -> Result<(IronCalcEngine, Duration), String> {
+pub fn filled_engine(
+    rows: u32,
+    cols: u32,
+    formatted: bool,
+) -> Result<(IronCalcEngine, Duration), String> {
     let started = Instant::now();
     let mut engine = IronCalcEngine::new_empty().map_err(|e| e.to_string())?;
     for row in 1..=rows {
@@ -54,6 +60,9 @@ pub fn filled_engine(rows: u32, cols: u32) -> Result<(IronCalcEngine, Duration),
                 .set_input(0, row, col, &input)
                 .map_err(|e| e.to_string())?;
         }
+    }
+    if formatted {
+        format_cells(&mut engine, rows, cols).map_err(|e| e.to_string())?;
     }
     Ok((engine, started.elapsed()))
 }
@@ -183,4 +192,75 @@ fn stats(mut samples: Vec<Duration>) -> String {
         ms(samples[(n * 95 / 100).min(n - 1)]),
         ms(samples[n - 1])
     )
+}
+
+/// Gives every filled cell a format, as a formatted report has: per column
+/// a font, alignment, number format and border, banded fills every fifth
+/// row, and a merged title over two empty columns every 1,000 rows.
+fn format_cells(engine: &mut IronCalcEngine, rows: u32, cols: u32) -> Result<(), CalcError> {
+    use fs_calc::style::{Color, Edge, FormatChange as F, HAlign, LineStyle};
+    let edge = |style| {
+        Some(Edge {
+            style,
+            color: Some(Color::Argb(0xFF40_4040)),
+        })
+    };
+    let columns: [Vec<F>; 4] = [
+        vec![
+            F::NumberFormat("#,##0.00".to_owned()),
+            F::Edges {
+                left: None,
+                top: None,
+                right: None,
+                bottom: edge(LineStyle::Dashed),
+            },
+        ],
+        vec![
+            F::Bold(true),
+            F::Edges {
+                left: edge(LineStyle::Thin),
+                top: edge(LineStyle::Thin),
+                right: edge(LineStyle::Thin),
+                bottom: edge(LineStyle::Thin),
+            },
+        ],
+        vec![
+            F::Italic(true),
+            F::FontColor(Color::Argb(0xFFC0_0000)),
+            F::HAlign(HAlign::Center),
+        ],
+        vec![
+            F::NumberFormat("\"$\"#,##0_);(\"$\"#,##0)".to_owned()),
+            F::FontName("Arial".to_owned()),
+        ],
+    ];
+    let mut styles = [[0u32; 2]; 4];
+    for (kind, changes) in columns.iter().enumerate() {
+        let mut s = 0;
+        for change in changes {
+            s = engine.style_with(s, change)?;
+        }
+        let banded = engine.style_with(s, &F::Fill(Some(Color::Argb(0xFFDD_EBF7))))?;
+        styles[kind] = [s, banded];
+    }
+    for row in 1..=rows {
+        let banded = usize::from(row % 5 == 0);
+        for col in 1..=cols {
+            let kind = usize::try_from(col % 4).unwrap_or(0);
+            engine.set_style_index(0, row, col, styles[kind][banded])?;
+        }
+        if row % 1000 == 1 && cols + 2 <= fs_calc::MAX_COLS {
+            engine.set_input(0, row, cols + 1, &format!("Block {}", row / 1000 + 1))?;
+            engine.merge(
+                0,
+                fs_calc::CellArea {
+                    top: row,
+                    left: cols + 1,
+                    bottom: row,
+                    right: cols + 2,
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
