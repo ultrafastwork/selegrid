@@ -11,8 +11,8 @@ use nsh_core::prelude::*;
 
 use crate::editing::Input;
 use crate::grid::Grid;
+use crate::ribbon::spec::STANDARD_COLORS;
 use crate::sheets::{SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
-use crate::toolbar::STANDARD_COLORS;
 use fs_calc::SheetColor;
 
 /// A tab as the strip shows it.
@@ -116,10 +116,9 @@ fn small_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
         .child(text(label).text_sm())
 }
 
-/// The sheet tab strip.
-pub fn sheet_tabs(grid: Grid) -> impl IntoElement {
-    // The tab being renamed and its text so far.
-    let renaming = signal(None::<(u32, String)>);
+/// The sheet tab strip. `renaming`: the tab being renamed and its text so
+/// far (the ribbon starts it too).
+pub fn sheet_tabs(grid: Grid, renaming: Signal<Option<(u32, String)>>) -> impl IntoElement {
     // How many visible tabs are scrolled off to the left.
     let offset = signal(0usize);
     // Each tab's frame (sheet index, x, width), for drags.

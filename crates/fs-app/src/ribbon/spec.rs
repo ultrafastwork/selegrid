@@ -1,0 +1,1410 @@
+//! What the ribbon holds: its tabs, groups and buttons in Excel's order,
+//! with Excel's names, shortcuts and key tips, and the menus they open.
+//! Data only: [`crate::ribbon::layout`] places it, the views draw it and
+//! [`crate::ribbon::keys`] reads its key tips.
+
+use fs_calc::Axis;
+use fs_calc::style::{Color, FormatChange, HAlign, Underline, VAlign};
+use fs_core::fill::FillDirection;
+use fs_core::format::{BorderPreset, MergeKind, codes};
+
+use crate::actions::{Action, Freeze, RibbonState, SIZES};
+use crate::clipboard::{PasteKind, PasteSpecial};
+use crate::editing::Input;
+use crate::find_bar::Panel;
+use crate::formatting::FormatAction;
+use crate::model::{GridKey, Mods};
+use crate::ribbon::functions::Category;
+use crate::ribbon::icons::Icon;
+use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
+use fs_calc::SheetColor;
+
+/// The fonts the font menu offers (Windows 11 has them all).
+pub const FONTS: [&str; 14] = [
+    "Aptos",
+    "Arial",
+    "Calibri",
+    "Calibri Light",
+    "Cambria",
+    "Candara",
+    "Consolas",
+    "Courier New",
+    "Georgia",
+    "Segoe UI",
+    "Tahoma",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+];
+
+/// Excel's Standard Colors.
+pub const STANDARD_COLORS: [(&str, u32); 10] = [
+    ("Dark Red", 0xC0_00_00),
+    ("Red", 0xFF_00_00),
+    ("Orange", 0xFF_C0_00),
+    ("Yellow", 0xFF_FF_00),
+    ("Light Green", 0x92_D0_50),
+    ("Green", 0x00_B0_50),
+    ("Light Blue", 0x00_B0_F0),
+    ("Blue", 0x00_70_C0),
+    ("Dark Blue", 0x00_20_60),
+    ("Purple", 0x70_30_A0),
+];
+
+/// The theme's colors, as Excel's color menus name them.
+const THEME_COLORS: [(&str, u32); 10] = [
+    ("White, Background 1", 0),
+    ("Black, Text 1", 1),
+    ("Background 2", 2),
+    ("Text 2", 3),
+    ("Accent 1", 4),
+    ("Accent 2", 5),
+    ("Accent 3", 6),
+    ("Accent 4", 7),
+    ("Accent 5", 8),
+    ("Accent 6", 9),
+];
+
+/// Excel's Orientation menu: name, key tip and rotation.
+const ORIENTATIONS: [(&str, char, u32); 6] = [
+    ("Angle Counterclockwise", 'O', 45),
+    ("Angle Clockwise", 'L', 135),
+    ("Vertical Text", 'V', 255),
+    ("Rotate Text Up", 'U', 90),
+    ("Rotate Text Down", 'D', 180),
+    ("No Rotation", 'N', 0),
+];
+
+/// The key tips of [`BorderPreset::ALL`], as Excel's Borders menu.
+const BORDER_KEYS: [char; 13] = [
+    'O', 'P', 'L', 'R', 'N', 'A', 'S', 'T', 'B', 'H', 'D', 'C', 'U',
+];
+
+/// Accounting Number Format's currencies: name, key tip, format code.
+const CURRENCIES: [(&str, char, &str); 5] = [
+    ("$ English (United States)", 'E', codes::ACCOUNTING),
+    (
+        "£ English (United Kingdom)",
+        'U',
+        "_-[$£-809]* #,##0.00_-;\\-[$£-809]* #,##0.00_-;_-[$£-809]* \"-\"??_-;_-@_-",
+    ),
+    (
+        "€ Euro (€ 123)",
+        'R',
+        "_([$€-2] * #,##0.00_);_([$€-2] * \\(#,##0.00\\);_([$€-2] * \"-\"??_);_(@_)",
+    ),
+    (
+        "¥ Japanese",
+        'J',
+        "_ [$¥-411]* #,##0.00_ ;_ [$¥-411]* \\-#,##0.00_ ;_ [$¥-411]* \"-\"??_ ;_ @_ ",
+    ),
+    (
+        "CHF French (Switzerland)",
+        'F',
+        "_ [$CHF-100C]* #,##0.00_ ;_ [$CHF-100C]* \\-#,##0.00_ ;_ [$CHF-100C]* \"-\"??_ ;_ @_ ",
+    ),
+];
+
+/// A file command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCmd {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    /// The n-th recent file.
+    Recent(usize),
+    Exit,
+}
+
+/// A value asked for in the strip under the ribbon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompt {
+    NumberFormat,
+    FontName,
+    FontSize,
+    RowHeight,
+    ColumnWidth,
+}
+
+/// What a button or menu entry does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    /// Straight to the model.
+    Send(Input),
+    Paste(PasteSpecial),
+    /// The format painter (a double click keeps painting).
+    Painter,
+    /// These three remember the choice for the button's main part.
+    Fill(Option<Color>),
+    FontColor(Option<Color>),
+    Borders(BorderPreset),
+    LastFill,
+    LastFontColor,
+    LastBorders,
+    File(FileCmd),
+    Prompt(Prompt),
+    Panel(Panel),
+    /// Renames the active sheet in its tab.
+    RenameSheet,
+}
+
+fn act(action: Action) -> Cmd {
+    Cmd::Send(Input::Action(action))
+}
+
+fn format(action: FormatAction) -> Cmd {
+    Cmd::Send(Input::Format(action))
+}
+
+fn number(code: &str) -> Cmd {
+    format(FormatAction::Set(FormatChange::NumberFormat(
+        code.to_owned(),
+    )))
+}
+
+fn key(key: GridKey) -> Cmd {
+    Cmd::Send(Input::Key(key, Mods::default()))
+}
+
+/// A menu a button opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Paste,
+    FontName,
+    FontSize,
+    Underline,
+    Borders,
+    Fill,
+    FontColor,
+    Orientation,
+    Merge,
+    NumberFormat,
+    Accounting,
+    Styles,
+    Insert,
+    Delete,
+    Format,
+    AutoSum,
+    FillCells,
+    Clear,
+    Find,
+    Freeze,
+    Functions(Category),
+    MoreFunctions,
+    Names,
+}
+
+/// What a menu entry does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Does {
+    Run(Cmd),
+    Sub(Vec<Entry>),
+    Separator,
+}
+
+/// A line of a menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub label: String,
+    /// Its key tip: the letter that picks it while the menu is open.
+    pub key: Option<char>,
+    pub shortcut: Option<&'static str>,
+    pub checked: bool,
+    pub disabled: bool,
+    pub does: Does,
+}
+
+impl Entry {
+    fn new(label: impl Into<String>, key: impl Into<Option<char>>, cmd: Cmd) -> Self {
+        Self {
+            label: label.into(),
+            key: key.into(),
+            shortcut: None,
+            checked: false,
+            disabled: false,
+            does: Does::Run(cmd),
+        }
+    }
+
+    fn sub(label: impl Into<String>, key: impl Into<Option<char>>, entries: Vec<Entry>) -> Self {
+        Self {
+            disabled: entries.is_empty(),
+            does: Does::Sub(entries),
+            ..Self::new(label, key, Cmd::LastFill)
+        }
+    }
+
+    fn separator() -> Self {
+        Self {
+            does: Does::Separator,
+            ..Self::new("", None, Cmd::LastFill)
+        }
+    }
+
+    fn shortcut(mut self, shortcut: &'static str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
+    }
+}
+
+/// What the menus show of the workbook.
+#[derive(Debug, Clone, Default)]
+pub struct MenuContext {
+    pub state: RibbonState,
+    pub styles: Vec<String>,
+    pub tabs: Vec<SheetTab>,
+    pub sheet: u32,
+    pub names: Vec<String>,
+}
+
+impl Menu {
+    pub fn entries(self, cx: &MenuContext) -> Vec<Entry> {
+        let state = &cx.state;
+        let lines =
+            |label: &str, k: char, a: LineAction| Entry::new(label, k, Cmd::Send(Input::Lines(a)));
+        match self {
+            Menu::Paste => {
+                let item = |label: &str, k: char, what, transpose, skip_blanks| {
+                    Entry::new(
+                        label,
+                        k,
+                        Cmd::Paste(PasteSpecial {
+                            what,
+                            transpose,
+                            skip_blanks,
+                        }),
+                    )
+                };
+                vec![
+                    item("Paste", 'P', PasteKind::All, false, false).shortcut("Ctrl+V"),
+                    item("Formulas", 'F', PasteKind::Formulas, false, false),
+                    item("Values", 'V', PasteKind::Values, false, false),
+                    item("Formatting", 'R', PasteKind::Formats, false, false),
+                    Entry::separator(),
+                    item("Transpose", 'T', PasteKind::All, true, false),
+                    item("Values, Transposed", 'A', PasteKind::Values, true, false),
+                    item("Skip Blanks", 'B', PasteKind::All, false, true),
+                ]
+            }
+            Menu::FontName => {
+                let mut items: Vec<Entry> = FONTS
+                    .iter()
+                    .map(|&name| {
+                        Entry::new(
+                            name,
+                            None,
+                            format(FormatAction::Set(FormatChange::FontName(name.to_owned()))),
+                        )
+                        .checked(name == state.font)
+                    })
+                    .collect();
+                items.push(Entry::separator());
+                items.push(Entry::new(
+                    "Other Font...",
+                    None,
+                    Cmd::Prompt(Prompt::FontName),
+                ));
+                items
+            }
+            Menu::FontSize => {
+                let mut items: Vec<Entry> = SIZES
+                    .iter()
+                    .map(|&size| {
+                        Entry::new(
+                            format!("{size}"),
+                            None,
+                            format(FormatAction::Set(FormatChange::FontSize(size))),
+                        )
+                        .checked((size - state.size).abs() < 0.01)
+                    })
+                    .collect();
+                items.push(Entry::separator());
+                items.push(Entry::new(
+                    "Other Size...",
+                    None,
+                    Cmd::Prompt(Prompt::FontSize),
+                ));
+                items
+            }
+            Menu::Underline => [
+                ("Underline", 'U', Underline::Single),
+                ("Double Underline", 'D', Underline::Double),
+            ]
+            .into_iter()
+            .map(|(label, k, u)| {
+                Entry::new(label, k, format(FormatAction::Underline(u)))
+                    .checked(state.underline == u)
+            })
+            .collect(),
+            Menu::Borders => {
+                let mut items = Vec::new();
+                for (i, (&(preset, name), &k)) in
+                    BorderPreset::ALL.iter().zip(&BORDER_KEYS).enumerate()
+                {
+                    // Excel's groups: sides, whole blocks, styled edges.
+                    if matches!(i, 4 | 8) {
+                        items.push(Entry::separator());
+                    }
+                    items.push(Entry::new(name, k, Cmd::Borders(preset)));
+                }
+                items
+            }
+            Menu::Fill => color_entries("No Fill", 'N', Cmd::Fill),
+            Menu::FontColor => color_entries("Automatic", 'A', Cmd::FontColor),
+            Menu::Orientation => ORIENTATIONS
+                .iter()
+                .map(|&(label, k, r)| {
+                    Entry::new(
+                        label,
+                        k,
+                        format(FormatAction::Set(FormatChange::Rotation(r))),
+                    )
+                    .checked(r != 0 && r == state.rotation)
+                })
+                .collect(),
+            Menu::Merge => vec![
+                Entry::new(
+                    "Merge & Center",
+                    'C',
+                    format(FormatAction::Merge(MergeKind::Center)),
+                ),
+                Entry::new(
+                    "Merge Across",
+                    'A',
+                    format(FormatAction::Merge(MergeKind::Across)),
+                ),
+                Entry::new(
+                    "Merge Cells",
+                    'M',
+                    format(FormatAction::Merge(MergeKind::Cells)),
+                ),
+                Entry::new("Unmerge Cells", 'U', format(FormatAction::Unmerge)),
+            ],
+            Menu::NumberFormat => {
+                let keys = ['G', 'N', 'C', 'A', 'S', 'L', 'T', 'P', 'F', 'E', 'X'];
+                let mut items: Vec<Entry> = codes::MENU
+                    .iter()
+                    .zip(keys)
+                    .map(|(&(name, code), k)| {
+                        Entry::new(name, k, number(code)).checked(code == state.number_code)
+                    })
+                    .collect();
+                items.push(Entry::separator());
+                items.push(Entry::new(
+                    "More Number Formats...",
+                    'M',
+                    Cmd::Prompt(Prompt::NumberFormat),
+                ));
+                items
+            }
+            Menu::Accounting => {
+                let mut items: Vec<Entry> = CURRENCIES
+                    .iter()
+                    .map(|&(name, k, code)| {
+                        Entry::new(name, k, number(code)).checked(code == state.number_code)
+                    })
+                    .collect();
+                items.push(Entry::separator());
+                items.push(Entry::new(
+                    "More Accounting Formats...",
+                    'M',
+                    Cmd::Prompt(Prompt::NumberFormat),
+                ));
+                items
+            }
+            Menu::Styles => cx
+                .styles
+                .iter()
+                .map(|name| {
+                    Entry::new(
+                        name.as_str(),
+                        None,
+                        format(FormatAction::Style(name.clone())),
+                    )
+                })
+                .collect(),
+            Menu::Insert => vec![
+                lines("Insert Sheet Rows", 'R', LineAction::Insert(Axis::Rows)),
+                lines("Insert Sheet Columns", 'C', LineAction::Insert(Axis::Cols)),
+                Entry::separator(),
+                Entry::new(
+                    "Insert Sheet",
+                    'S',
+                    Cmd::Send(Input::Sheet(SheetAction::InsertBefore)),
+                )
+                .shortcut("Shift+F11"),
+            ],
+            Menu::Delete => vec![
+                lines("Delete Sheet Rows", 'R', LineAction::Delete(Axis::Rows)),
+                lines("Delete Sheet Columns", 'C', LineAction::Delete(Axis::Cols)),
+                Entry::separator(),
+                Entry::new(
+                    "Delete Sheet",
+                    'S',
+                    Cmd::Send(Input::Sheet(SheetAction::AskDelete(cx.sheet))),
+                ),
+            ],
+            Menu::Format => format_entries(cx),
+            Menu::AutoSum => [
+                ("Sum", 'S', "SUM"),
+                ("Average", 'A', "AVERAGE"),
+                ("Count Numbers", 'C', "COUNT"),
+                ("Max", 'M', "MAX"),
+                ("Min", 'I', "MIN"),
+            ]
+            .into_iter()
+            .map(|(label, k, f)| {
+                let entry = Entry::new(label, k, act(Action::AutoSum(f)));
+                if f == "SUM" {
+                    entry.shortcut("Alt+=")
+                } else {
+                    entry
+                }
+            })
+            .collect(),
+            Menu::FillCells => vec![
+                Entry::new("Down", 'D', key(GridKey::FillDown)).shortcut("Ctrl+D"),
+                Entry::new("Right", 'R', key(GridKey::FillRight)).shortcut("Ctrl+R"),
+                Entry::new("Up", 'U', act(Action::Fill(FillDirection::Up))),
+                Entry::new("Left", 'L', act(Action::Fill(FillDirection::Left))),
+            ],
+            Menu::Clear => vec![
+                Entry::new("Clear All", 'A', act(Action::ClearAll)),
+                Entry::new(
+                    "Clear Formats",
+                    'F',
+                    format(FormatAction::Set(FormatChange::Clear)),
+                ),
+                Entry::new("Clear Contents", 'C', key(GridKey::Delete)).shortcut("Del"),
+            ],
+            Menu::Find => vec![
+                Entry::new("Find...", 'F', Cmd::Panel(Panel::Find)).shortcut("Ctrl+F"),
+                Entry::new("Replace...", 'R', Cmd::Panel(Panel::Replace)).shortcut("Ctrl+H"),
+                Entry::new("Go To...", 'G', Cmd::Panel(Panel::GoTo)).shortcut("Ctrl+G"),
+            ],
+            Menu::Freeze => vec![
+                Entry::new(
+                    if state.frozen {
+                        "Unfreeze Panes"
+                    } else {
+                        "Freeze Panes"
+                    },
+                    'F',
+                    act(Action::Freeze(Freeze::Panes)),
+                ),
+                Entry::new("Freeze Top Row", 'R', act(Action::Freeze(Freeze::TopRow))),
+                Entry::new(
+                    "Freeze First Column",
+                    'C',
+                    act(Action::Freeze(Freeze::FirstColumn)),
+                ),
+            ],
+            Menu::Functions(category) => function_entries(category),
+            Menu::MoreFunctions => Category::MORE
+                .iter()
+                .map(|&(category, name, k)| Entry::sub(name, k, function_entries(category)))
+                .collect(),
+            Menu::Names => {
+                if cx.names.is_empty() {
+                    return vec![
+                        Entry::new("No names in this workbook", None, Cmd::LastFill).disabled(true),
+                    ];
+                }
+                cx.names
+                    .iter()
+                    .map(|name| Entry::new(name.as_str(), None, act(Action::Name(name.clone()))))
+                    .collect()
+            }
+        }
+    }
+}
+
+fn function_entries(category: Category) -> Vec<Entry> {
+    category
+        .names()
+        .into_iter()
+        .map(|name| Entry::new(name, None, act(Action::Function(name.to_owned()))))
+        .collect()
+}
+
+/// "No Fill"/"Automatic", the theme colors, the standard colors.
+fn color_entries(none: &str, none_key: char, cmd: fn(Option<Color>) -> Cmd) -> Vec<Entry> {
+    let theme = THEME_COLORS
+        .iter()
+        .map(|&(name, index)| Entry::new(name, None, cmd(Some(Color::Theme { index, tint: 0.0 }))))
+        .collect();
+    let mut items = vec![
+        Entry::new(none, none_key, cmd(None)),
+        Entry::separator(),
+        Entry::sub("Theme Colors", 'T', theme),
+    ];
+    items.extend(
+        STANDARD_COLORS
+            .iter()
+            .map(|&(name, rgb)| Entry::new(name, None, cmd(Some(Color::rgb(rgb))))),
+    );
+    items
+}
+
+/// The Cells group's Format menu: sizes, visibility, the sheet.
+fn format_entries(cx: &MenuContext) -> Vec<Entry> {
+    let lines = |label: &str, k: char, shortcut, a: LineAction| {
+        Entry::new(label, k, Cmd::Send(Input::Lines(a))).shortcut(shortcut)
+    };
+    let sheet = cx.sheet;
+    let sheet_cmd = |a: SheetAction| Cmd::Send(Input::Sheet(a));
+    let visible: Vec<u32> = cx
+        .tabs
+        .iter()
+        .filter(|t| !t.hidden)
+        .map(|t| t.index)
+        .collect();
+    let at = visible.iter().position(|&i| i == sheet);
+    let left = at.and_then(|i| i.checked_sub(1)).map(|i| visible[i]);
+    let right = at.and_then(|i| visible.get(i + 1)).copied();
+    let hidden: Vec<Entry> = cx
+        .tabs
+        .iter()
+        .filter(|t| t.hidden)
+        .map(|t| {
+            Entry::new(
+                t.name.as_str(),
+                None,
+                sheet_cmd(SheetAction::Unhide(t.index)),
+            )
+        })
+        .collect();
+    let color = |c: Option<SheetColor>| sheet_cmd(SheetAction::Color(sheet, c));
+    let theme = TAB_THEME_COLORS
+        .iter()
+        .map(|&(name, i)| Entry::new(name, None, color(Some(SheetColor::Theme(i, 0.0)))))
+        .collect();
+    let mut colors = vec![
+        Entry::new("No Color", 'N', color(None)),
+        Entry::separator(),
+        Entry::sub("Theme Colors", 'T', theme),
+    ];
+    colors.extend(
+        STANDARD_COLORS
+            .iter()
+            .map(|&(name, rgb)| Entry::new(name, None, color(Some(rgb_tab_color(rgb))))),
+    );
+    vec![
+        Entry::new("Row Height...", 'H', Cmd::Prompt(Prompt::RowHeight)),
+        Entry::new("AutoFit Row Height", 'A', act(Action::AutofitRows)),
+        Entry::separator(),
+        Entry::new("Column Width...", 'W', Cmd::Prompt(Prompt::ColumnWidth)),
+        Entry::new("AutoFit Column Width", 'I', act(Action::AutofitColumns)),
+        Entry::separator(),
+        Entry::sub(
+            "Hide & Unhide",
+            'U',
+            vec![
+                lines("Hide Rows", 'R', "Ctrl+9", LineAction::Hide(Axis::Rows)),
+                lines("Hide Columns", 'C', "Ctrl+0", LineAction::Hide(Axis::Cols)),
+                Entry::new("Hide Sheet", 'S', sheet_cmd(SheetAction::Hide(sheet))),
+                Entry::separator(),
+                lines(
+                    "Unhide Rows",
+                    'O',
+                    "Ctrl+Shift+9",
+                    LineAction::Unhide(Axis::Rows),
+                ),
+                lines(
+                    "Unhide Columns",
+                    'L',
+                    "Ctrl+Shift+0",
+                    LineAction::Unhide(Axis::Cols),
+                ),
+                Entry::sub("Unhide Sheet", 'H', hidden),
+            ],
+        ),
+        Entry::separator(),
+        Entry::new("Rename Sheet", 'R', Cmd::RenameSheet),
+        Entry::new(
+            "Move Sheet Left",
+            'M',
+            sheet_cmd(SheetAction::Move {
+                from: sheet,
+                to: left.unwrap_or(sheet),
+            }),
+        )
+        .disabled(left.is_none()),
+        Entry::new(
+            "Move Sheet Right",
+            'G',
+            sheet_cmd(SheetAction::Move {
+                from: sheet,
+                to: right.unwrap_or(sheet),
+            }),
+        )
+        .disabled(right.is_none()),
+        Entry::sub("Tab Color", 'T', colors),
+    ]
+}
+
+/// How a control looks and acts.
+#[derive(Debug, Clone, Copy)]
+pub enum Kind {
+    /// Acts when pressed.
+    Button(fn() -> Cmd),
+    /// Its main part acts, its ▾ opens the menu.
+    Split(fn() -> Cmd, Menu),
+    /// Opens the menu.
+    Drop(Menu),
+    /// Shows a value and opens the menu (`width` points wide).
+    Combo(Menu, f32),
+}
+
+/// A ribbon button.
+#[derive(Debug, Clone, Copy)]
+pub struct Control {
+    /// Its name, shown beside the icon when there is room (`labelled`) and
+    /// in the tooltip.
+    pub label: &'static str,
+    pub labelled: bool,
+    pub shortcut: Option<&'static str>,
+    /// What its tooltip says under the name.
+    pub hint: &'static str,
+    pub keys: &'static str,
+    pub icon: Icon,
+    pub kind: Kind,
+    /// Shown pressed.
+    pub on: Option<fn(&RibbonState) -> bool>,
+    /// Goes to the overflow before its group folds.
+    pub rare: bool,
+    /// Works while a cell is edited.
+    pub while_editing: bool,
+}
+
+impl Control {
+    const fn new(label: &'static str, keys: &'static str, icon: Icon, kind: Kind) -> Self {
+        Self {
+            label,
+            labelled: false,
+            shortcut: None,
+            hint: "",
+            keys,
+            icon,
+            kind,
+            on: None,
+            rare: false,
+            while_editing: false,
+        }
+    }
+
+    const fn labelled(mut self) -> Self {
+        self.labelled = true;
+        self
+    }
+
+    const fn shortcut(mut self, shortcut: &'static str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    const fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    const fn on(mut self, on: fn(&RibbonState) -> bool) -> Self {
+        self.on = Some(on);
+        self
+    }
+
+    const fn rare(mut self) -> Self {
+        self.rare = true;
+        self
+    }
+
+    const fn while_editing(mut self) -> Self {
+        self.while_editing = true;
+        self
+    }
+
+    pub fn menu(&self) -> Option<Menu> {
+        match self.kind {
+            Kind::Button(_) => None,
+            Kind::Split(_, menu) | Kind::Drop(menu) | Kind::Combo(menu, _) => Some(menu),
+        }
+    }
+
+    pub fn main(&self) -> Option<Cmd> {
+        match self.kind {
+            Kind::Button(f) | Kind::Split(f, _) => Some(f()),
+            Kind::Drop(_) | Kind::Combo(..) => None,
+        }
+    }
+}
+
+/// A group of controls with its name under it.
+#[derive(Debug)]
+pub struct Group {
+    pub name: &'static str,
+    pub icon: Icon,
+    /// The key tip of its ▾ button once folded (Excel's start with Z).
+    pub keys: &'static str,
+    pub controls: &'static [Control],
+    /// The order it folds in when the window narrows (1 first); 0: it
+    /// holds so little that folding saves nothing.
+    pub folds: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TabId {
+    Home,
+    Formulas,
+    View,
+}
+
+impl TabId {
+    /// The tabs that hold something, in Excel's order: name and key tip.
+    /// Insert (N), Data (A) and Review (R) come with their features.
+    pub const ALL: [(TabId, &'static str, &'static str); 3] = [
+        (TabId::Home, "Home", "H"),
+        (TabId::Formulas, "Formulas", "M"),
+        (TabId::View, "View", "W"),
+    ];
+
+    pub fn groups(self) -> &'static [Group] {
+        match self {
+            TabId::Home => HOME,
+            TabId::Formulas => FORMULAS,
+            TabId::View => VIEW,
+        }
+    }
+}
+
+/// The File tab's key tip.
+pub const FILE_KEYS: &str = "F";
+
+/// A Quick Access Toolbar button.
+#[derive(Debug)]
+pub struct Quick {
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub keys: &'static str,
+    pub icon: Icon,
+    pub cmd: fn() -> Cmd,
+    pub enabled: fn(&RibbonState) -> bool,
+}
+
+pub static QUICK: [Quick; 3] = [
+    Quick {
+        label: "Save",
+        shortcut: "Ctrl+S",
+        keys: "1",
+        icon: Icon::Save,
+        cmd: || Cmd::File(FileCmd::Save),
+        enabled: |_| true,
+    },
+    Quick {
+        label: "Undo",
+        shortcut: "Ctrl+Z",
+        keys: "2",
+        icon: Icon::Undo,
+        cmd: || key(GridKey::Undo),
+        enabled: |s| s.can_undo && !s.editing,
+    },
+    Quick {
+        label: "Redo",
+        shortcut: "Ctrl+Y",
+        keys: "3",
+        icon: Icon::Redo,
+        cmd: || key(GridKey::Redo),
+        enabled: |s| s.can_redo && !s.editing,
+    },
+];
+
+/// The overflow button's key tip.
+pub const OVERFLOW_KEYS: &str = "ZO";
+
+static HOME: &[Group] = &[
+    Group {
+        name: "Clipboard",
+        icon: Icon::Paste,
+        keys: "ZC",
+        folds: 6,
+        controls: &[
+            Control::new(
+                "Paste",
+                "V",
+                Icon::Paste,
+                Kind::Split(|| Cmd::Paste(PasteSpecial::default()), Menu::Paste),
+            )
+            .shortcut("Ctrl+V")
+            .hint("Add what is on the clipboard. The arrow has Paste Special's choices."),
+            Control::new(
+                "Cut",
+                "X",
+                Icon::Cut,
+                Kind::Button(|| Cmd::Send(Input::Copy { cut: true })),
+            )
+            .shortcut("Ctrl+X"),
+            Control::new(
+                "Copy",
+                "C",
+                Icon::Copy,
+                Kind::Button(|| Cmd::Send(Input::Copy { cut: false })),
+            )
+            .shortcut("Ctrl+C"),
+            Control::new(
+                "Format Painter",
+                "FP",
+                Icon::Painter,
+                Kind::Button(|| Cmd::Painter),
+            )
+            .hint(
+                "Copy the selection's look onto other cells. Double-click to paint several times.",
+            )
+            .on(|s| s.painting),
+        ],
+    },
+    Group {
+        name: "Font",
+        icon: Icon::FontColor,
+        keys: "ZF",
+        folds: 5,
+        controls: &[
+            Control::new(
+                "Font",
+                "FF",
+                Icon::FontColor,
+                Kind::Combo(Menu::FontName, 100.0),
+            ),
+            Control::new(
+                "Font Size",
+                "FS",
+                Icon::GrowFont,
+                Kind::Combo(Menu::FontSize, 42.0),
+            ),
+            Control::new(
+                "Increase Font Size",
+                "FG",
+                Icon::GrowFont,
+                Kind::Button(|| act(Action::GrowFont(true))),
+            )
+            .rare(),
+            Control::new(
+                "Decrease Font Size",
+                "FK",
+                Icon::ShrinkFont,
+                Kind::Button(|| act(Action::GrowFont(false))),
+            )
+            .rare(),
+            Control::new(
+                "Bold",
+                "1",
+                Icon::Bold,
+                Kind::Button(|| format(FormatAction::Bold)),
+            )
+            .shortcut("Ctrl+B")
+            .on(|s| s.bold),
+            Control::new(
+                "Italic",
+                "2",
+                Icon::Italic,
+                Kind::Button(|| format(FormatAction::Italic)),
+            )
+            .shortcut("Ctrl+I")
+            .on(|s| s.italic),
+            Control::new(
+                "Underline",
+                "3",
+                Icon::Underline,
+                Kind::Split(
+                    || format(FormatAction::Underline(Underline::Single)),
+                    Menu::Underline,
+                ),
+            )
+            .shortcut("Ctrl+U")
+            .on(|s| s.underline != Underline::None),
+            Control::new(
+                "Strikethrough",
+                "4",
+                Icon::Strike,
+                Kind::Button(|| format(FormatAction::Strike)),
+            )
+            .shortcut("Ctrl+5")
+            .on(|s| s.strike),
+            Control::new(
+                "Borders",
+                "B",
+                Icon::Borders,
+                Kind::Split(|| Cmd::LastBorders, Menu::Borders),
+            )
+            .hint("The last border used; the arrow has them all."),
+            Control::new(
+                "Fill Color",
+                "H",
+                Icon::FillColor,
+                Kind::Split(|| Cmd::LastFill, Menu::Fill),
+            ),
+            Control::new(
+                "Font Color",
+                "FC",
+                Icon::FontColor,
+                Kind::Split(|| Cmd::LastFontColor, Menu::FontColor),
+            ),
+        ],
+    },
+    Group {
+        name: "Alignment",
+        icon: Icon::AlignLeft,
+        keys: "ZA",
+        folds: 4,
+        controls: &[
+            Control::new(
+                "Top Align",
+                "AT",
+                Icon::AlignTop,
+                Kind::Button(|| format(FormatAction::VAlign(VAlign::Top))),
+            )
+            .on(|s| s.vertical == VAlign::Top),
+            Control::new(
+                "Middle Align",
+                "AM",
+                Icon::AlignMiddle,
+                Kind::Button(|| format(FormatAction::VAlign(VAlign::Center))),
+            )
+            .on(|s| s.vertical == VAlign::Center),
+            Control::new(
+                "Bottom Align",
+                "AB",
+                Icon::AlignBottom,
+                Kind::Button(|| format(FormatAction::VAlign(VAlign::Bottom))),
+            )
+            .on(|s| s.vertical == VAlign::Bottom),
+            Control::new(
+                "Align Left",
+                "AL",
+                Icon::AlignLeft,
+                Kind::Button(|| format(FormatAction::Align(HAlign::Left))),
+            )
+            .on(|s| s.horizontal == HAlign::Left),
+            Control::new(
+                "Center",
+                "AC",
+                Icon::AlignCenter,
+                Kind::Button(|| format(FormatAction::Align(HAlign::Center))),
+            )
+            .on(|s| s.horizontal == HAlign::Center),
+            Control::new(
+                "Align Right",
+                "AR",
+                Icon::AlignRight,
+                Kind::Button(|| format(FormatAction::Align(HAlign::Right))),
+            )
+            .on(|s| s.horizontal == HAlign::Right),
+            Control::new(
+                "Orientation",
+                "FQ",
+                Icon::Orientation,
+                Kind::Drop(Menu::Orientation),
+            )
+            .on(|s| s.rotation != 0),
+            Control::new(
+                "Decrease Indent",
+                "5",
+                Icon::IndentLess,
+                Kind::Button(|| format(FormatAction::Indent(-1))),
+            )
+            .rare(),
+            Control::new(
+                "Increase Indent",
+                "6",
+                Icon::IndentMore,
+                Kind::Button(|| format(FormatAction::Indent(1))),
+            )
+            .rare(),
+            Control::new(
+                "Wrap Text",
+                "W",
+                Icon::Wrap,
+                Kind::Button(|| format(FormatAction::Wrap)),
+            )
+            .labelled()
+            .hint("Show long text on several lines.")
+            .on(|s| s.wrap),
+            Control::new(
+                "Merge & Center",
+                "M",
+                Icon::Merge,
+                Kind::Split(
+                    || format(FormatAction::Merge(MergeKind::Center)),
+                    Menu::Merge,
+                ),
+            )
+            .hint("Join the selected cells into one and center it.")
+            .on(|s| s.merged),
+        ],
+    },
+    Group {
+        name: "Number",
+        icon: Icon::Percent,
+        keys: "ZN",
+        folds: 3,
+        controls: &[
+            Control::new(
+                "Number Format",
+                "N",
+                Icon::Percent,
+                Kind::Combo(Menu::NumberFormat, 92.0),
+            ),
+            Control::new(
+                "Accounting Number Format",
+                "AN",
+                Icon::Currency,
+                Kind::Split(|| number(codes::ACCOUNTING), Menu::Accounting),
+            ),
+            Control::new(
+                "Percent Style",
+                "P",
+                Icon::Percent,
+                Kind::Button(|| number(codes::PERCENT)),
+            )
+            .shortcut("Ctrl+Shift+%"),
+            Control::new(
+                "Comma Style",
+                "K",
+                Icon::Comma,
+                Kind::Button(|| number(codes::COMMA)),
+            ),
+            Control::new(
+                "Increase Decimal",
+                "0",
+                Icon::MoreDecimals,
+                Kind::Button(|| format(FormatAction::Decimals(true))),
+            ),
+            Control::new(
+                "Decrease Decimal",
+                "9",
+                Icon::FewerDecimals,
+                Kind::Button(|| format(FormatAction::Decimals(false))),
+            ),
+        ],
+    },
+    Group {
+        name: "Styles",
+        icon: Icon::Styles,
+        keys: "ZS",
+        folds: 0,
+        controls: &[
+            Control::new("Cell Styles", "J", Icon::Styles, Kind::Drop(Menu::Styles)).labelled(),
+        ],
+    },
+    Group {
+        name: "Cells",
+        icon: Icon::FormatCells,
+        keys: "ZE",
+        folds: 2,
+        controls: &[
+            Control::new("Insert", "I", Icon::InsertCells, Kind::Drop(Menu::Insert)).labelled(),
+            Control::new("Delete", "D", Icon::DeleteCells, Kind::Drop(Menu::Delete)).labelled(),
+            Control::new("Format", "O", Icon::FormatCells, Kind::Drop(Menu::Format))
+                .labelled()
+                .hint("Row height, column width, hide and unhide, and the sheet."),
+        ],
+    },
+    Group {
+        name: "Editing",
+        icon: Icon::Find,
+        keys: "ZG",
+        folds: 1,
+        controls: &[
+            Control::new(
+                "AutoSum",
+                "U",
+                Icon::AutoSum,
+                Kind::Split(|| act(Action::AutoSum("SUM")), Menu::AutoSum),
+            )
+            .labelled()
+            .shortcut("Alt+="),
+            Control::new("Fill", "FI", Icon::FillDown, Kind::Drop(Menu::FillCells)).labelled(),
+            Control::new("Clear", "E", Icon::Clear, Kind::Drop(Menu::Clear)).labelled(),
+            Control::new("Find & Select", "FD", Icon::Find, Kind::Drop(Menu::Find)).labelled(),
+        ],
+    },
+];
+
+static FORMULAS: &[Group] = &[
+    Group {
+        name: "Function Library",
+        icon: Icon::Function,
+        keys: "ZF",
+        folds: 1,
+        controls: &[
+            Control::new(
+                "AutoSum",
+                "U",
+                Icon::AutoSum,
+                Kind::Split(|| act(Action::AutoSum("SUM")), Menu::AutoSum),
+            )
+            .labelled()
+            .shortcut("Alt+="),
+            Control::new(
+                "Financial",
+                "I",
+                Icon::Financial,
+                Kind::Drop(Menu::Functions(Category::Financial)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "Logical",
+                "L",
+                Icon::Logical,
+                Kind::Drop(Menu::Functions(Category::Logical)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "Text",
+                "T",
+                Icon::TextFunctions,
+                Kind::Drop(Menu::Functions(Category::Text)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "Date & Time",
+                "E",
+                Icon::DateTime,
+                Kind::Drop(Menu::Functions(Category::DateTime)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "Lookup & Reference",
+                "O",
+                Icon::Lookup,
+                Kind::Drop(Menu::Functions(Category::Lookup)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "Math & Trig",
+                "G",
+                Icon::Math,
+                Kind::Drop(Menu::Functions(Category::Math)),
+            )
+            .labelled()
+            .while_editing(),
+            Control::new(
+                "More Functions",
+                "Q",
+                Icon::MoreFunctions,
+                Kind::Drop(Menu::MoreFunctions),
+            )
+            .labelled()
+            .while_editing(),
+        ],
+    },
+    Group {
+        name: "Defined Names",
+        icon: Icon::Names,
+        keys: "ZN",
+        folds: 0,
+        controls: &[
+            Control::new("Use in Formula", "S", Icon::Names, Kind::Drop(Menu::Names))
+                .labelled()
+                .hint("Put one of the workbook's names into the formula.")
+                .while_editing(),
+        ],
+    },
+];
+
+static VIEW: &[Group] = &[Group {
+    name: "Window",
+    icon: Icon::Freeze,
+    keys: "ZW",
+    folds: 0,
+    controls: &[
+        Control::new("Freeze Panes", "F", Icon::Freeze, Kind::Drop(Menu::Freeze))
+            .labelled()
+            .hint("Keep rows and columns in view while the rest of the sheet scrolls.")
+            .on(|s| s.frozen),
+    ],
+}];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> MenuContext {
+        let tab = |index: u32, hidden| SheetTab {
+            index,
+            name: format!("Sheet{}", index + 1),
+            color: None,
+            hidden,
+        };
+        MenuContext {
+            styles: vec!["Good".to_owned()],
+            tabs: vec![tab(0, false), tab(1, true), tab(2, false)],
+            names: vec!["Rate".to_owned()],
+            ..MenuContext::default()
+        }
+    }
+
+    fn check_menu(path: &str, entries: &[Entry]) {
+        let mut keys: Vec<char> = entries.iter().filter_map(|e| e.key).collect();
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count, "{path}: a key tip is used twice");
+        assert!(!entries.is_empty(), "{path} is empty");
+        for e in entries {
+            if let Does::Sub(sub) = &e.does {
+                check_menu(&format!("{path} > {}", e.label), sub);
+            }
+        }
+    }
+
+    #[test]
+    fn menus_have_entries_and_unique_keys() {
+        for (tab, name, _) in TabId::ALL {
+            for control in tab.groups().iter().flat_map(|g| g.controls) {
+                if let Some(menu) = control.menu() {
+                    check_menu(
+                        &format!("{name} > {}", control.label),
+                        &menu.entries(&context()),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn key_tips_are_prefix_free() {
+        let check = |what: &str, keys: &[&str]| {
+            for (i, a) in keys.iter().enumerate() {
+                assert!(!a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric()));
+                for (j, b) in keys.iter().enumerate() {
+                    assert!(i == j || !b.starts_with(a), "{what}: {a} hides {b}");
+                }
+            }
+        };
+        let mut top: Vec<&str> = TabId::ALL.iter().map(|t| t.2).collect();
+        top.push(FILE_KEYS);
+        top.extend(QUICK.iter().map(|q| q.keys));
+        check("tabs", &top);
+        for (tab, name, _) in TabId::ALL {
+            let mut keys: Vec<&str> = tab
+                .groups()
+                .iter()
+                .flat_map(|g| g.controls)
+                .map(|c| c.keys)
+                .collect();
+            keys.extend(tab.groups().iter().map(|g| g.keys));
+            keys.push(OVERFLOW_KEYS);
+            check(name, &keys);
+        }
+    }
+
+    /// The menu entry `keys` reaches, as in "HBA".
+    fn at(keys: &str) -> String {
+        let tab = TabId::ALL
+            .into_iter()
+            .find_map(|(t, _, k)| keys.strip_prefix(k).map(|rest| (t, rest)));
+        let Some((tab, rest)) = tab else {
+            panic!("no tab for {keys}");
+        };
+        let found = tab
+            .groups()
+            .iter()
+            .flat_map(|g| g.controls)
+            .find_map(|c| rest.strip_prefix(c.keys).map(|rest| (c, rest)));
+        let Some((control, rest)) = found else {
+            panic!("no control for {keys}");
+        };
+        let mut label = control.label.to_owned();
+        let mut entries = control
+            .menu()
+            .map(|m| m.entries(&context()))
+            .unwrap_or_default();
+        for k in rest.chars() {
+            let Some(entry) = entries.into_iter().find(|e| e.key == Some(k)) else {
+                panic!("no entry {k} for {keys}");
+            };
+            label = entry.label;
+            entries = match entry.does {
+                Does::Sub(sub) => sub,
+                _ => Vec::new(),
+            };
+        }
+        label
+    }
+
+    #[test]
+    fn excels_alt_sequences_reach_their_commands() {
+        for (keys, label) in [
+            ("HBA", "All Borders"),
+            ("HBN", "No Border"),
+            ("HBS", "Outside Borders"),
+            ("HVV", "Values"),
+            ("HVT", "Transpose"),
+            ("HFP", "Format Painter"),
+            ("H1", "Bold"),
+            ("H2", "Italic"),
+            ("H3U", "Underline"),
+            ("HHN", "No Fill"),
+            ("HAC", "Center"),
+            ("HAM", "Middle Align"),
+            ("HW", "Wrap Text"),
+            ("HMC", "Merge & Center"),
+            ("HMU", "Unmerge Cells"),
+            ("HP", "Percent Style"),
+            ("HK", "Comma Style"),
+            ("H0", "Increase Decimal"),
+            ("H9", "Decrease Decimal"),
+            ("HIR", "Insert Sheet Rows"),
+            ("HIC", "Insert Sheet Columns"),
+            ("HIS", "Insert Sheet"),
+            ("HDR", "Delete Sheet Rows"),
+            ("HDS", "Delete Sheet"),
+            ("HOI", "AutoFit Column Width"),
+            ("HOH", "Row Height..."),
+            ("HOW", "Column Width..."),
+            ("HOUR", "Hide Rows"),
+            ("HOR", "Rename Sheet"),
+            ("HUS", "Sum"),
+            ("HFID", "Down"),
+            ("HEA", "Clear All"),
+            ("HEF", "Clear Formats"),
+            ("HFDG", "Go To..."),
+            ("WFF", "Freeze Panes"),
+            ("WFR", "Freeze Top Row"),
+            ("WFC", "Freeze First Column"),
+            ("MUS", "Sum"),
+        ] {
+            assert_eq!(at(keys), label, "Alt+{keys}");
+        }
+    }
+
+    #[test]
+    fn sheets_move_past_hidden_ones() {
+        let entries = format_entries(&context());
+        let right = entries.iter().find(|e| e.label == "Move Sheet Right");
+        assert_eq!(
+            right.map(|e| &e.does),
+            Some(&Does::Run(Cmd::Send(Input::Sheet(SheetAction::Move {
+                from: 0,
+                to: 2
+            }))))
+        );
+        let left = entries.iter().find(|e| e.label == "Move Sheet Left");
+        assert!(left.is_some_and(|e| e.disabled));
+    }
+}

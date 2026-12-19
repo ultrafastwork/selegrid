@@ -4,11 +4,13 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fs_calc::style::FormatChange;
 use fs_calc::{Engine, MAX_COLS, MAX_ROWS, ValueKind};
 use fs_core::command::{SetAutoRowHeights, SetColumnWidths, SetFrozenPanes, SetRowHeights};
+use fs_core::fill::FillDirection;
 use fs_core::format::{FormatCells, Formatting};
 use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
 use fs_core::{
@@ -54,6 +56,9 @@ pub const WORKER_CELLS: u64 = 50_000;
 
 /// The most hidden lines an arrow steps over (past it, it stops on one).
 const MAX_HIDDEN_STEPS: u32 = 100_000;
+
+/// Counts the workbooks opened ([`GridModel::generation`]).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// How close (points) to the view's bottom or right edge a drag starts to
 /// scroll, besides past it.
@@ -365,6 +370,8 @@ pub struct GridModel {
     pub(crate) searching: Option<Option<CellRange>>,
     /// The last export took long (AutoRecover waits for a longer pause).
     pub(crate) slow_export: bool,
+    /// Tells this workbook from the ones opened before it.
+    pub(crate) generation: u64,
 }
 
 impl GridModel {
@@ -378,6 +385,7 @@ impl GridModel {
             .map(|t| t.name.clone())
             .unwrap_or_default();
         Self {
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             tabs,
             active_name,
             views: HashMap::new(),
@@ -1492,8 +1500,8 @@ impl GridModel {
                 self.painter = None;
                 self.cancel_copy();
             }
-            GridKey::FillDown => self.fill_from_edge(true),
-            GridKey::FillRight => self.fill_from_edge(false),
+            GridKey::FillDown => self.fill_from(FillDirection::Down),
+            GridKey::FillRight => self.fill_from(FillDirection::Right),
         }
         true
     }

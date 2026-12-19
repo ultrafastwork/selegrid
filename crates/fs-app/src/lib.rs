@@ -10,11 +10,13 @@ use std::time::Instant;
 
 use fs_calc::IronCalcEngine;
 use nsh_base::theme;
-use nsh_core::desktop::WindowAttributes;
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{quit, window as app_window};
 use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 
+pub mod actions;
+pub mod alt_key;
 pub mod bench;
 pub mod clipboard;
 pub mod document;
@@ -26,16 +28,17 @@ pub mod grid;
 pub mod looks;
 pub mod model;
 pub mod paint;
+pub mod ribbon;
 pub mod sheets;
 pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
-pub mod toolbar;
 
 use files::Files;
 use fs_core::Workbook;
 use grid::Grid;
 use model::GridModel;
+use ribbon::Ribbon;
 
 /// The app's UI set (`nsh.json` `"rust"`): what a TSX entry or `nsh test`
 /// may mount.
@@ -166,10 +169,15 @@ pub fn App() -> impl IntoElement {
     shortcut("ctrl+g", move || panel.set(Some(find_bar::Panel::GoTo)));
     shortcut("f5", move || panel.set(Some(find_bar::Panel::GoTo)));
 
+    let renaming = signal(None::<(u32, String)>);
+    let ribbon = Ribbon::new(grid, files, panel, renaming);
+    shortcut("ctrl+f1", move || ribbon.toggle_collapsed());
+
     // Time to the first frame (for `--startup-bench`), then the scroll
     // benchmark if asked, else the files (recent, AutoRecover, the one on
     // the command line).
     let frame_task = stored(None::<Spawned<()>>);
+    let alt_task = stored(None::<Spawned<()>>);
     frame_task.replace(Some(request_animation_frame(move |at| {
         // The grid takes the keys from the start, as Excel's does.
         grid.focus.focus();
@@ -190,12 +198,27 @@ pub fn App() -> impl IntoElement {
         if !benchmarking {
             files.start(FILE_ARG.get().cloned());
         }
+        alt_task.replace(Some(grid.spawn_task(async move {
+            if !matches!(run_on_main_thread(alt_key::listen).await, Ok(true)) {
+                log::warn!("Alt alone won't show the key tips: no window to listen on");
+                return;
+            }
+            loop {
+                alt_key::Tap.await;
+                ribbon.alt_tapped();
+            }
+        })));
     })));
 
     // The close button and Alt+F4 ask about unsaved changes first (the
     // benchmarks just close).
     let mut attributes = WindowAttributes::default();
     attributes.close_on_press = Some(benchmarking);
+    // The title bar is ours: it holds the Quick Access Toolbar.
+    let mut title_bar = TitleBarOptions::default();
+    title_bar.style = TitleBarStyle::Hidden;
+    title_bar.height = Some(px(ribbon::view::TITLE_HEIGHT));
+    attributes.title_bar = Some(title_bar);
     app_window()
         .id("main")
         .title(move || grid.read(|m| m.title()))
@@ -212,52 +235,15 @@ pub fn App() -> impl IntoElement {
                         files.open(Some(path));
                     }
                 })
-                .child(toolbar(grid, files))
-                .child(toolbar::format_bar(grid))
+                .child(ribbon::view::title_row(ribbon))
+                .child(ribbon::view::ribbon_view(ribbon))
                 .child(grid.formula_bar())
                 .child(find_bar::panels(grid, panel))
                 .child(grid.view())
-                .child(tabs::sheet_tabs(grid))
+                .child(tabs::sheet_tabs(grid, renaming))
                 .child(status_bar(grid))
+                .child(ribbon::file_page::file_page(ribbon))
         })
-}
-
-/// A toolbar button.
-fn button(
-    label: impl Fn() -> &'static str + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    view()
-        .px_3()
-        .py_1()
-        .rounded(px(4.0))
-        .hover(|s| s.bg(theme().accent))
-        .on_press(on_press)
-        .child(text(move || SharedString::from(label())).text_sm())
-}
-
-/// The strip above the grid: the File menu and Freeze Panes.
-fn toolbar(grid: Grid, files: Files) -> impl IntoElement {
-    let freeze = move || {
-        if grid.read(|m| m.is_frozen()) {
-            "Unfreeze Panes"
-        } else {
-            "Freeze Panes"
-        }
-    };
-    view()
-        .flex_row()
-        .items_center()
-        .px_2()
-        .py_1()
-        .gap_2()
-        .border_b(px(1.0))
-        .border_color(move || theme().border)
-        .child(button(|| "File", move || files.menu()))
-        .child(button(freeze, move || {
-            grid.send(editing::Input::ToggleFreeze);
-            grid.focus.focus();
-        }))
 }
 
 /// The strip below the grid: the active cell, End mode, messages.

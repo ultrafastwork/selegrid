@@ -345,25 +345,18 @@ impl GridModel {
 
     // ----- Fill ----------------------------------------------------------
 
-    /// Ctrl+D (`down`) or Ctrl+R.
-    pub fn fill_from_edge(&mut self, down: bool) {
+    /// Ctrl+D, Ctrl+R, and the Fill menu's Up and Left.
+    pub fn fill_from(&mut self, direction: FillDirection) {
         if self.selection.ranges().len() > 1 {
             self.alerts
                 .push_back(Alert::Paste(PasteRefused::MultipleSelections));
             return;
         }
         let sel = self.selection.last();
-        let Some((source, target)) = fill_from_edge(&sel, down) else {
-            return;
-        };
-        let direction = if down {
-            FillDirection::Down
-        } else {
-            FillDirection::Right
-        };
-        self.run_fill(source, target, direction, FillKind::Copy, false);
+        if let Some((source, target)) = fill_from_edge(&sel, direction) {
+            self.run_fill(source, target, direction, FillKind::Copy, false);
+        }
     }
-
     fn run_fill(
         &mut self,
         source: CellRange,
@@ -753,7 +746,7 @@ mod tests {
 
         select(&mut m, (1, 1), (250_000, 3));
         let t = Instant::now();
-        m.fill_from_edge(false);
+        m.fill_from(FillDirection::Right);
         println!("Ctrl+R of A1:A250000 into two columns: {:?}", t.elapsed());
         settle(&mut m);
 

@@ -130,55 +130,57 @@ impl Command for FillCells {
     }
 }
 
-/// Ctrl+D (`down`) or Ctrl+R: the first row (column) of the selection
-/// copied over the rest of it, or, when one row (column) is selected, the
-/// one above (left of) it copied into it. `None` at the sheet's edge.
-pub fn fill_from_edge(selection: &CellRange, down: bool) -> Option<(CellRange, CellRange)> {
-    if down {
-        if selection.top == selection.bottom {
-            if selection.top == 1 {
-                return None;
-            }
-            let source = CellRange {
-                top: selection.top - 1,
-                bottom: selection.top - 1,
-                ..*selection
-            };
-            return Some((source, *selection));
+/// Fill Down (Ctrl+D), Right (Ctrl+R), Up or Left: the selection's first
+/// row or column on the side it fills from copied over the rest of it, or,
+/// when one row (column) is selected, the one beside it copied into it.
+/// `None` at the sheet's edge.
+pub fn fill_from_edge(
+    selection: &CellRange,
+    direction: FillDirection,
+) -> Option<(CellRange, CellRange)> {
+    let s = *selection;
+    let one = match direction {
+        FillDirection::Down | FillDirection::Up => s.top == s.bottom,
+        FillDirection::Right | FillDirection::Left => s.left == s.right,
+    };
+    let mut source = s;
+    let mut target = s;
+    match direction {
+        FillDirection::Down if one => {
+            let row = s.top.checked_sub(1).filter(|&r| r > 0)?;
+            (source.top, source.bottom) = (row, row);
         }
-        let source = CellRange {
-            bottom: selection.top,
-            ..*selection
-        };
-        let target = CellRange {
-            top: selection.top + 1,
-            ..*selection
-        };
-        Some((source, target))
-    } else {
-        if selection.left == selection.right {
-            if selection.left == 1 {
-                return None;
-            }
-            let source = CellRange {
-                left: selection.left - 1,
-                right: selection.left - 1,
-                ..*selection
-            };
-            return Some((source, *selection));
+        FillDirection::Down => {
+            source.bottom = s.top;
+            target.top = s.top + 1;
         }
-        let source = CellRange {
-            right: selection.left,
-            ..*selection
-        };
-        let target = CellRange {
-            left: selection.left + 1,
-            ..*selection
-        };
-        Some((source, target))
+        FillDirection::Up if one => {
+            let row = (s.bottom < MAX_ROWS).then_some(s.bottom + 1)?;
+            (source.top, source.bottom) = (row, row);
+        }
+        FillDirection::Up => {
+            source.top = s.bottom;
+            target.bottom = s.bottom - 1;
+        }
+        FillDirection::Right if one => {
+            let col = s.left.checked_sub(1).filter(|&c| c > 0)?;
+            (source.left, source.right) = (col, col);
+        }
+        FillDirection::Right => {
+            source.right = s.left;
+            target.left = s.left + 1;
+        }
+        FillDirection::Left if one => {
+            let col = (s.right < MAX_COLS).then_some(s.right + 1)?;
+            (source.left, source.right) = (col, col);
+        }
+        FillDirection::Left => {
+            source.left = s.right;
+            target.right = s.right - 1;
+        }
     }
+    Some((source, target))
 }
-
 /// Where dragging the fill handle of `source` to `to` fills: the direction
 /// and the cells beyond the source (Excel follows the longer way out of
 /// the block). `None` when `to` is inside the source.
@@ -834,14 +836,20 @@ mod tests {
     fn ctrl_d_and_ctrl_r_sources() {
         let sel = r((2, 1), (5, 3));
         assert_eq!(
-            fill_from_edge(&sel, true),
+            fill_from_edge(&sel, FillDirection::Down),
             Some((r((2, 1), (2, 3)), r((3, 1), (5, 3))))
         );
         let row = r((4, 2), (4, 6));
-        assert_eq!(fill_from_edge(&row, true), Some((r((3, 2), (3, 6)), row)));
-        assert_eq!(fill_from_edge(&r((1, 1), (1, 1)), true), None);
         assert_eq!(
-            fill_from_edge(&sel, false),
+            fill_from_edge(&row, FillDirection::Down),
+            Some((r((3, 2), (3, 6)), row))
+        );
+        assert_eq!(
+            fill_from_edge(&r((1, 1), (1, 1)), FillDirection::Down),
+            None
+        );
+        assert_eq!(
+            fill_from_edge(&sel, FillDirection::Right),
             Some((r((2, 1), (5, 1)), r((2, 2), (5, 3))))
         );
     }

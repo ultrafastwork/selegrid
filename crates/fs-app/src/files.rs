@@ -1,4 +1,4 @@
-//! The File menu in the window: New, Open, Save, Save As, recent files,
+//! The File page's commands: New, Open, Save, Save As, recent files,
 //! closing with unsaved changes, opening a dropped file or one named on the
 //! command line, and AutoRecover (a copy every 10 minutes, offered back
 //! after a crash).
@@ -16,7 +16,7 @@ use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryStore};
 use fs_io::{FileFormat, KeepParts, Progress};
 use nsh_base::alert_dialog;
 use nsh_core::desktop::CloseReason;
-use nsh_core::element::desktop::{MenuItem, quit};
+use nsh_core::element::desktop::quit;
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 
@@ -27,7 +27,7 @@ use crate::grid::Grid;
 /// How often the status bar shows how far opening got.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// The File menu's state.
+/// The file commands' state.
 #[derive(Clone, Copy)]
 pub struct Files {
     grid: Grid,
@@ -259,27 +259,9 @@ impl Files {
         });
     }
 
-    /// The File menu, at the pointer.
-    pub fn menu(self) {
-        let files = self;
-        let mut items = vec![
-            MenuItem::new("New\tCtrl+N").on_select(move || files.new_workbook()),
-            MenuItem::new("Open...\tCtrl+O").on_select(move || files.open(None)),
-            MenuItem::new("Save\tCtrl+S").on_select(move || files.save(false)),
-            MenuItem::new("Save As...\tF12").on_select(move || files.save(true)),
-            MenuItem::separator(),
-        ];
-        let recent = self.recent.with(|r| r.paths.clone());
-        if recent.is_empty() {
-            items.push(MenuItem::new("No recent files").disabled(true));
-        }
-        for (i, path) in recent.into_iter().enumerate() {
-            let label = format!("{}  {}", i + 1, display_name(&path)).replace('&', "&&");
-            items.push(MenuItem::new(label).on_select(move || files.open(Some(path.clone()))));
-        }
-        items.push(MenuItem::separator());
-        items.push(MenuItem::new("Exit\tAlt+F4").on_select(move || files.close()));
-        self.grid.show_menu(items);
+    /// The recent files, the latest first.
+    pub fn recent_paths(self) -> Vec<PathBuf> {
+        self.recent.with(|r| r.paths.clone())
     }
 
     /// The window's close button.

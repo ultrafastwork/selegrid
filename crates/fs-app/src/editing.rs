@@ -115,6 +115,8 @@ pub enum Input {
     NewWorkbook,
     /// A formatting button or shortcut.
     Format(FormatAction),
+    /// A ribbon command with no older input of its own.
+    Action(crate::actions::Action),
     /// Ctrl+C, or Ctrl+X (`cut`).
     Copy {
         cut: bool,
@@ -407,6 +409,7 @@ impl GridModel {
                 self.replay_queue();
             }
             Input::NewWorkbook => self.new_workbook(),
+            Input::Action(action) => self.action(action),
             Input::Copy { cut } => self.copy(cut),
             Input::Paste { special, ours } => self.paste(special, ours),
             Input::PasteForeign { block, special } => self.paste_foreign(&block, special),

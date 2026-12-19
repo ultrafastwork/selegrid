@@ -5,6 +5,7 @@
 //! model's dialogs.
 
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -17,11 +18,12 @@ use crate::document::{FileTask, WriteTarget};
 use crate::system_clipboard;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::ScrollbarSetting;
-use nsh_core::element::desktop::{MenuItem, popup_menu};
-use nsh_core::element::input;
+use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
+use nsh_core::element::{create_root, input};
 use nsh_core::keymap::{Keystroke, OverFocused, When};
 use nsh_core::prelude::*;
 
+use crate::actions::{RibbonKey, RibbonState};
 use crate::editing::{Alert, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
@@ -34,6 +36,17 @@ use fs_core::format::BorderPreset;
 /// The canvas's text measurer, in points.
 pub fn measure(font: &str, text: &str) -> f64 {
     f64::from(measure_text(font, text).0)
+}
+
+/// What the ribbon does with the grid's keys and presses before the grid.
+#[derive(Clone)]
+pub struct Hooks {
+    /// A key down: whether it was used.
+    pub key: Rc<dyn Fn(&KeyEvent) -> bool>,
+    /// Whether the character typed now belongs to a key used there.
+    pub character: Rc<dyn Fn() -> bool>,
+    /// A press on the cells.
+    pub press: Rc<dyn Fn()>,
 }
 
 /// The grid's state in the reactive system: the model, a counter bumped on
@@ -79,6 +92,17 @@ pub struct Grid {
     /// menu would stop answering), and the task waiting for it to close.
     menu_open: Signal<bool>,
     menu: Stored<Option<Spawned<()>>>,
+    /// The open menu's owner (disposing it closes the menu), and where
+    /// the last one opened.
+    menu_owner: Stored<Option<Owner>>,
+    menu_place: Stored<Option<Point<Points>>>,
+    /// What the ribbon's buttons show, and what it was made from: set only
+    /// when it changes, so scrolling reruns nothing in the ribbon.
+    pub ribbon: Signal<RibbonState>,
+    ribbon_key: Stored<Option<RibbonKey>>,
+    hooks: Stored<Option<Hooks>>,
+    /// The canvas takes every key (key tips or the File page show).
+    all_keys: Signal<bool>,
     /// The owner the grid was made under. Tasks start under it: an input
     /// handler may run under a key binding that ends with the edit, and
     /// its owner would cancel them.
@@ -288,6 +312,7 @@ impl Drop for Turn {
 
 impl Grid {
     pub fn new(model: GridModel) -> Self {
+        let state = model.ribbon_state();
         Self {
             model: stored(model),
             revision: signal(0),
@@ -311,6 +336,12 @@ impl Grid {
             ants: stored(None),
             menu_open: signal(false),
             menu: stored(None),
+            menu_owner: stored(None),
+            menu_place: stored(None),
+            ribbon: signal(state),
+            ribbon_key: stored(None),
+            hooks: stored(None),
+            all_keys: signal(false),
             owner: Owner::current(),
         }
     }
@@ -319,14 +350,96 @@ impl Grid {
     /// opens here: while it is open the canvas lets its keys go, or the
     /// menu's own keys would not reach it (see `menu_open`).
     pub fn show_menu(self, items: Vec<MenuItem>) {
+        self.show_menu_at(items, None, || {});
+    }
+
+    /// As [`Grid::show_menu`], with its top left corner at `at` (window
+    /// points); `closed` runs once it closes.
+    pub fn show_menu_at(
+        self,
+        items: Vec<MenuItem>,
+        at: Option<Point<Points>>,
+        closed: impl FnOnce() + 'static,
+    ) {
+        self.close_menu();
         self.menu_open.set(true);
-        let answer = popup_menu(items);
+        self.menu_place.replace(at);
+        let (owner, answer) = self.owner.run(|| {
+            create_root(|| match at {
+                Some(at) => popup_menu_at(items, at),
+                None => popup_menu(items),
+            })
+        });
+        self.menu_owner.replace(Some(owner));
         let grid = self;
         let task = self.spawn_task(async move {
             let () = answer.await;
             grid.menu_open.set(false);
+            closed();
         });
         self.menu.replace(Some(task));
+    }
+
+    /// Closes the open menu, if any, with nothing chosen.
+    pub fn close_menu(self) {
+        // The task first: what it does at the end is for this menu only.
+        self.menu.replace(None);
+        if let Some(owner) = self.menu_owner.replace(None) {
+            owner.dispose();
+        }
+        self.menu_open.set(false);
+    }
+
+    pub fn menu_is_open(self) -> bool {
+        self.menu_open.get_untracked()
+    }
+
+    /// Where the last menu opened, unless at the pointer.
+    pub fn last_menu_place(self) -> Option<Point<Points>> {
+        self.menu_place.with(|p| *p)
+    }
+
+    /// Lets the ribbon see keys and presses first.
+    pub fn set_hooks(self, hooks: Hooks) {
+        self.hooks.replace(Some(hooks));
+    }
+
+    fn hooks(self) -> Option<Hooks> {
+        self.hooks.with(|h| h.clone())
+    }
+
+    /// Whether the canvas takes every key.
+    pub fn take_all_keys(self, all: bool) {
+        if self.all_keys.get_untracked() != all {
+            self.all_keys.set(all);
+        }
+    }
+
+    /// Gives the keyboard to the editor if a cell is edited, else to the
+    /// canvas.
+    pub fn refocus(self) {
+        let in_bar = self.model.with(|m| match &m.editor {
+            Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
+            _ => None,
+        });
+        match in_bar {
+            Some(in_bar) => self.editor_input(in_bar).focus(),
+            None => self.focus.focus(),
+        }
+    }
+
+    /// Sends the ribbon what its buttons show, if it changed.
+    fn refresh_ribbon(self) {
+        let Some(key) = self.model.with(|m| m.ribbon_key()) else {
+            return;
+        };
+        if self.ribbon_key.replace(Some(key)) == Some(key) {
+            return;
+        }
+        let state = self.model.with(|m| m.ribbon_state());
+        if self.ribbon.with_untracked(|s| *s != state) {
+            self.ribbon.set(state);
+        }
     }
 
     /// Runs `future` under the grid's owner: it lives as long as the grid,
@@ -559,6 +672,7 @@ impl Grid {
             self.clip(task);
         }
         self.march_ants();
+        self.refresh_ribbon();
         let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
             Some(e) if !m.hide_editor => {
                 let (a, c) = e.selection();
@@ -675,14 +789,7 @@ impl Grid {
             }
         }
         self.alert_open.replace(false);
-        let in_bar = self.model.with(|m| match &m.editor {
-            Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
-            _ => None,
-        });
-        match in_bar {
-            Some(in_bar) => self.editor_input(in_bar).focus(),
-            None => self.focus.focus(),
-        }
+        self.refocus();
     }
 
     /// Starts the drag auto-scroll if the pointer is past an edge and it
@@ -747,6 +854,9 @@ impl Grid {
         // Typing on the grid starts editing (characters, not keys; the
         // binding only fires while no text box has the keyboard).
         on_key_char(KeyOptions::default(), move |text| {
+            if grid.hooks().is_some_and(|h| (h.character)()) {
+                return;
+            }
             grid.send(Input::Type(text.to_owned()));
         });
         grid.cell_input.on_focus_in(move || {
@@ -891,6 +1001,8 @@ impl Grid {
             move || {
                 if grid.menu_open.get() {
                     KeyCapture::None
+                } else if grid.all_keys.get() {
+                    KeyCapture::All
                 } else {
                     keys.clone()
                 }
@@ -919,6 +1031,9 @@ impl Grid {
             grid.send(Input::Wheel { dx, dy, x, y });
         })
         .on_press_down(move |e: &PressEvent| {
+            if let Some(hooks) = grid.hooks() {
+                (hooks.press)();
+            }
             let (x, y) = point(e.position);
             let (px, py) = point(e.page_position);
             origin.replace((px - x, py - y));
@@ -984,6 +1099,9 @@ impl Grid {
             grid.context_menu(x, y);
         })
         .on_key_down(move |e: &KeyEvent| {
+            if grid.hooks().is_some_and(|h| (h.key)(e)) {
+                return;
+            }
             let m = e.modifiers;
             if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyV" {
                 grid.paste_special_menu();
