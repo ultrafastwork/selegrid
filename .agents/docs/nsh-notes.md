@@ -181,11 +181,11 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   `CanvasFont::parse`: `italic`/`bold`/numeric weights, then the size (`14.6667px`, `11pt`), then the family
   (spaces allowed: `bold 20px Times New Roman`).
 - **Menus**: `MenuItem::submenu(label, items)` nests; `.checked(bool)` ticks an item; `.disabled(bool)`. Our
-  toolbar's drop-downs are native popup menus at the pointer (`popup_menu`); its answer is a future we drop.
+  ribbon's drop-downs are native popup menus (`popup_menu_at`); its answer is a future we drop.
 - **Text prompt — not on Windows**: `alert_dialog().input(AlertDialogInput::..)` compiles and resolves, but
   the Windows backend (`nsh-platform-windows` `system.rs` `show_dialog`) draws only the title, message and
   buttons: no text field (seen on screen, 0.10.1). Our number format prompt is a strip of our own under the
-  toolbar instead (`toolbar.rs` `code_prompt`: `input().auto_focus(true).select_text_on_focus(true)`,
+  ribbon instead (`ribbon/view.rs` `prompt_strip`: `input().auto_focus(true).select_text_on_focus(true)`,
   `on_submit` for Enter, an `escape` key binding to cancel). Check again after an NSH upgrade.
 - **`.cancel(id, label)`** adds the cancel-role button of an alert dialog.
 - **The in-cell text box can be late**: typing queued during a recalculation is replayed and opens the editor,
@@ -237,6 +237,26 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   `alert_dialog()` for it, or an earlier `.action("ok", "OK")` stays as a third button.
 - Theme colors are `AdaptiveColor` (`AdaptiveColor::rgb(light, dark)`), not `Hsla`; `font_weight` takes a value,
   not a closure.
+## Learned while building the ribbon (M7, 0.10.1; seen on screen 2026-12-20)
+
+- **A lone Alt isn't reported**, and Windows answers it with `WM_SYSCOMMAND`/`SC_KEYMENU` (the next key then beeps).
+  `alt_key.rs` subclasses the window and swallows it, leaving Alt+Space.
+- **Menu letters**: NSH writes every `&` of an item's label as `&&` (not in `MenuItem::submenu` labels), so labels can't
+  have access keys. We put a private character before the letter and turn it into `&` on `WM_INITMENUPOPUP`. Drop this
+  when NSH supports access keys.
+- **`select_text_on_focus` doesn't select** in a text box that appears because a menu item was picked: the text stays
+  and typing is added to it. `grid::open_selected` focuses and calls `set_selection` on the next animation frame.
+- **Icons**: `svg(ImageSrc::svg_markup(..))` is sharp at any scale, `currentColor` follows the text color, the source may
+  be reactive. `MenuItem::icon` draws an SVG in the menu's text color, so color swatches are `ImageSrc::rgba` pixels.
+- **No z-index**: siblings paint in order. `flex_col_reverse` keeps the look and paints the tab row last, so its key tips
+  lie over the buttons. `overlay()` has `on_press_outside` and `on_cancel`.
+- **Menus**: `popup_menu_at(items, Point)`; the owner it was made in must live as long as the menu (`create_root`),
+  disposing it closes the menu.
+- **Title bar**: `TitleBarOptions { style: Hidden, height }` on the window plus `nsh_base::title_bar()` gives our own bar;
+  Windows keeps drawing its buttons, and dragging and maximizing work.
+- `.label(..)` names an icon button for screen readers. `.truncate()` needs `.flex_shrink(1.0)` in a row.
+  `set_color_scheme(Appearance::Light)` overrides Windows' setting.
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

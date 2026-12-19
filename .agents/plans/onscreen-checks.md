@@ -118,7 +118,7 @@ note, a drop-down list, AutoFilter, a table, landscape page setup, a red tab, gr
 
 Title, New, Open
 - [x] The title bar says "Book1 - FastSpreadsheet"; after opening `Budget.xlsx`, "Budget - FastSpreadsheet".
-- [x] The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
+- [x] (Since M7 the File page.) The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
       Exit. Shortcuts: Ctrl+N new, Ctrl+O (and Ctrl+F12) open, Ctrl+S (and Shift+F12) save, F12 Save As.
       (Claude: Ctrl+N, Ctrl+O, Ctrl+S, F12; Ctrl+F12 and Shift+F12 are for the owner.)
 - [x] Ctrl+O shows Windows' open dialog with "All Excel Files" (.xlsx, .csv); picking a workbook shows its active
@@ -172,7 +172,7 @@ Recent files and AutoRecover
 Nothing of M4 has been seen on screen yet: the formatting logic is tested (fs-calc, fs-core, `GridModel`), the
 toolbar's NSH wiring and the drawing are not. Start with `cargo run -p fs-app`; type a few numbers and words first.
 
-Toolbar and shortcuts
+Toolbar (since M7 the ribbon's Home tab) and shortcuts
 - [x] A second strip under File / Freeze Panes shows Format Painter, the font (Calibri ▾), the size (11 ▾), B, I, U,
       UU, S, Borders ▾, Fill ▾, Font Color ▾, alignment buttons, Orientation ▾, Indent − / +, Wrap Text, Merge ▾,
       the number format (General ▾), $, %, ",", .0 +, .00 −, Cell Styles ▾, Clear Formats. On a narrow window it wraps
@@ -313,3 +313,21 @@ Speed
       bar) and the row appears in about a second; Ctrl+Z the same. (Seen on big-50mb.xlsx, 940,000 rows × 12 with
       formulas in every row, 11.3M cells: the insert and its undo took about 3 to 4 s each, the window drawing
       "Inserting..." / "Undoing..." throughout. The 1-second figure is for `structure_cost`'s smaller sheet.)
+
+## M7 — Ribbon and menus
+
+Checked on screen by Claude (computer use, 2026-12-20, dev-release build, dark and light mode) except the unticked lines.
+
+- [x] Tabs File, Home, Formulas, View; buttons in Excel's groups; tooltips with shortcuts; icons clear in both modes.
+- [x] Alt shows key tips; Alt, H, B, A draws All Borders; Alt, W, F, R freezes the top row; Escape goes back a step;
+      Alt again closes them and typing goes to the cell.
+- [x] Narrowing the window folds groups into ▾ buttons, then into ⋯; their menus and key tips still work.
+- [x] Double-clicking a tab or Ctrl+F1 collapses the ribbon; clicking a tab then shows it until you use it.
+- [x] File page: New, Open, Save, Save As, Exit, recent files; letters, digits, arrows with Enter, Escape.
+- [x] Format ▾: Row Height, Column Width, Rename Sheet, the Hide & Unhide submenu. Font and fill colors with swatches.
+- [x] Alt+= writes the sum; Formulas inserts a function while you type one; the format painter stays on after a
+      double-click.
+- [x] The title bar moves and maximizes the window; its Undo and Redo work.
+- [ ] On a screen at 150% or 200% (Settings > Display > Scale): icons and text are sharp, key tips sit on their buttons.
+- [ ] Switch Windows between light and dark with the app open: the ribbon, its menus and the File page follow.
+- [ ] Press Alt and the letters on a real keyboard, also with a non-US layout: the same buttons answer.

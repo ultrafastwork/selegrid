@@ -8,7 +8,7 @@ crates/
   fs-calc     # Adapter over IronCalc: formulas, recalculation; our .xlsx reader/writer and style model.
   fs-io       # .xlsx/.csv open and save, plus the parts IronCalc doesn't keep (images, charts, unknown parts).
   fs-render   # Grid layout math: visible range, row/col offsets, hit-testing, text-measurement cache. No NSH types.
-  fs-app      # NSH application: window, grid view, formula bar, toolbar, dialogs.
+  fs-app      # NSH application: window, grid view, formula bar, ribbon, dialogs.
 ```
 
 Small crates are there for compile speed as much as for structure: a UI change shouldn't recompile the engine.
@@ -151,7 +151,7 @@ As built in M1:
   per-character widths (tabular digits), so scrolling new numbers doesn't call DirectWrite.
 - Rows without a height of their own fit their text after a font size, wrap, style or painter change and after typing
   (Excel's "auto" height; `Engine::set_auto_row_height`), undone with the edit that caused it (`History::attach`).
-- The toolbar (`fs-app/src/toolbar.rs`) and shortcuts send `FormatAction`s through the input queue
+- The ribbon (`fs-app/src/ribbon/`) and shortcuts send `FormatAction`s through the input queue
   (`fs-app/src/formatting.rs`, tested without a window).
 
 ## Clipboard and fill (M5)
@@ -200,6 +200,22 @@ As built in M1:
   `Searched`), with the view frozen and "Searching..." in the status bar.
 - **The app** keeps one `SheetView` (selection, scroll) per sheet name, the tabs in `tabs.rs`, the Find/Replace and
   Go To strips in `find_bar.rs`. Popup menus open through `Grid::show_menu` (NSH workaround, `nsh-notes.md`).
+## Ribbon (M7)
+
+- **What it holds is data** (`fs-app/src/ribbon/spec.rs`): tabs, groups, controls, menus, each with its label, icon, key
+  tip and command (`Cmd`). `layout.rs` decides what fits a width (labels go, then groups fold, then ⋯) and `keys.rs`
+  walks the key tips; both are plain code with unit tests. `view.rs` and `file_page.rs` draw, `icons.rs` holds the SVGs.
+  A new feature adds its control to `spec.rs` and its command to `actions.rs`.
+- **It costs scrolling nothing**: the grid publishes a `RibbonState` signal (bold on, alignment, undo possible...) only
+  when its key (active cell, format, undo state) changes. Apart from
+  the workbook's name in the title bar, drawing the ribbon reads nothing else of the grid.
+- **Commands** go through the grid's input queue like shortcuts (`actions.rs`, `Action`), so they wait for a long
+  recalculation in order and are tested without a window.
+- **Keys**: while key tips or the File page show, the canvas captures every key (`Grid::take_all_keys`) and the ribbon's
+  hooks (`Hooks`) see them before the grid. Excel's folding of `Alt, H, B` works while a group is folded, too.
+- **`alt_key.rs`** subclasses the window for what NSH doesn't report: a lone Alt, and the letters of popup menus. It is
+  the only module allowed unsafe code.
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

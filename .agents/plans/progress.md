@@ -3,11 +3,35 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M6 — Sheets and structure: built (2026-12-19, below), compared with Excel on copies of the owner's workbooks, and
-checked on screen by Claude with computer use (next section). The owner has no time for on-screen checks, so Claude
-also did the lines left after M6 and the older ones a tool can do; 12 lines that need a person remain unticked in
-`onscreen-checks.md`. Next: M7 — Ribbon and menus (added to the roadmap at the owner's request; they chose
-Excel-style tabs over a Google Sheets-style menu bar).
+M7 — Ribbon and menus: built and checked on screen by Claude with computer use (2026-12-20, below). The lines that
+need a person are unticked in `onscreen-checks.md`. Next: M8 — Data tools, once the owner says so.
+
+## M7 — Ribbon and menus (2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
+- **The ribbon** (`fs-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own
+  SVG icons in Excel's groups and order, with group names, separators and tooltips with the shortcut. Home: Clipboard,
+  Font, Alignment, Number, Styles, Cells, Editing. Formulas: the function library by category (the functions the
+  engine knows) and Use in Formula. View: Freeze Panes. Insert, Data and Review appear once they hold something.
+- **Narrow windows**: labels go first, then groups fold into ▾ buttons, then into ⋯; nothing takes a second line.
+  Ctrl+F1, the chevron or a double-click on a tab collapses the ribbon; a click on a tab then shows it over the grid.
+- **File page** (New, Open, Save, Save As, Exit, recent files; letters, digits, arrows and Enter, Escape) and Save,
+  Undo and Redo in the title bar, which we draw now; Windows still draws its own window buttons.
+- **Key tips**: Alt (or F10) shows them, Excel's sequences work (Alt+H, B, A; Alt+W, F, F), typed slowly or fast, also into
+  folded groups and submenus; menus underline their letters. Escape goes back one step.
+- **New commands** the ribbon needed: AutoSum (Alt+=, with Average, Count, Max, Min), Grow and Shrink Font, Fill Up and
+  Fill Left, Row Height, Column Width and AutoFit, Clear (All, Formats, Contents), Freeze Top Row and First Column.
+- **Speed**: the ribbon reads one small signal (`RibbonState`) that changes only when a button would look different, so
+  scrolling never rebuilds it. Startup and scrolling measure the same as M6 (Measurements).
+- **Unsafe code**: `alt_key.rs` is the only place with it. NSH reports neither a lone Alt nor menu letters, so it
+  listens to the window's messages. `unsafe_code` stays denied everywhere else.
+
+## On-screen check of M7 by Claude (2026-12-20, dev-release, dark and light mode, 100% scale)
+- Beside the installed Excel: same Home groups, names and order. Ours is one row of buttons, Excel's classic ribbon two.
+- Seen working: every item above except what `onscreen-checks.md` leaves open.
+- **Fixed**: menus showed `&` and ignored letters; the tabs' key tips were cut off by the buttons; icon buttons had no
+  name for screen readers; prompts, Rename, Find and Go To kept their old text when opened from a menu, so typing was
+  added to it; color menus had no swatches; at very narrow widths the title was cut on both sides and the ⋯ box and the
+  prompt strip ran past the window's edge; the File page ignored the arrow keys.
 
 ## On-screen check of M6 by Claude (2026-12-19)
 - Seen working: sheet tabs (click, Ctrl+PgUp/PgDn, ◀ ▶ scrolling, + adding after the active sheet, double-click
@@ -320,6 +344,16 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M7) Font and Font Size are menus with a "More..." prompt, not boxes to type in as Excel's are.
+- (M7) Prompts (row height, column width, font size, number format code) are a strip under the ribbon, not dialogs:
+  NSH's dialogs still draw no text field on Windows.
+- (M7) Colors are menus with swatches, not Excel's grid with tints, and there's no More Colors.
+- (M7) Grow and Shrink Font give every selected cell the active cell's next size; Excel steps each cell from its own.
+- (M7) Freeze Top Row and Freeze First Column freeze row 1 and column A, not the first ones in view.
+- (M7) Row Height, Column Width and AutoFit work on at most 1,000 lines at once; AutoFit Column Width fits whole
+  columns, not only the selected cells.
+- (M7) AutoSum writes one formula at the active cell and doesn't write over filled cells.
+- (M7) The ribbon is not customizable (no added tabs, quick buttons or right-click menu).
 - (M6) **PivotTables block nothing**: Excel refuses to insert or delete rows through a PivotTable; we allow it, and
   PivotTables are dropped on save anyway (M3 warning), so the report's cells stay as values where they were.
 - (M6) A deleted sheet's references become `#REF!` without the cell part (`=#REF!*2`; Excel writes `=#REF!B2*2`).
@@ -531,8 +565,26 @@ M6 (dev-release; `structure_cost` in AGENTS.md):
 | 2026-12-19 | M6 add a sheet to that workbook; delete the big sheet; undo the delete (UI / worker) | 4.8 ms / 0.98 s; 5.7 ms / 0.70 s; 83 µs / 0.99 s |
 | 2026-12-19 | M6 insert a row before the cell-count estimate (UI thread scanned the used range) | 56 ms → 5.1 ms |
 
+M7 (dev-release; other programs were open, so compare with the M6 build measured in the same minutes, alternating):
+
+| Date | What | Result |
+|---|---|---|
+| 2026-12-20 | Cold start to first frame (target < 500 ms), 10 runs each: M7 / M6 | median 314 ms (293–345) / 314 ms (279–343) |
+| 2026-12-20 | Scroll 1,000,000 × 10 plain, 1200 × 600 pt view: frame gap mean, all runs and phases (target 60 fps) | 16.7–17.1 ms |
+| 2026-12-20 | Same: grid code mean, median of 6 runs each (target < 16, ideally < 4 ms): M7 / M6 | wheel 1.18 / 1.24; fast 2.72 / 2.78; jumps 1.67 / 1.65 ms |
+| 2026-12-20 | Same, every cell formatted, 1 run each: M7 / M6 | wheel 1.72 / 1.55; fast 4.81 / 4.33; jumps 2.94 / 3.30 ms; 60 fps |
+| 2026-12-20 | Recalc, 10,000 dependents: engine / through the grid model (target 100 ms) | median 1.9 / 1.7 ms |
+| 2026-12-20 | Ctrl+C of 1,000,000 cells / of a whole column, UI thread (target < 200 ms) | 93 / 39 ms |
+| 2026-12-20 | Insert a row in 1,000,000 rows: UI thread / worker | 4.0 ms / 0.85 s |
+| 2026-12-20 | 50 MB file: open (target < 5 s) / peak memory / input waits while saving (target < 1 s) / writing after | 1.57 s / 1.03× / 0.34 s / 1.21 s |
+
 ## Decisions made without the owner
 
+- (M7) We draw the title bar (Save, Undo, Redo and the name), as Excel does; Windows draws the window buttons.
+- (M7) A small piece of unsafe code (`alt_key.rs`) for Alt and menu letters, the only one in the workspace.
+- (M7) One row of buttons per tab, close to Excel's Simplified Ribbon, with the classic ribbon's group names.
+- (M7) Excel's key tips where Excel has the command; folded groups use Z and a letter (ZF for Font, ZG for Editing).
+- (M7) `FS_APPEARANCE=light` or `dark` shows either look without changing Windows' setting (for checks).
 - (M6) Deleting a sheet can be undone (Ctrl+Z), unlike Excel; the warning says so. Empty sheets go without a warning,
   as in Excel.
 - (M6) Sheet ids are never reused after a delete (Excel does the same in practice), so kept parts can't be confused.
@@ -649,8 +701,9 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M6.
-2. Apply the owner's notes from the on-screen checks (M6 section first, then the older unticked lines).
+1. Wait for the owner after M7.
+2. Apply the owner's notes from the on-screen checks (M7 section first, then the older unticked lines).
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, see whether its key hook still
-   takes keys from open menus (`Grid::show_menu` works around it).
-4. M7 (ribbon and menus, Excel-style tabs: the owner's choice) from `.agents/plans/roadmap.md`, then M8 (data tools).
+   takes keys from open menus (`Grid::show_menu` works around it) and still escapes `&` in menu labels (`alt_key.rs`).
+4. M8 (data tools) from `.agents/plans/roadmap.md`: its commands open the Data tab, conditional formatting goes to
+   Home, Styles.
