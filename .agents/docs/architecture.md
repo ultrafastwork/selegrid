@@ -14,8 +14,8 @@ crates/
 Small crates are there for compile speed as much as for structure: a UI change shouldn't recompile the engine.
 
 Dependency direction (M0): `fs-calc` depends on no other crate of ours. `fs-core` depends on `fs-calc` (the model
-wraps the engine). `fs-io` reaches IronCalc's xlsx importer and exporter through `fs-calc`, because only `fs-calc`
-may import IronCalc. `fs-render` depends on nothing of ours. `fs-app` depends on all of them.
+wraps the engine). `fs-io` reads and writes .xlsx through `fs-calc` (our reader and writer build and read IronCalc's
+`Workbook`), because only `fs-calc` may import IronCalc. `fs-render` depends on nothing of ours. `fs-app` depends on all of them.
 
 Coordinates: rows and columns are 1-based (`A1` = row 1, column 1), as in Excel and IronCalc; sheets are 0-based
 indexes in tab order. `fs_core::CellRef` parses and prints A1 addresses.
@@ -38,11 +38,32 @@ indexes in tab order. `fs_core::CellRef` parses and prints A1 addresses.
 
 As built in M3:
 
-- `fs-io::open(path, progress)` runs on a worker (NSH `blocking`): IronCalc's importer through
-  `fs_calc::IronCalcEngine::from_xlsx` (in `catch_unwind`), plus `keep::Kept::read` on the same bytes. Saving is
-  two steps: the engine exports on the worker as part of its recalculation job (`Workbook::start_export` with
-  `fs_io::exporter`; the engine is out meanwhile, so input waits), then `fs_io::write_file` finishes the file without
-  the engine and replaces the target through a temporary file.
+- **Our own .xlsx reader and writer** (`fs-calc/src/xlsx`, M3 performance pass; approved by the owner): IronCalc's
+  importer and exporter are single-threaded and build XML trees (a 50.6 MB file: 17–23 s each way).
+  - Reading (`xlsx::read`, any `Read + Seek`): IronCalc's importer reads everything but the cells (styles, names,
+    tables, merged cells, …) from a small copy of the package whose sheets have no rows; the rows are cut into 1 MB
+    blocks and parsed on every core (`cells.rs`, a hand tokenizer), then put into IronCalc's `Workbook` in file
+    order (`assemble.rs`). The result equals what IronCalc's importer builds (`examples/compare_read.rs` checks
+    it cell by cell). If our reader fails, IronCalc's importer tries (logged).
+  - Formula text: each formula's text as written in the file is kept (`SheetFormulas`: shared-formula groups and
+    texts that differ from what IronCalc would write) and written back for cells not edited since opening
+    (`IronCalcEngine` tracks edited cells; undo back to the opened content counts as unedited).
+  - Writing (`xlsx::write`): `Engine::save_snapshot` copies the workbook (the only step that needs the engine:
+    0.4–0.8 s for 11.3M cells), then, without it, IronCalc's exporter writes the workbook without cells, and the
+    cells and shared strings are written in pieces on every core, each deflated (level 6) with a sync flush so the
+    pieces join into one zip entry (CRCs combined). Our zip writer (`xlsx/zip.rs`, zip64) also copies parts raw
+    from another zip. IronCalc-only error values are written as Excel's (`#CIRC!` → 0, `#ERROR!`/`#N/IMPL` →
+    `#N/A`), formulas without a value without `<v>`, and both ask Excel to recalculate (`fullCalcOnLoad`).
+- `fs-io::open(path, progress)` runs on a worker (NSH `blocking`). An .xlsx file is **held open** (`Source`,
+  sharing read and delete: no one can write to it, it can still be replaced by a rename), as Excel holds what it
+  has open, and read from that handle a part at a time (two positional readers: the cells and `Kept::read_from`,
+  at the same time). If it can't be held (someone has it open for writing), or for AutoRecover copies
+  (`KeepParts::InMemory`), the file is read into memory and the kept parts are held in memory.
+- Saving is two steps: the recalculation job runs `fs_io::exporter` on the worker (recalculating first only if a
+  cell changed), which takes the snapshot (input waits only for that), then `fs_io::write_file` writes the file
+  on another worker: the parts are streamed into a temporary file next to the target, the kept parts copied raw
+  from the held original, then the temporary file is held and renamed over the target, and that file is held
+  from then on. In the app, writes take turns in the order they were asked for (`grid.rs`).
 - **Keeping what IronCalc drops** (`fs-io/src/keep.rs`, our own instead of `umya-spreadsheet`): IronCalc writes per
   sheet only `dimension`, `sheetViews`, `cols`, `sheetData`, `mergeCells`, `conditionalFormatting`, `hyperlinks` and
   its CF `extLst` entry. At open, every other top-level sheet element is copied as text (relationship ids renamed to
@@ -52,11 +73,10 @@ As built in M3:
   in `CT_Worksheet` order, namespace declarations added to the root, relationships and content types merged. Sheets
   are matched by `sheetId`. What can't be kept this way is listed in `Kept::lost` for a warning before saving.
   Links to other workbooks are kept too (`externalLink` parts, `<externalReferences>` in their original order, which
-  formulas' `[n]` depend on). Pictures are stored without deflating them again. Shared strings get
-  `xml:space="preserve"` (IronCalc omits it and Excel would trim them).
-  The same pass replaces IronCalc-only error values (`#CIRC!` → 0, `#ERROR!`/`#N/IMPL` → `#N/A`), which Excel
-  refuses, and sets `fullCalcOnLoad`.
-- A sheet's cells are skipped by text search when reading its other parts (`xml::top`): parsing them cost seconds.
+  formulas' `[n]` depend on). Pictures are stored without deflating them again. Kept parts are not held in
+  memory when the original is held open: `Kept::write` copies them from it.
+- A sheet's rows are streamed past when reading its other parts (`sheet_without_rows`): only the XML around
+  `<sheetData>` is kept in memory.
 - `fs-app/src/document.rs`: the file behind the workbook and the model's side of New/Open/Save/AutoRecover
   (tested); `files.rs`: the async flows with dialogs; `grid.rs` writes exports on workers. Unsaved changes =
   `History::changes()` differs from the count at the last save.

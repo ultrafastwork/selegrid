@@ -34,11 +34,14 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 - Recalculation cost (M2 target, 10,000 dependents): engine `cargo test -p fs-calc --profile dev-release -- --ignored --nocapture recalc_cost`; typing through the grid model `cargo test -p fs-app --profile dev-release -- --ignored --nocapture edit_recalc_cost`.
 - Files (M3): `./scripts/excel-check.ps1 a.xlsx [b.xlsx ...]` opens files in the installed Excel (hidden, COM) and
   fails on any it can't open or has to repair; run it on saved copies after changing `fs-io`.
-  `./scripts/excel-compare.ps1 original.xlsx saved.xlsx` compares every cell's formula and value as Excel sees them.
+  `./scripts/excel-compare.ps1 original.xlsx saved.xlsx` compares every cell's formula and value as Excel sees them (in row
+  blocks: the 11.3M-cell file takes about 8 minutes).
   The owner's real workbooks: copy from `<owner's workbooks folder>` to `D:\cargo-target\real-files`
   (never edit the originals, never commit them); `open_file` (below) saves `<name>.saved.xlsx` next to each. Big test files:
   `$env:FS_BIG_DIR='D:\cargo-target\big-files'; cargo test -p fs-io --profile dev-release --test big_files -- --ignored --nocapture make_big_files`
-  (1M cells and a 50 MB file), then `./scripts/measure-open.ps1 <file>` (open/save times and memory).
+  (1M cells and a 50 MB file), then `./scripts/measure-open.ps1 <file>` (open time, peak memory while opening vs once open, how long input waits while
+  saving, save time). Our reader and writer vs IronCalc's: `cargo run -p fs-calc --profile dev-release --example
+  compare_read -- <files or folders>` (cell by cell) and `--example compare_write`.
   `fs-app.exe <file>` opens a file; `$env:FS_AUTOSAVE_SECONDS='20'` makes AutoRecover check every 20 s.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 

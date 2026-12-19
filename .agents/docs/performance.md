@@ -9,6 +9,10 @@ Speed is the reason this app exists. Measure in the `dev-release` profile, using
 | Recalculation after editing a cell that 10,000 formulas depend on | under 100 ms | M2 |
 | Opening a 50 MB .xlsx | UI stays responsive and shows progress | M3 |
 | Memory for a 1,000,000-cell workbook | report the number and look for easy wins | M3 |
+| Opening / saving the 50.6 MB test .xlsx (11.3M cells) | under 5 s each | M3 performance pass |
+| Peak memory while opening a file | under 1.5 × the memory once open | M3 performance pass |
+| How long input waits while that file saves | under 1 s | M3 performance pass |
+| Opening and saving the owner's small workbooks | under 50 ms | M3 performance pass |
 
 Measure frame times in code. Then give the owner a manual check, since they're the one who can see whether scrolling looks smooth.
 

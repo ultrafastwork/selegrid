@@ -124,7 +124,8 @@ Title, New, Open
       Exit. Shortcuts: Ctrl+N new, Ctrl+O (and Ctrl+F12) open, Ctrl+S (and Shift+F12) save, F12 Save As.
 - [ ] Ctrl+O shows Windows' open dialog with "All Excel Files" (.xlsx, .csv); picking a workbook shows its active
       sheet with values, column widths, frozen panes. While a big file opens, the status bar says
-      "Opening name (45%)" then "(12 s)", and the window stays responsive (it can be moved; typing waits).
+      "Opening name (45%)", counting up to 100%, and the window stays responsive (it can be moved; typing waits).
+      D:\cargo-target\big-files\big-50mb.xlsx (11.3M cells) opens in about 3 s.
 - [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `fs-app.exe C:\path\file.xlsx` opens it too.
 - [ ] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
 - [ ] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
@@ -144,6 +145,13 @@ Save, Save As, unsaved changes
 - [ ] With unsaved changes, Ctrl+N, Ctrl+O, the window's X and Alt+F4 all ask "Want to save your changes to
       'Book1'?" — Save (saves, then goes on), Don't Save (goes on), Cancel (nothing happens).
 - [ ] Saving to a file open in Excel (or read-only) says why it failed; the workbook stays unsaved.
+- [ ] (Performance pass) With ig-50mb.xlsx open, type in a cell, Ctrl+S, then keep typing at once: the typing
+      shows within about a second while "Saving big-50mb..." stays in the status bar for a second or two more.
+- [ ] (Performance pass) While a workbook is open here, open the same file in Excel: Excel offers it read-only
+      (FastSpreadsheet holds it, as Excel does). Close it in Excel; Save here still works, and the picture
+      workbook's pictures are all there after saving.
+- [ ] (Performance pass) A formula typed in Excel as `=(7*14)+B12` keeps that text after opening and saving here,
+      unless its cell was edited.
 
 Recent files and AutoRecover
 - [ ] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a

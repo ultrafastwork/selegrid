@@ -3,10 +3,40 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M3 — Files: built, checkpoint passed (2026-12-19). Waiting for the owner's on-screen check (`onscreen-checks.md`,
-M3 section) before M4. Claude couldn't use the computer-use tools this session (the owner was on Remote Control,
-where the app can't be approved), so nothing of M3 has been seen on screen yet; the file logic is tested in code
-and the saved files were checked in the installed Excel (below).
+M3 — Files: built, then the **performance and fidelity pass** (2026-12-19, below). Waiting for the owner before M4,
+and for the owner's on-screen check of M3 (`onscreen-checks.md`, M3 section, now with the pass's lines). Nothing of
+M3 has been seen on screen yet; the file logic is tested in code and every saved file was checked in the installed
+Excel.
+
+## M3 performance and fidelity pass (2026-12-19)
+Prompt: `.agents/prompts/m3-performance.md`. The owner approved our own .xlsx reader and writer inside `fs-calc` if a
+spike met the targets; it did, so they replaced IronCalc's importer and exporter (`architecture.md` "Files").
+- NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
+- Profile first (50.6 MB file): IronCalc's importer 18.7 s, exporter 19.5 s, both one thread building XML trees.
+- **Reader** (`fs-calc/src/xlsx`): rows parsed on every core in 1 MB blocks, the rest by IronCalc's importer from a
+  copy without rows. Identical to IronCalc's importer, cell by cell, on all 16 files (`examples/compare_read.rs`):
+  50.6 MB file 2.08 s vs 16.7 s. Falls back to IronCalc's importer if it fails.
+- **Writer**: a snapshot of the workbook (the only part that needs the engine), then cells and shared strings
+  written and deflated on every core and joined into one zip entry. Same parts as IronCalc's exporter on all 16
+  files (`examples/compare_write.rs`): 50.6 MB file 1.8 s vs 19.6 s.
+- **Input waits only for the snapshot while saving** (0.4–0.8 s for the 50.6 MB file; target 1 s): `Engine::save_snapshot`
+  on the worker, writing afterwards without the engine (`fs_core::Exported`, `fs_io::write_file`).
+- **Formula text is kept as written** for cells not edited since opening (`=(7*14)+B12` stays; `engine-gaps.md`
+  #23 fixed), including shared-formula groups.
+- **Kept parts aren't held in memory**: the opened .xlsx is held open (read and delete shared, as Excel holds its
+  files) and saving copies pictures, charts etc. raw from it; the file is read from that handle a part at a time.
+  The 212 MB picture workbook takes 6 MB once open (215 MB before) and peaks at 17 MB, saving included.
+  AutoRecover copies, and files someone else has open for writing, keep their parts in memory as before.
+- `Kept::read` no longer inflates a sheet into one string (peak while opening was 2.4×); it streams past the rows,
+  and runs alongside the cell reader.
+- Writes in the app take turns in the order asked (a big save can still be writing when AutoRecover starts).
+- Proof: `excel-check.ps1` passes on all 16 saved copies (no repairs; 1,844 shapes in the picture workbook) and
+  `excel-compare.ps1` finds all 14 real files, the 1M-cell file and the 50.6 MB file identical in Excel, cell by cell
+  (the two real files that used to differ in formula text now match). `excel-compare.ps1` now reads in row blocks:
+  holding 11.3M cells in hashtables took over 4 GB.
+- New tests: fs-calc (bad files, unevaluated formulas, circular values, formula texts kept until edited, zip pieces,
+  column letters), fs-core (a loaded workbook saves without recalculating), fs-io round trips (parts from the held
+  file, parts in memory), keep.rs (sheets read without their rows), source.rs (held file, positional readers).
 
 ## Short check before M3 (2026-12-19)
 The owner asked Claude to try the unticked parts of `onscreen-checks.md` its tools can do (Shift/Ctrl on headers,
@@ -126,23 +156,29 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 ## Known gaps
 - (M3) **Nothing of M3 was seen on screen** (File menu, dialogs, close prompt, drop, recovery offer, progress in the
   status bar): the logic is tested in `GridModel` and `fs-io`, the NSH wiring isn't. M3 list in `onscreen-checks.md`.
-- (M3) **Big files are slow in IronCalc**: a 50.6 MB file (11.3M cells) opens in 16–28 s (runs vary), 95% of it in
-  IronCalc's importer (one thread; it builds a tree of each sheet's XML); peak memory 1.8 GB while loading, 675 MB
-  after. Saving it: export 15–22 s (IronCalc), merge and write 2.6 s. The UI stays responsive and the status bar
-  shows progress (a percentage while reading, then seconds: IronCalc gives no progress). While saving, input waits
-  (the engine is out). Fix candidates: a streaming importer upstream, or reading sheets in parallel.
-- (M3) Sheets we rewrite (to put kept parts back) use deflate level 3: about 20% bigger than at the default level
-  (the 50.6 MB file saved as 61 MB) for a third of the time. Owner may prefer size; it's one constant in `keep.rs`.
+- (M3 pass) **Saving needs a copy of the workbook** while it writes (that is what lets input go on): the 50.6 MB
+  file is 700 MB open and peaks at 1.5 GB while saving. A copy-on-write store would avoid it; not worth it yet.
+- (M3 pass) Small files save in 50–110 ms, of which our work is 10–15 ms; the rest is creating, flushing
+  (`sync_all`) and renaming the file, and varies with the disk. Dropping the flush would save most of it but a power
+  cut right after saving could then leave a broken file. Kept the flush (the owner's call). Small files open in
+  10–50 ms (our reader starts threads and runs IronCalc's importer twice: 3–11 ms vs IronCalc's 1–8 ms).
+- (M3 pass) An AutoRecover copy is built in memory (the 212 MB picture workbook: 212 MB for a moment every 10
+  minutes while it has unsaved changes). Could stream into the recovery folder instead.
+- (M3 pass) Saving as CSV still writes the text while the engine is out (input waits): fine for normal sheets, long
+  for millions of cells.
+- (M3 pass) Renaming a sheet (not in the UI until M6) drops the kept formula texts, so formulas are then saved in
+  IronCalc's normalized form.
+- (M3 pass) Our reader and writer use IronCalc's public `Workbook` types: on an IronCalc upgrade, run
+  `compare_read` and `compare_write` (fs-calc examples) on the real and generated files.
+- (M3 pass) The 1M-cell file peaks at 1.35× its memory once open while opening (103 vs 76 MB; the 50.6 MB file 1.03×):
+  row blocks in flight weigh more next to a small workbook.
 - (M3) Kept parts (drawings, validation, AutoFilter, tables, print areas...) are positional: right until rows and
   columns can be inserted or deleted (M6 must move them, or warn). A table whose header cell is edited may be
   repaired by Excel (the table part keeps the old column name).
-- (M3) **Formula text changes on save**: IronCalc stores formulas parsed and writes them back normalized
-  (redundant parentheses and `++` dropped, maybe spacing). Same values, but the user's formula text changes (2 of
-  the owner's 14 files). Fix: keep the original `<f>` text of cells not edited since opening, and put it back on save.
+
 - (M3) Links to other workbooks are kept in the file, but our engine can't read the linked files: such formulas
   show IronCalc's error until M-later; Excel still has the link and its cached values.
-- (M3) Kept parts are held in memory while the workbook is open (the 212 MB picture workbook: 215 MB). Could be read
-  again from the original file at save time instead (if it is unchanged).
+
 - (M3) Lost on save, with a warning before saving: PivotTables, slicers/timelines, data
   connections, macros, chart sheets, macro/dialog sheets, pictures in cells/data types, mixed formatting inside a
   cell, outlines (grouped rows/columns), some formatting (pattern and gradient fills, rotation, indents, shrink to
@@ -237,6 +273,15 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M3 recalc: 10,000 dependents (engine / through the grid model) | median 3.3 / 2.4 ms (target 100 ms) |
 | 2026-12-19 | Owner's 212 MB workbook (26,542 cells, 1,563 pictures): open / save / memory once open | 0.38 s / 0.64 s (6.7 s before storing pictures undeflated) / 215 MB |
 | 2026-12-19 | Owner's 13 small workbooks (9–389 KB): open / save each | ≤ 0.05 s / ≤ 0.05 s |
+| 2026-12-19 | M3 pass, 50.6 MB file (11.3M cells), dev-release, `measure-open.ps1`: open (target < 5 s) | 2.14–3.09 s (IronCalc's importer 16.7–18.7 s) |
+| 2026-12-19 | Same: peak memory while opening / memory once open (target < 1.5×) | 718–738 MB / 693–700 MB = 1.03–1.07× (was 1.8 GB peak) |
+| 2026-12-19 | Same: save — input waits (snapshot, target < 1 s) / writing after / total (target < 5 s) | 0.42–0.82 s / 1.34–1.93 s / 1.8–2.6 s (IronCalc's exporter 15–22 s); 48.8 MB file; peak 1.5 GB while saving |
+| 2026-12-19 | M3 pass, 1M-cell file (4.8 MB): open / peak while opening / input waits / write | 0.19–0.31 s / 1.35–1.38× (103–107 vs 76 MB) / 0.04–0.07 s / 0.13–0.26 s |
+| 2026-12-19 | M3 pass, owner's 212 MB picture workbook: open / memory once open / peak incl. save / save | 0.21–0.26 s / 6 MB private (215 MB before) / 17 MB / 0.3–1.8 s |
+| 2026-12-19 | M3 pass, owner's 13 small workbooks: open / save (our work in the save) | 10–50 ms / 50–110 ms (10–15 ms; the rest is the file flush and rename) |
+| 2026-12-19 | M3 pass: Excel cell-by-cell compare of the 50.6 MB file (`excel-compare.ps1`, row blocks) | 11,280,000 cells, same; 457 s |
+| 2026-12-19 | Cold start to first frame, dev-release, after the M3 pass vs before it, alternating, 7 runs each | median 272 ms vs 266 ms (target < 500 ms) |
+| 2026-12-19 | M2 recalc, 10,000 dependents, after the M3 pass | median 4.4 ms (target 100 ms) |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -286,7 +331,11 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
   Recent files: 10, in `%APPDATA%\FastSpreadsheet\recent.txt`.
 - (M3) Opening replaces the workbook in the window (one window for now). The File menu is a native popup menu
   (no Backstage until the ribbon, M10).
-- (M3) Rewritten sheets use deflate level 3 (speed over ~20% size; see Known gaps).
+- (M3 pass) Saved files are deflated at level 6 (Excel's size; the 50.6 MB file saves as 48.8 MB), on every core.
+- (M3 pass) **An opened .xlsx stays open, read-shared, while its workbook is open**, as Excel does: other programs
+  can read it and replace it, not write to it (Excel opens it read-only). Saving copies the kept parts from it. A
+  file someone has open for writing is opened anyway, with its parts in memory.
+- (M3 pass) The status bar's "Opening x (n%)" counts the whole open now (reading the file is the first 5%).
 
 ## Open questions for the owner
 None open. Answers (2026-12-19):
@@ -309,9 +358,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Apply the owner's notes from the M3 on-screen check (and the older unticked lines).
-2. Check for a newer NSH ("Version" in `nsh-notes.md`).
-3. M3 performance and fidelity pass (`.agents/prompts/m3-performance.md`): big-file open and save speed and memory,
-   formula text kept as written, kept parts not held in memory.
+1. Wait for the owner after the M3 performance pass.
+2. Apply the owner's notes from the M3 on-screen check (and the older unticked lines).
+3. Check for a newer NSH ("Version" in `nsh-notes.md`).
 4. M4 (formatting) from `.agents/plans/roadmap.md`. Formatting changes must flow into what `keep.rs` reports as lost
    (e.g. once we draw pattern fills, they stop being "lost" only if IronCalc keeps them) and into CSV/xlsx saves.
