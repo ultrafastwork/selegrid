@@ -114,6 +114,26 @@ impl History {
         }
     }
 
+    /// Applies `command` as part of the last edit (undone with it), such as
+    /// the row heights a format change makes fit. With no last edit it is
+    /// kept on its own.
+    pub fn attach(
+        &mut self,
+        wb: &mut Workbook,
+        mut command: Box<dyn Command>,
+    ) -> Result<(), CalcError> {
+        command.apply(wb)?;
+        let joined: Box<dyn Command> = match self.undo.pop() {
+            Some(last) => Box::new(Batch {
+                label: last.label(),
+                commands: vec![last, command],
+            }),
+            None => command,
+        };
+        self.undo.push(joined);
+        Ok(())
+    }
+
     /// The label of the edit undo would take back.
     pub fn undo_label(&self) -> Option<&'static str> {
         self.undo.last().map(|c| c.label())
@@ -122,6 +142,92 @@ impl History {
     /// The label of the edit redo would make again.
     pub fn redo_label(&self) -> Option<&'static str> {
         self.redo.last().map(|c| c.label())
+    }
+}
+
+/// Edits made and undone as one.
+#[derive(Debug)]
+pub struct Batch {
+    label: &'static str,
+    commands: Vec<Box<dyn Command>>,
+}
+
+impl Command for Batch {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        for (i, c) in self.commands.iter_mut().enumerate() {
+            if let Err(err) = c.apply(wb) {
+                for done in self.commands[..i].iter_mut().rev() {
+                    if let Err(back) = done.revert(wb) {
+                        log::error!("could not take back part of a failed edit: {back}");
+                    }
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        for c in self.commands.iter_mut().rev() {
+            c.revert(wb)?;
+        }
+        Ok(())
+    }
+}
+
+/// Heights for rows without one of their own, fitting their text (Excel
+/// fits such rows after a font or wrap change).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetAutoRowHeights {
+    sheet: u32,
+    new: Vec<(u32, Option<f64>)>,
+    old: Vec<(u32, Option<f64>)>,
+}
+
+impl SetAutoRowHeights {
+    /// Rows and their heights in points (`None`: the default).
+    pub fn new(sheet: u32, heights: Vec<(u32, Option<f64>)>) -> Self {
+        Self {
+            sheet,
+            new: heights,
+            old: Vec::new(),
+        }
+    }
+}
+
+impl Command for SetAutoRowHeights {
+    fn label(&self) -> &'static str {
+        "Row Height"
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        let current = wb.engine().auto_row_heights(self.sheet);
+        self.old = self
+            .new
+            .iter()
+            .map(|&(r, _)| {
+                let h = current
+                    .binary_search_by_key(&r, |&(j, _)| j)
+                    .ok()
+                    .map(|at| current[at].1);
+                (r, h)
+            })
+            .collect();
+        for &(r, h) in &self.new {
+            wb.engine_mut().set_auto_row_height(self.sheet, r, h)?;
+        }
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        for &(r, h) in self.old.iter().rev() {
+            wb.engine_mut().set_auto_row_height(self.sheet, r, h)?;
+        }
+        Ok(())
     }
 }
 

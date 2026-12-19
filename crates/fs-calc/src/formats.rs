@@ -278,6 +278,43 @@ impl IronCalcEngine {
         })
     }
 
+    /// A General number in at most `chars` characters (see
+    /// [`numfmt::general_fit`]); `None` for other cells and formats.
+    pub(crate) fn general_fit_at(
+        &self,
+        sheet: u32,
+        row: i32,
+        col: i32,
+        chars: usize,
+    ) -> Option<String> {
+        let ws = self.model.workbook.worksheet(sheet).ok()?;
+        let cell = ws.cell(row, col)?;
+        if !self
+            .styles
+            .format(self.styles.xf(to_u32(cell.get_style())).num_fmt)
+            .is_general()
+        {
+            return None;
+        }
+        let v = match &*cell {
+            Cell::NumberCell { v, .. }
+            | Cell::SpillCell {
+                v: SpillValue::Number(v),
+                ..
+            }
+            | Cell::CellFormula {
+                v: FormulaValue::Number(v),
+                ..
+            }
+            | Cell::ArrayFormula {
+                v: FormulaValue::Number(v),
+                ..
+            } => *v,
+            _ => return None,
+        };
+        numfmt::general_fit(v, chars)
+    }
+
     fn to_shown(&self, f: Formatted) -> Shown {
         Shown {
             text: f.text,

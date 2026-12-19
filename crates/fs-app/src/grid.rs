@@ -649,7 +649,10 @@ impl Grid {
             grid.model.with(|m| {
                 let started = Instant::now();
                 let scene = m.scene();
-                let drawing = painter(&scene, &palette);
+                let looks = &m.looks;
+                let drawing = painter(&scene, &palette, &mut |key, size| {
+                    looks.borrow_mut().css(key, size).to_owned()
+                });
                 if let Some(stats) = &mut m.stats {
                     stats.record.push(started.elapsed());
                     stats.items.push(scene.items.len());

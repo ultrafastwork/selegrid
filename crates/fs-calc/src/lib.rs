@@ -173,6 +173,12 @@ pub trait Engine: Send {
         0
     }
 
+    /// A number shown in General in at most `chars` characters, as Excel
+    /// shows it in a narrow column; `None` for other cells and formats.
+    fn general_fit(&self, _sheet: u32, _row: u32, _col: u32, _chars: usize) -> Option<String> {
+        None
+    }
+
     /// What format `index` looks like.
     fn style_look(&self, _index: u32) -> CellLook {
         StyleBook::default().look(0)
@@ -262,7 +268,27 @@ pub trait Engine: Send {
     fn default_font(&self) -> style::Font {
         style::Font::default()
     }
+
+    /// Rows with a height Excel worked out (fitting their text), not one
+    /// the user set: (row, points), sorted.
+    fn auto_row_heights(&self, _sheet: u32) -> Vec<(u32, f64)> {
+        Vec::new()
+    }
+
+    /// Gives a row without a height of its own the height that fits its
+    /// text (`None`: the default). Rows with their own height are left.
+    fn set_auto_row_height(
+        &mut self,
+        _s: u32,
+        _row: u32,
+        _pt: Option<f64>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
 }
+
+/// Excel's default row height (Calibri 11), in points.
+const DEFAULT_ROW_PT: f64 = 15.0;
 
 const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
@@ -1017,6 +1043,11 @@ impl Engine for IronCalcEngine {
         self.styles.look(index)
     }
 
+    fn general_fit(&self, sheet: u32, row: u32, col: u32, chars: usize) -> Option<String> {
+        let (row, col) = coords(row, col).ok()?;
+        self.general_fit_at(sheet, row, col, chars)
+    }
+
     fn style_with(&mut self, index: u32, change: &FormatChange) -> Result<u32, CalcError> {
         if let FormatChange::NumberFormat(code) = change {
             style::numfmt::NumberFormat::check(code).map_err(CalcError)?;
@@ -1086,6 +1117,55 @@ impl Engine for IronCalcEngine {
 
     fn default_font(&self) -> style::Font {
         self.styles.default_font().clone()
+    }
+
+    fn auto_row_heights(&self, sheet: u32) -> Vec<(u32, f64)> {
+        let Ok(ws) = self.model.workbook.worksheet(sheet) else {
+            return Vec::new();
+        };
+        let default = DEFAULT_ROW_PT;
+        let mut rows: Vec<(u32, f64)> = ws
+            .rows
+            .iter()
+            .filter(|r| !r.custom_height && !r.hidden && r.r >= 1 && to_u32(r.r) <= MAX_ROWS)
+            .filter(|r| r.height > 0.0 && (r.height - default).abs() > 0.01)
+            .map(|r| (to_u32(r.r), r.height))
+            .collect();
+        rows.sort_by_key(|&(r, _)| r);
+        rows.dedup_by_key(|&mut (r, _)| r);
+        rows
+    }
+
+    fn set_auto_row_height(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        pt: Option<f64>,
+    ) -> Result<(), CalcError> {
+        let (row, _) = coords(row, 1)?;
+        if let Some(pt) = pt {
+            check_size(pt)?;
+        }
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        let default = DEFAULT_ROW_PT;
+        match ws.rows.iter_mut().find(|r| r.r == row) {
+            Some(r) if r.custom_height || r.hidden => {}
+            Some(r) => r.height = pt.unwrap_or(default),
+            None => {
+                if let Some(pt) = pt {
+                    ws.rows.push(ironcalc::base::types::Row {
+                        r: row,
+                        height: pt,
+                        custom_format: false,
+                        custom_height: false,
+                        s: 0,
+                        hidden: false,
+                    });
+                    ws.rows.sort_by_key(|r| r.r);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

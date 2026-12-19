@@ -3,11 +3,13 @@
 //! operations and the roles into theme colors, so what is drawn (and where)
 //! is tested here without a window.
 //!
-//! Drawing order: per pane, the background, gridlines, cell texts (with
-//! the gridlines they overflow hidden), the selection's tint and borders;
+//! Drawing order: per pane, the background, gridlines, cell fills, merged
+//! areas (hiding their inner gridlines), cell texts (with the gridlines
+//! they overflow hidden), cell borders, the selection's tint and borders;
 //! then the headers, the corner and the frozen-pane lines. Panes are drawn
 //! scrolled first, frozen last, each frozen one clipped to its area.
 
+use crate::axis::Axis;
 use crate::viewport::{Line, SheetLayout, Span, Viewport};
 
 /// The width of the widest digit, in points, for header sizing and the
@@ -52,14 +54,147 @@ pub enum Role {
     /// The outline of a reference in the formula being edited: one of a
     /// few colors, by its order in the formula.
     Reference(u8),
+    /// A color of the workbook's own (0xRRGGBB): fills, font and border
+    /// colors. The same in light and dark appearance.
+    Rgb(u32),
 }
 
-/// How a text sits horizontally on its `x`.
+/// How a text sits horizontally on its `x`; for a cell, Excel's
+/// horizontal alignment (`Fill` repeats the text across the cell).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
     Left,
     Center,
     Right,
+    Fill,
+}
+
+/// A cell's vertical alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VAlign {
+    Top,
+    Center,
+    #[default]
+    Bottom,
+}
+
+/// The default cell font's size: 11 pt in view points.
+pub const DEFAULT_FONT_SIZE: f64 = 11.0 * 4.0 / 3.0;
+
+/// A line's height for a font size: Excel's 15 pt rows for 11 pt text.
+pub fn line_height(font_size: f64) -> f64 {
+    (font_size * 20.0 / DEFAULT_FONT_SIZE).round()
+}
+
+/// How a cell's text looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextLook {
+    /// The [`CellSource`]'s key for the font (family, bold, italic).
+    pub font: u32,
+    /// The font size in view points.
+    pub size: f64,
+    /// 0xRRGGBB; `None` is automatic.
+    pub color: Option<u32>,
+    /// 0 none, 1 single, 2 double.
+    pub underline: u8,
+    pub strike: bool,
+    pub v_align: VAlign,
+    pub wrap: bool,
+    /// Space before the text (Excel's indent), in view points.
+    pub indent: f64,
+    /// Degrees counterclockwise, -90..=90; 255 is Excel's stacked text.
+    pub rotation: i32,
+    pub shrink: bool,
+}
+
+impl Default for TextLook {
+    fn default() -> Self {
+        Self {
+            font: 0,
+            size: DEFAULT_FONT_SIZE,
+            color: None,
+            underline: 0,
+            strike: false,
+            v_align: VAlign::Bottom,
+            wrap: false,
+            indent: 0.0,
+            rotation: 0,
+            shrink: false,
+        }
+    }
+}
+
+/// A border line's style: Excel's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    Thin,
+    Medium,
+    Thick,
+    Double,
+    Hair,
+    Dotted,
+    Dashed,
+    DashDot,
+    DashDotDot,
+    MediumDashed,
+    MediumDashDot,
+    MediumDashDotDot,
+    SlantDashDot,
+}
+
+impl LineKind {
+    /// The pen width, in view points.
+    pub fn width(self) -> f64 {
+        match self {
+            LineKind::Medium
+            | LineKind::MediumDashed
+            | LineKind::MediumDashDot
+            | LineKind::MediumDashDotDot
+            | LineKind::SlantDashDot => 2.0,
+            LineKind::Thick => 3.0,
+            _ => 1.0,
+        }
+    }
+
+    /// The dash pattern (empty: solid).
+    pub fn dash(self) -> &'static [f64] {
+        match self {
+            LineKind::Hair => &[1.0, 1.0],
+            LineKind::Dotted => &[2.0, 2.0],
+            LineKind::Dashed => &[3.0, 1.0],
+            LineKind::MediumDashed => &[9.0, 3.0],
+            LineKind::DashDot | LineKind::MediumDashDot | LineKind::SlantDashDot => {
+                &[9.0, 3.0, 3.0, 3.0]
+            }
+            LineKind::DashDotDot | LineKind::MediumDashDotDot => &[9.0, 3.0, 3.0, 3.0, 3.0, 3.0],
+            _ => &[],
+        }
+    }
+}
+
+/// One side of a cell's border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stroke {
+    pub kind: LineKind,
+    /// 0xRRGGBB; `None` is automatic.
+    pub rgb: Option<u32>,
+}
+
+/// A cell's fill and borders.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Decor {
+    /// 0xRRGGBB.
+    pub fill: Option<u32>,
+    /// Left, top, right, bottom.
+    pub edges: [Option<Stroke>; 4],
+    /// The diagonal, going up (bottom-left to top-right) and/or down.
+    pub diagonal: Option<(Stroke, bool, bool)>,
+}
+
+impl Decor {
+    pub fn is_plain(&self) -> bool {
+        self.fill.is_none() && self.edges.iter().all(Option::is_none) && self.diagonal.is_none()
+    }
 }
 
 /// A rectangle in view points.
@@ -118,16 +253,32 @@ pub enum Item {
         role: Role,
         width: f64,
     },
-    /// A line of text; `y` is the bottom of its em box.
+    /// Lines with a dash pattern (borders).
+    Strokes {
+        role: Role,
+        width: f64,
+        dash: &'static [f64],
+        segments: Vec<[f64; 4]>,
+    },
+    /// A line of text; `y` is the bottom of its em box. `font` is a cell
+    /// font ([`TextLook::font`]) and its size; `None` the grid's own font.
     Text {
         text: String,
         x: f64,
         y: f64,
         align: Align,
         role: Role,
+        font: Option<(u32, f64)>,
     },
     /// Clips what follows to `rect`, until the matching [`Item::PopClip`].
     PushClip(Rect),
+    /// Rotates what follows by `degrees` counterclockwise around (`x`,
+    /// `y`), until the matching [`Item::PopClip`].
+    PushRotate {
+        x: f64,
+        y: f64,
+        degrees: f64,
+    },
     PopClip,
 }
 
@@ -136,9 +287,27 @@ pub enum Item {
 pub struct CellText {
     pub text: String,
     pub align: Align,
+    pub look: TextLook,
+    /// A number: `####` when it doesn't fit.
+    pub number: bool,
+    /// A format's `*x`: `x` repeated at this byte offset to fill the cell.
+    pub fill: Option<(usize, char)>,
 }
 
-/// Where the grid gets cell text and text widths.
+impl CellText {
+    /// Text in the default look.
+    pub fn plain(text: impl Into<String>, align: Align) -> Self {
+        Self {
+            text: text.into(),
+            align,
+            look: TextLook::default(),
+            number: false,
+            fill: None,
+        }
+    }
+}
+
+/// Where the grid gets cell text, formats and text widths.
 pub trait CellSource {
     /// What cell (`row`, `col`) shows, or `None` when it is blank.
     fn cell(&self, row: u32, col: u32) -> Option<CellText>;
@@ -148,8 +317,25 @@ pub trait CellSource {
         self.cell(row, col).is_none()
     }
 
-    /// The width of `text` in the cell font, in points.
-    fn text_width(&mut self, text: &str) -> f64;
+    /// The width of `text` in `look`'s font and size, in points.
+    fn text_width(&mut self, text: &str, look: &TextLook) -> f64;
+
+    /// The cell's fill and borders.
+    fn decor(&self, _row: u32, _col: u32) -> Decor {
+        Decor::default()
+    }
+
+    /// The merged areas.
+    fn merges(&self) -> Vec<Block> {
+        Vec::new()
+    }
+
+    /// A number shown in General that doesn't fit: the same number in at
+    /// most `chars` characters (fewer decimals, scientific), as Excel
+    /// shows it; `None` when it can't be (`####`) or isn't General.
+    fn fit_number(&mut self, _row: u32, _col: u32, _chars: usize) -> Option<String> {
+        None
+    }
 }
 
 /// A selected block of cells, inclusive.
@@ -284,12 +470,13 @@ pub fn build(
             clip: true,
         },
     ];
+    let merges = cells.merges();
     for pane in &panes {
         if pane.area.w <= 0.0 || pane.area.h <= 0.0 || pane.rows.is_empty() || pane.cols.is_empty()
         {
             continue;
         }
-        draw_pane(&mut items, pane, cells, selection);
+        draw_pane(&mut items, pane, cells, selection, layout, &merges);
     }
 
     draw_headers(&mut items, &vp, &rows, &cols, selection, layout);
@@ -330,11 +517,22 @@ pub fn build(
     }
 }
 
+/// Where line `index` starts in a pane (it may be outside the pane: a
+/// merged area reaching past it).
+fn line_pos(lines: &[Line], axis: &Axis, index: u32) -> f64 {
+    match lines.first() {
+        Some(first) => first.pos + axis.start(index) - axis.start(first.index),
+        None => 0.0,
+    }
+}
+
 fn draw_pane(
     items: &mut Vec<Item>,
     pane: &Pane<'_>,
     cells: &mut dyn CellSource,
     selection: &SelectionView,
+    layout: &SheetLayout,
+    merges: &[Block],
 ) {
     let area = pane.area;
     if pane.clip {
@@ -372,74 +570,169 @@ fn draw_pane(
         segments: grid,
     });
 
-    // Texts, overflowing into blank cells on their right when left-aligned.
-    let mut texts = Vec::new();
-    let last_col_end = pane.cols.last().map_or(area.x, Line::end);
+    // The merged areas this pane shows, and where.
+    let (Some(r0), Some(r1), Some(c0), Some(c1)) = (
+        pane.rows.first(),
+        pane.rows.last(),
+        pane.cols.first(),
+        pane.cols.last(),
+    ) else {
+        return;
+    };
+    let shown: Vec<(Block, Rect)> = merges
+        .iter()
+        .filter(|m| {
+            m.bottom >= r0.index && m.top <= r1.index && m.right >= c0.index && m.left <= c1.index
+        })
+        .map(|m| {
+            let x0 = line_pos(pane.cols, &layout.cols, m.left);
+            let x1 = line_pos(pane.cols, &layout.cols, m.right) + layout.cols.size(m.right);
+            let y0 = line_pos(pane.rows, &layout.rows, m.top);
+            let y1 = line_pos(pane.rows, &layout.rows, m.bottom) + layout.rows.size(m.bottom);
+            (*m, Rect::new(x0, y0, x1 - x0, y1 - y0))
+        })
+        .collect();
+    let merged = |row: u32, col: u32| shown.iter().any(|(m, _)| m.contains(row, col));
+
+    // Each cell's fill and borders, row by row (none for merged cells).
+    let ncols = pane.cols.len();
+    let mut decor = Vec::with_capacity(pane.rows.len() * ncols);
+    let mut any_decor = false;
     for row in pane.rows {
-        let baseline = row.end() - 2.0;
+        for col in pane.cols {
+            let d = if merged(row.index, col.index) {
+                Decor::default()
+            } else {
+                cells.decor(row.index, col.index)
+            };
+            any_decor |= !d.is_plain();
+            decor.push(d);
+        }
+    }
+    let decor_at = |ri: usize, ci: usize| decor.get(ri * ncols + ci).copied().unwrap_or_default();
+
+    // Fills, over the gridlines.
+    if any_decor {
+        for (ri, row) in pane.rows.iter().enumerate() {
+            for (ci, col) in pane.cols.iter().enumerate() {
+                if let Some(rgb) = decor_at(ri, ci).fill {
+                    items.push(Item::Fill {
+                        rect: Rect::new(col.pos, row.pos, col.size, row.size),
+                        role: Role::Rgb(rgb),
+                    });
+                }
+            }
+        }
+    }
+    // Merged areas: one fill (or the background) over their inner lines.
+    let mut merged_decor = Vec::with_capacity(shown.len());
+    for (m, rect) in &shown {
+        let d = cells.decor(m.top, m.left);
+        match d.fill {
+            Some(rgb) => items.push(Item::Fill {
+                rect: *rect,
+                role: Role::Rgb(rgb),
+            }),
+            None => items.push(Item::Fill {
+                rect: Rect::new(rect.x, rect.y, rect.w - 1.0, rect.h - 1.0),
+                role: Role::Background,
+            }),
+        }
+        merged_decor.push(d);
+    }
+
+    // Texts. One-line texts too wide run on over blank neighbours (right
+    // of left-aligned text, left of right-aligned, both sides of centered).
+    let mut texts = Vec::new();
+    let last_col_end = c1.end();
+    for (ri, row) in pane.rows.iter().enumerate() {
         for (ci, col) in pane.cols.iter().enumerate() {
+            if !shown.is_empty() && merged(row.index, col.index) {
+                continue;
+            }
             let Some(cell) = cells.cell(row.index, col.index) else {
                 continue;
             };
-            let room = col.size - 2.0 * CELL_PADDING;
-            let fits =
-                width_upper_bound(&cell.text) <= room || cells.text_width(&cell.text) <= room;
-            let x = match cell.align {
-                Align::Left => col.pos + CELL_PADDING,
-                Align::Center => col.pos + col.size / 2.0,
-                Align::Right => col.end() - 1.0 - CELL_PADDING,
-            };
-            if fits {
-                texts.push(Item::Text {
-                    text: cell.text,
-                    x,
-                    y: baseline,
-                    align: cell.align,
-                    role: Role::CellText,
-                });
+            let rect = Rect::new(col.pos, row.pos, col.size, row.size);
+            let placed = lay_out_text(cells, row.index, col.index, cell, rect);
+            if !placed.clip {
+                texts.extend(placed.items);
                 continue;
             }
-            // Too wide: left-aligned text runs on over blank neighbours;
-            // anything else is cut at its cell (numbers get Excel's ####
-            // in M4).
-            let mut clip_end = col.end() - 1.0;
-            if cell.align == Align::Left {
-                let need = col.pos + CELL_PADDING + cells.text_width(&cell.text);
-                for next in &pane.cols[ci + 1..] {
-                    if clip_end >= need || !cells.is_blank(row.index, next.index) {
+            let mut clip_start = rect.x;
+            let mut clip_end = rect.right() - 1.0;
+            if placed.spill {
+                let blank = |c: u32| cells.is_blank(row.index, c) && !merged(row.index, c);
+                let mut crossed = Vec::new();
+                let mut i = ci;
+                while placed.right > clip_end && i + 1 < ncols {
+                    let next = pane.cols[i + 1];
+                    if !blank(next.index) {
                         break;
                     }
+                    crossed.push(i);
                     clip_end = next.end() - 1.0;
+                    i += 1;
                 }
-                if clip_end < need && pane.cols.last().is_some_and(|l| l.index == col.index) {
-                    clip_end = last_col_end;
+                if placed.right > clip_end && i + 1 == ncols {
+                    clip_end = last_col_end.max(area.right());
                 }
-                if clip_end > col.end() - 1.0 {
-                    // Hide the gridlines the text runs over.
-                    items_hide(
-                        &mut texts,
-                        Rect::new(
-                            col.end() - 1.0,
-                            row.pos,
-                            clip_end - col.end() + 1.0,
-                            row.size - 1.0,
-                        ),
-                    );
+                let mut i = ci;
+                while placed.left < clip_start && i > 0 {
+                    let prev = pane.cols[i - 1];
+                    if !blank(prev.index) {
+                        break;
+                    }
+                    crossed.push(i - 1);
+                    clip_start = prev.pos;
+                    i -= 1;
+                }
+                // Hide the gridlines the text runs over.
+                for c in crossed {
+                    let line = pane.cols[c];
+                    texts.push(Item::Fill {
+                        rect: Rect::new(line.end() - 1.0, row.pos, 1.0, row.size - 1.0),
+                        role: decor_at(ri, c).fill.map_or(Role::Background, Role::Rgb),
+                    });
                 }
             }
-            let clip = Rect::new(col.pos, row.pos, clip_end - col.pos, row.size - 1.0);
+            let clip = Rect::new(clip_start, row.pos, clip_end - clip_start, row.size - 1.0);
             texts.push(Item::PushClip(clip));
-            texts.push(Item::Text {
-                text: cell.text,
-                x,
-                y: baseline,
-                align: cell.align,
-                role: Role::CellText,
-            });
+            texts.extend(placed.items);
             texts.push(Item::PopClip);
         }
     }
+    for (m, rect) in &shown {
+        let Some(cell) = cells.cell(m.top, m.left) else {
+            continue;
+        };
+        let placed = lay_out_text(cells, m.top, m.left, cell, *rect);
+        texts.push(Item::PushClip(Rect::new(
+            rect.x,
+            rect.y,
+            rect.w - 1.0,
+            rect.h - 1.0,
+        )));
+        texts.extend(placed.items);
+        texts.push(Item::PopClip);
+    }
     items.append(&mut texts);
+
+    // Borders, over texts.
+    let mut borders = Borders::default();
+    if any_decor {
+        for (ri, row) in pane.rows.iter().enumerate() {
+            for (ci, col) in pane.cols.iter().enumerate() {
+                let d = decor_at(ri, ci);
+                let rect = Rect::new(col.pos, row.pos, col.size, row.size);
+                borders.add(&d, rect);
+            }
+        }
+    }
+    for (d, (_, rect)) in merged_decor.iter().zip(&shown) {
+        borders.add(d, *rect);
+    }
+    borders.push_into(items);
 
     draw_selection(items, pane, selection);
 
@@ -448,11 +741,389 @@ fn draw_pane(
     }
 }
 
-fn items_hide(items: &mut Vec<Item>, rect: Rect) {
-    items.push(Item::Fill {
-        rect,
-        role: Role::Background,
+/// Border lines grouped by style and color, each group stroked once.
+#[derive(Default)]
+struct Borders {
+    groups: Vec<(BorderKey, Vec<[f64; 4]>)>,
+}
+
+/// A border group: its line style and color (`None`: automatic).
+type BorderKey = (LineKind, Option<u32>);
+
+impl Borders {
+    fn line(&mut self, kind: LineKind, rgb: Option<u32>, seg: [f64; 4]) {
+        match self.groups.iter_mut().find(|(k, _)| *k == (kind, rgb)) {
+            Some((_, segs)) => segs.push(seg),
+            None => self.groups.push(((kind, rgb), vec![seg])),
+        }
+    }
+
+    /// The sides of a cell (or merged area) at `rect`, on the gridlines.
+    fn add(&mut self, d: &Decor, rect: Rect) {
+        let (l, t) = (rect.x - 0.5, rect.y - 0.5);
+        let (r, b) = (rect.right() - 0.5, rect.bottom() - 0.5);
+        let sides = [
+            [l, rect.y - 1.0, l, rect.bottom()],
+            [rect.x - 1.0, t, rect.right(), t],
+            [r, rect.y - 1.0, r, rect.bottom()],
+            [rect.x - 1.0, b, rect.right(), b],
+        ];
+        for (i, edge) in d.edges.iter().enumerate() {
+            let Some(s) = edge else { continue };
+            let seg = sides[i];
+            if s.kind == LineKind::Double {
+                // Two thin lines, one each side of the gridline.
+                let vertical = i % 2 == 0;
+                for off in [-1.0, 1.0] {
+                    let moved = if vertical {
+                        [seg[0] + off, seg[1], seg[2] + off, seg[3]]
+                    } else {
+                        [seg[0], seg[1] + off, seg[2], seg[3] + off]
+                    };
+                    self.line(LineKind::Thin, s.rgb, moved);
+                }
+            } else {
+                self.line(s.kind, s.rgb, seg);
+            }
+        }
+        if let Some((s, up, down)) = d.diagonal {
+            let kind = if s.kind == LineKind::Double {
+                LineKind::Thin
+            } else {
+                s.kind
+            };
+            if up {
+                self.line(kind, s.rgb, [rect.x, rect.bottom(), rect.right(), rect.y]);
+            }
+            if down {
+                self.line(kind, s.rgb, [rect.x, rect.y, rect.right(), rect.bottom()]);
+            }
+        }
+    }
+
+    fn push_into(self, items: &mut Vec<Item>) {
+        for ((kind, rgb), segments) in self.groups {
+            items.push(Item::Strokes {
+                role: rgb.map_or(Role::CellText, Role::Rgb),
+                width: kind.width(),
+                dash: kind.dash(),
+                segments,
+            });
+        }
+    }
+}
+
+/// A cell's text laid out in its rectangle.
+struct Placed {
+    items: Vec<Item>,
+    /// Where the text's ink starts and ends (one-line texts).
+    left: f64,
+    right: f64,
+    /// It needs clipping.
+    clip: bool,
+    /// It may run on over blank neighbours.
+    spill: bool,
+}
+
+/// The bottom of line `i`'s em box, of `n` lines aligned `v` in `rect`.
+fn em_bottom(rect: Rect, v: VAlign, n: usize, i: usize, size: f64) -> f64 {
+    let lh = line_height(size);
+    let total = lh * n as f64;
+    let top = match v {
+        VAlign::Top => rect.y,
+        VAlign::Center => rect.y + (rect.h - 1.0 - total) / 2.0,
+        VAlign::Bottom => rect.bottom() - 1.0 - total,
+    };
+    top + lh * (i + 1) as f64 - size / DEFAULT_FONT_SIZE
+}
+
+/// `text` broken into lines no wider than `room`: at spaces, and inside
+/// words longer than a line; line breaks kept.
+pub fn wrap_lines(text: &str, room: f64, width: &mut dyn FnMut(&str) -> f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let para = para.trim_end_matches('\r');
+        let mut line = String::new();
+        for word in para.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if width(&candidate) <= room || line.is_empty() && word.is_empty() {
+                line = candidate;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            // A word wider than the line is cut where it must be.
+            let mut rest = word;
+            while !rest.is_empty() && width(rest) > room {
+                let mut cut = rest.len();
+                for (i, _) in rest.char_indices().rev() {
+                    if i > 0 && width(&rest[..i]) <= room {
+                        cut = i;
+                        break;
+                    }
+                }
+                if cut == rest.len() {
+                    // Not even one character fits: one per line.
+                    cut = rest.chars().next().map_or(rest.len(), char::len_utf8);
+                }
+                lines.push(rest[..cut].to_owned());
+                rest = &rest[cut..];
+            }
+            line = rest.to_owned();
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// Lays out `cell`'s text in `rect` (a cell or a merged area).
+fn lay_out_text(
+    cells: &mut dyn CellSource,
+    row: u32,
+    col: u32,
+    cell: CellText,
+    rect: Rect,
+) -> Placed {
+    let look = cell.look;
+    let role = look.color.map_or(Role::CellText, Role::Rgb);
+    let room = (rect.w - 2.0 * CELL_PADDING - look.indent).max(0.0);
+    let mut out = Vec::new();
+
+    if look.rotation != 0 {
+        rotated_text(&mut out, cells, &cell, rect, role);
+        return Placed {
+            items: out,
+            left: rect.x,
+            right: rect.right(),
+            clip: true,
+            spill: false,
+        };
+    }
+
+    let mut size = look.size;
+    let plain_font = look.font == 0 && (look.size - DEFAULT_FONT_SIZE).abs() < 0.01;
+    let width = |cells: &mut dyn CellSource, t: &str| cells.text_width(t, &look);
+
+    if look.wrap && !cell.number {
+        let lines = wrap_lines(&cell.text, room, &mut |t| width(cells, t));
+        let n = lines.len();
+        for (i, line) in lines.into_iter().enumerate() {
+            let w = width(cells, &line);
+            let (x, align) = anchor(rect, cell.align, look.indent, room, w);
+            let y = em_bottom(rect, look.v_align, n, i, size);
+            decorate(&mut out, &look, size, role, text_left(x, align, w), w, y);
+            out.push(Item::Text {
+                text: line,
+                x,
+                y,
+                align,
+                role,
+                font: Some((look.font, size)),
+            });
+        }
+        return Placed {
+            items: out,
+            left: rect.x,
+            right: rect.right(),
+            clip: true,
+            spill: false,
+        };
+    }
+
+    let mut text = cell.text.replace(['\n', '\r'], "");
+    let mut align = cell.align;
+    let mut too_wide = false;
+    let mut w;
+    if let Some((at, ch)) = cell.fill.filter(|(at, _)| text.is_char_boundary(*at)) {
+        // A `*x` fill: as many `x` as the cell has room for.
+        w = width(cells, &text);
+        let one = width(cells, &ch.to_string()).max(0.5);
+        if w <= room {
+            let n = ((room - w) / one).floor() as usize;
+            text.insert_str(at, &ch.to_string().repeat(n));
+            w += one * n as f64;
+            align = Align::Left;
+        } else {
+            too_wide = true;
+        }
+    } else if align == Align::Fill {
+        let one = width(cells, &text);
+        let n = if one > 0.0 {
+            (room / one).floor().max(1.0) as usize
+        } else {
+            1
+        };
+        text = text.repeat(n);
+        w = one * n as f64;
+        align = Align::Left;
+    } else {
+        // Most texts are short enough to need no measuring.
+        let surely = plain_font && width_upper_bound(&text) <= room;
+        w = if surely { 0.0 } else { width(cells, &text) };
+        too_wide = !surely && w > room;
+    }
+
+    let mut spill = false;
+    if too_wide {
+        if cell.number {
+            // A General number takes fewer digits; any other is ####.
+            let mut fitted = None;
+            let mut chars = text.chars().count();
+            while chars > 1 {
+                chars -= 1;
+                let Some(shorter) = cells.fit_number(row, col, chars) else {
+                    break;
+                };
+                let sw = width(cells, &shorter);
+                if sw <= room {
+                    fitted = Some((shorter, sw));
+                    break;
+                }
+            }
+            match fitted {
+                Some((t, sw)) => {
+                    text = t;
+                    w = sw;
+                }
+                None => {
+                    let one = width(cells, "#").max(0.5);
+                    let n = (room / one).floor().max(1.0) as usize;
+                    text = "#".repeat(n);
+                    w = one * n as f64;
+                }
+            }
+        } else if look.shrink && w > 0.0 {
+            size = (size * room / w).max(1.0);
+            w = room;
+        } else {
+            spill = true;
+        }
+    }
+    let (x, align) = anchor(rect, align, look.indent, room, w);
+    let y = em_bottom(rect, look.v_align, 1, 0, size);
+    let left = text_left(x, align, w);
+    decorate(&mut out, &look, size, role, left, w, y);
+    out.push(Item::Text {
+        text,
+        x,
+        y,
+        align,
+        role,
+        font: (!plain_font || size != look.size).then_some((look.font, size)),
     });
+    Placed {
+        items: out,
+        left,
+        right: left + w,
+        clip: too_wide || cell.fill.is_some() || size > rect.h,
+        spill,
+    }
+}
+
+/// Where a text of width `w` is drawn from, and how it hangs on that point.
+fn anchor(rect: Rect, align: Align, indent: f64, room: f64, w: f64) -> (f64, Align) {
+    match align {
+        Align::Left | Align::Fill => (rect.x + CELL_PADDING + indent, Align::Left),
+        Align::Right => (rect.right() - 1.0 - CELL_PADDING - indent, Align::Right),
+        Align::Center => {
+            let _ = (room, w);
+            (rect.x + rect.w / 2.0, Align::Center)
+        }
+    }
+}
+
+fn text_left(x: f64, align: Align, w: f64) -> f64 {
+    match align {
+        Align::Left | Align::Fill => x,
+        Align::Center => x - w / 2.0,
+        Align::Right => x - w,
+    }
+}
+
+/// Underline and strikethrough under (through) a text from `left`, `w`
+/// wide, whose em box ends at `y`.
+fn decorate(
+    out: &mut Vec<Item>,
+    look: &TextLook,
+    size: f64,
+    role: Role,
+    left: f64,
+    w: f64,
+    y: f64,
+) {
+    if w <= 0.0 || look.underline == 0 && !look.strike {
+        return;
+    }
+    let baseline = y - 0.22 * size;
+    let mut segments = Vec::new();
+    if look.underline > 0 {
+        let u = (baseline + 1.0).round() + 0.5;
+        segments.push([left, u, left + w, u]);
+        if look.underline > 1 {
+            segments.push([left, u + 2.0, left + w, u + 2.0]);
+        }
+    }
+    if look.strike {
+        let s = (baseline - 0.3 * size).round() + 0.5;
+        segments.push([left, s, left + w, s]);
+    }
+    out.push(Item::Lines {
+        role,
+        width: 1.0,
+        segments,
+    });
+}
+
+/// Rotated text: turned around the cell's middle; stacked text (255) one
+/// character per line.
+fn rotated_text(
+    out: &mut Vec<Item>,
+    cells: &mut dyn CellSource,
+    cell: &CellText,
+    rect: Rect,
+    role: Role,
+) {
+    let look = cell.look;
+    let size = look.size;
+    let text = cell.text.replace(['\n', '\r'], "");
+    let cx = rect.x + rect.w / 2.0;
+    if look.rotation == 255 {
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        let n = chars.len();
+        for (i, ch) in chars.into_iter().enumerate() {
+            out.push(Item::Text {
+                text: ch,
+                x: cx,
+                y: em_bottom(rect, look.v_align, n, i, size),
+                align: Align::Center,
+                role,
+                font: Some((look.font, size)),
+            });
+        }
+        return;
+    }
+    let cy = rect.y + rect.h / 2.0;
+    let w = cells.text_width(&text, &look);
+    out.push(Item::PushRotate {
+        x: cx,
+        y: cy,
+        degrees: f64::from(look.rotation),
+    });
+    decorate(out, &look, size, role, cx - w / 2.0, w, cy + size / 2.0);
+    out.push(Item::Text {
+        text,
+        x: cx,
+        y: cy + size / 2.0,
+        align: Align::Center,
+        role,
+        font: Some((look.font, size)),
+    });
+    out.push(Item::PopClip);
 }
 
 /// The pane rectangle of `block`, or `None` when the pane shows none of it.
@@ -648,6 +1319,7 @@ fn draw_headers(
                 y: hh - 2.0,
                 align: Align::Center,
                 role: header_text_role(role),
+                font: None,
             });
         }
         items.push(Item::PopClip);
@@ -686,6 +1358,7 @@ fn draw_headers(
                 y: row.end() - 2.0,
                 align: Align::Center,
                 role: header_text_role(role),
+                font: None,
             });
         }
         items.push(Item::PopClip);
@@ -734,6 +1407,8 @@ mod tests {
 
     struct Cells {
         map: HashMap<(u32, u32), CellText>,
+        decor: HashMap<(u32, u32), Decor>,
+        merges: Vec<Block>,
         measured: usize,
     }
 
@@ -742,16 +1417,10 @@ mod tests {
             Self {
                 map: cells
                     .iter()
-                    .map(|&(r, c, t, align)| {
-                        (
-                            (r, c),
-                            CellText {
-                                text: t.to_owned(),
-                                align,
-                            },
-                        )
-                    })
+                    .map(|&(r, c, t, align)| ((r, c), CellText::plain(t, align)))
                     .collect(),
+                decor: HashMap::new(),
+                merges: Vec::new(),
                 measured: 0,
             }
         }
@@ -762,9 +1431,21 @@ mod tests {
             self.map.get(&(row, col)).cloned()
         }
 
-        fn text_width(&mut self, text: &str) -> f64 {
+        fn text_width(&mut self, text: &str, look: &TextLook) -> f64 {
             self.measured += 1;
-            text.chars().count() as f64 * 6.0
+            text.chars().count() as f64 * 6.0 * look.size / DEFAULT_FONT_SIZE
+        }
+
+        fn decor(&self, row: u32, col: u32) -> Decor {
+            self.decor.get(&(row, col)).copied().unwrap_or_default()
+        }
+
+        fn merges(&self) -> Vec<Block> {
+            self.merges.clone()
+        }
+
+        fn fit_number(&mut self, _row: u32, _col: u32, chars: usize) -> Option<String> {
+            (chars >= 3).then(|| "1.5E+10".chars().take(chars).collect())
         }
     }
 
@@ -1039,12 +1720,9 @@ mod tests {
         struct Full;
         impl CellSource for Full {
             fn cell(&self, row: u32, col: u32) -> Option<CellText> {
-                Some(CellText {
-                    text: (row * 7 + col).to_string(),
-                    align: Align::Right,
-                })
+                Some(CellText::plain((row * 7 + col).to_string(), Align::Right))
             }
-            fn text_width(&mut self, text: &str) -> f64 {
+            fn text_width(&mut self, text: &str, _look: &TextLook) -> f64 {
                 text.len() as f64 * 7.0
             }
         }
@@ -1057,5 +1735,161 @@ mod tests {
         let scene = build(&layout(), &view, &mut Full, &one_cell(500_001, 3), None);
         let shown = texts(&scene).len();
         assert!(shown > 2500, "{shown} cells");
+    }
+
+    fn thin(rgb: Option<u32>) -> Option<Stroke> {
+        Some(Stroke {
+            kind: LineKind::Thin,
+            rgb,
+        })
+    }
+
+    #[test]
+    fn fills_and_borders_are_drawn_after_gridlines() {
+        let mut cells = Cells::new(&[(1, 1, "x", Align::Left)]);
+        cells.decor.insert(
+            (1, 1),
+            Decor {
+                fill: Some(0xFFFF00),
+                edges: [None, None, None, thin(Some(0xFF0000))],
+                diagonal: None,
+            },
+        );
+        cells.decor.insert(
+            (2, 2),
+            Decor {
+                edges: [
+                    None,
+                    None,
+                    None,
+                    Some(Stroke {
+                        kind: LineKind::Double,
+                        rgb: None,
+                    }),
+                ],
+                ..Decor::default()
+            },
+        );
+        let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
+        let at = |pred: &dyn Fn(&Item) -> bool| scene.items.iter().position(pred);
+        let grid = at(&|i| {
+            matches!(
+                i,
+                Item::Lines {
+                    role: Role::Gridline,
+                    ..
+                }
+            )
+        });
+        let fill = at(&|i| {
+            matches!(
+                i,
+                Item::Fill {
+                    role: Role::Rgb(0xFFFF00),
+                    ..
+                }
+            )
+        });
+        let text = at(&|i| matches!(i, Item::Text { text, .. } if text == "x"));
+        let red = at(&|i| {
+            matches!(
+                i,
+                Item::Strokes {
+                    role: Role::Rgb(0xFF0000),
+                    ..
+                }
+            )
+        });
+        assert!(
+            grid < fill && fill < text && text < red,
+            "{grid:?} {fill:?} {text:?} {red:?}"
+        );
+        // The double bottom: two thin lines either side of the gridline.
+        let double = scene.items.iter().find_map(|i| match i {
+            Item::Strokes {
+                role: Role::CellText,
+                segments,
+                ..
+            } => Some(segments.clone()),
+            _ => None,
+        });
+        let y = 20.0 + 40.0 - 0.5;
+        assert_eq!(
+            double.map(|s| s.iter().map(|g| g[1]).collect::<Vec<_>>()),
+            Some(vec![y - 1.0, y + 1.0])
+        );
+    }
+
+    #[test]
+    fn merged_areas_show_their_top_left_text_across() {
+        let mut cells = Cells::new(&[
+            (1, 1, "Title", Align::Center),
+            (1, 2, "hidden", Align::Left),
+        ]);
+        cells.merges = vec![Block {
+            top: 1,
+            left: 1,
+            bottom: 2,
+            right: 3,
+        }];
+        let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
+        let hw = scene.header_width;
+        let shown = texts(&scene);
+        assert_eq!(shown.len(), 1, "covered cells show nothing");
+        assert_eq!(shown[0].1, hw + 3.0 * 64.0 / 2.0, "centered across");
+        // Their inner gridlines are covered.
+        assert!(scene.items.iter().any(|i| matches!(
+            i,
+            Item::Fill { rect, role: Role::Background } if rect.w == 3.0 * 64.0 - 1.0 && rect.h == 39.0
+        )));
+    }
+
+    #[test]
+    fn numbers_too_wide_shorten_or_show_hashes() {
+        let mut number = CellText::plain("15000000000.25", Align::Right);
+        number.number = true;
+        let mut cells = Cells::new(&[]);
+        cells.map.insert((1, 1), number.clone());
+        let mut l = layout();
+        l.cols.set_size(1, 40.0);
+        let scene = build(&l, &vp(), &mut cells, &one_cell(5, 5), None);
+        assert_eq!(
+            texts(&scene)[0].0,
+            "1.5E+",
+            "General takes fewer characters"
+        );
+        l.cols.set_size(1, 15.0);
+        let scene = build(&l, &vp(), &mut cells, &one_cell(5, 5), None);
+        assert_eq!(texts(&scene)[0].0, "#");
+    }
+
+    #[test]
+    fn wrapped_text_takes_several_lines() {
+        let mut cells = Cells::new(&[]);
+        let mut cell = CellText::plain("one two three four", Align::Left);
+        cell.look.wrap = true;
+        cell.look.v_align = VAlign::Top;
+        cells.map.insert((1, 1), cell);
+        let mut l = layout();
+        l.rows.set_size(1, 80.0);
+        let scene = build(&l, &vp(), &mut cells, &one_cell(5, 5), None);
+        let lines: Vec<&str> = texts(&scene).iter().map(|t| t.0).collect();
+        assert_eq!(lines, vec!["one two", "three", "four"]);
+    }
+
+    #[test]
+    fn centered_text_runs_on_both_sides() {
+        let mut cells = Cells::new(&[(1, 3, "a centered long text", Align::Center)]);
+        let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
+        let hw = scene.header_width;
+        let clip = scene.items.iter().find_map(|i| match i {
+            Item::PushClip(r) if r.y == 20.0 => Some(*r),
+            _ => None,
+        });
+        // 120 wide in a 64-wide C: into B and D.
+        assert_eq!(
+            clip.map(|r| (r.x, r.right())),
+            Some((hw + 64.0, hw + 4.0 * 64.0 - 1.0))
+        );
     }
 }

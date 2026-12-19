@@ -29,6 +29,7 @@ fn adaptive(role: Role) -> AdaptiveColor {
             let (light, dark) = REFERENCE_COLORS[usize::from(i) % REFERENCE_COLORS.len()];
             AdaptiveColor::rgb(light, dark)
         }
+        Role::Rgb(rgb) => AdaptiveColor::rgb(rgb, rgb),
     }
 }
 
@@ -69,15 +70,21 @@ fn bounds(r: &Rect) -> Bounds<Points> {
     }
 }
 
-/// Records `scene` as a canvas drawing.
-pub fn painter(scene: &Scene, palette: &Palette) -> Painter {
+/// Records `scene` as a canvas drawing; `font` gives the CSS font of a
+/// cell font key at a size.
+pub fn painter(
+    scene: &Scene,
+    palette: &Palette,
+    font: &mut dyn FnMut(u32, f64) -> String,
+) -> Painter {
     let mut p = Painter::new()
         .font(CELL_FONT)
         .text_baseline(CanvasTextBaseline::Bottom);
-    // The fill color and text alignment last set, to skip repeats; `None`
-    // after a `restore`, which may have changed them.
+    // The fill color, text alignment and font last set, to skip repeats;
+    // `None` after a `restore`, which may have changed them.
     let mut fill: Option<Role> = None;
     let mut align: Option<Align> = None;
+    let mut current_font: Option<Option<(u32, f64)>> = Some(None);
     for item in &scene.items {
         match item {
             Item::Fill { rect, role } => {
@@ -111,12 +118,37 @@ pub fn painter(scene: &Scene, palette: &Palette) -> Painter {
                     .line_width(*width as f32)
                     .stroke_rect(bounds(&inset));
             }
+            Item::Strokes {
+                role,
+                width,
+                dash,
+                segments,
+            } => {
+                p = p
+                    .stroke_style(palette.color(*role))
+                    .line_width(*width as f32);
+                if !dash.is_empty() {
+                    let pattern: Vec<Points> = dash.iter().map(|d| Points(*d as f32)).collect();
+                    p = p.line_dash(&pattern);
+                }
+                p = p.begin_path();
+                for [x0, y0, x1, y1] in segments {
+                    p = p
+                        .move_to(*x0 as f32, *y0 as f32)
+                        .line_to(*x1 as f32, *y1 as f32);
+                }
+                p = p.stroke();
+                if !dash.is_empty() {
+                    p = p.line_dash(&[]);
+                }
+            }
             Item::Text {
                 text,
                 x,
                 y,
                 align: a,
                 role,
+                font: f,
             } => {
                 if fill != Some(*role) {
                     p = p.fill_style(palette.color(*role));
@@ -124,21 +156,37 @@ pub fn painter(scene: &Scene, palette: &Palette) -> Painter {
                 }
                 if align != Some(*a) {
                     p = p.text_align(match a {
-                        Align::Left => CanvasTextAlign::Left,
+                        Align::Left | Align::Fill => CanvasTextAlign::Left,
                         Align::Center => CanvasTextAlign::Center,
                         Align::Right => CanvasTextAlign::Right,
                     });
                     align = Some(*a);
+                }
+                if current_font != Some(*f) {
+                    p = match f {
+                        Some((key, size)) => p.font(&font(*key, *size)),
+                        None => p.font(CELL_FONT),
+                    };
+                    current_font = Some(*f);
                 }
                 p = p.fill_text(text, *x as f32, *y as f32);
             }
             Item::PushClip(rect) => {
                 p = p.save().begin_path().rect(bounds(rect)).clip();
             }
+            Item::PushRotate { x, y, degrees } => {
+                // The canvas turns clockwise; Excel's angles go the other way.
+                p = p
+                    .save()
+                    .translate(*x as f32, *y as f32)
+                    .rotate(Radians(-(degrees.to_radians() as f32)))
+                    .translate(-*x as f32, -*y as f32);
+            }
             Item::PopClip => {
                 p = p.restore();
                 fill = None;
                 align = None;
+                current_font = None;
             }
         }
     }

@@ -709,8 +709,54 @@ fn general_text(value: f64) -> String {
     }
 }
 
+/// `value` in General in at most `chars` characters, as Excel shows a
+/// General number in a column too narrow for it: fewer decimals, else
+/// scientific with fewer digits. `None` when nothing fits (`####`).
+pub fn general_fit(value: f64, chars: usize) -> Option<String> {
+    let full = general_text(value);
+    if full.chars().count() <= chars {
+        return Some(full);
+    }
+    let abs = value.abs();
+    let sign = if value < 0.0 { "-" } else { "" };
+    if (1e-9..1e11).contains(&abs) {
+        let (digits, point) = decimal(abs);
+        let int_digits = usize::try_from(point.max(1)).unwrap_or(1);
+        // Room for the sign, the integer digits and the point.
+        let used = sign.len() + int_digits + 1;
+        if chars > used {
+            let (int, frac) = round_to(&digits, point, chars - used);
+            let frac = frac.trim_end_matches('0');
+            let int = if int.is_empty() { "0" } else { int.as_str() };
+            let text = if frac.is_empty() {
+                format!("{sign}{int}")
+            } else {
+                format!("{sign}{int}.{frac}")
+            };
+            if text.chars().count() <= chars && text.trim_start_matches('-') != "0" {
+                return Some(text);
+            }
+        }
+        if abs >= 1.0 {
+            let (int, _) = round_to(&digits, point, 0);
+            let text = format!("{sign}{int}");
+            if text.len() <= chars {
+                return Some(text);
+            }
+        }
+    }
+    (0..=5)
+        .rev()
+        .map(|d| scientific_with(value, d))
+        .find(|t| t.chars().count() <= chars)
+}
+
 fn scientific_general(value: f64) -> String {
-    let s = format!("{:.5e}", value.abs());
+    scientific_with(value, 5)
+}
+
+fn scientific_with(value: f64, decimals: usize) -> String {
+    let s = format!("{:.*e}", decimals, value.abs());
     let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let mantissa = if mantissa.contains('.') {
@@ -1366,6 +1412,15 @@ mod tests {
 
     fn f(code: &str, v: f64) -> String {
         NumberFormat::parse(code).format_number(v).text
+    }
+
+    #[test]
+    fn general_fits_narrow_columns() {
+        assert_eq!(general_fit(1234.5678, 7).as_deref(), Some("1234.57"));
+        assert_eq!(general_fit(1234.5678, 4).as_deref(), Some("1235"));
+        assert_eq!(general_fit(123_456_789.0, 7).as_deref(), Some("1.2E+08"));
+        assert_eq!(general_fit(-0.123456, 5).as_deref(), Some("-0.12"));
+        assert_eq!(general_fit(1234.5678, 3), None);
     }
 
     #[test]

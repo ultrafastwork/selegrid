@@ -20,6 +20,7 @@ pub mod document;
 pub mod editing;
 pub mod files;
 pub mod grid;
+pub mod looks;
 pub mod model;
 pub mod paint;
 pub mod startup;

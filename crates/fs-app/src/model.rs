@@ -2,19 +2,24 @@
 //! in [`crate::grid`] only forwards events here, so all of this is tested
 //! without a window.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use fs_calc::style::FormatChange;
 use fs_calc::{Engine, MAX_COLS, MAX_ROWS, ValueKind};
-use fs_core::command::{SetColumnWidths, SetFrozenPanes, SetRowHeights};
+use fs_core::command::{SetAutoRowHeights, SetColumnWidths, SetFrozenPanes, SetRowHeights};
+use fs_core::format::{FormatCells, Formatting};
 use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, Command, History, RecalcJob, Selection, Workbook,
 };
 use fs_render::scene::{
-    self, Align, Block, CELL_PADDING, CellSource, CellText, RefOutline, ResizeGuide, Scene,
-    SelectionView,
+    self, Align, Block, CELL_PADDING, CellSource, CellText, Decor, RefOutline, ResizeGuide, Scene,
+    SelectionView, TextLook,
 };
+
+use crate::looks::{CellStyle, Looks};
 
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
@@ -35,6 +40,10 @@ pub const HEADER_HEIGHT: f64 = 20.0;
 /// each is a separate size in the engine and the file.
 pub const MAX_LINES_PER_RESIZE: u64 = 1000;
 
+/// The most rows a format change fits to their text; past it (formatting
+/// whole columns of a big sheet) the rest keep their height, to stay quick.
+pub const MAX_REFIT_ROWS: usize = 10_000;
+
 /// How close (points) to the view's bottom or right edge a drag starts to
 /// scroll, besides past it.
 const AUTO_SCROLL_EDGE: f64 = 2.0;
@@ -43,11 +52,19 @@ const AUTO_SCROLL_EDGE: f64 = 2.0;
 pub type Measure = fn(font: &str, text: &str) -> f64;
 
 /// The cells of one sheet as the grid draws them.
-struct SheetCells<'a> {
-    engine: &'a dyn Engine,
-    sheet: u32,
-    widths: &'a mut TextWidthCache,
-    measure: Measure,
+pub(crate) struct SheetCells<'a> {
+    pub(crate) engine: &'a dyn Engine,
+    pub(crate) sheet: u32,
+    pub(crate) widths: &'a mut TextWidthCache,
+    pub(crate) measure: Measure,
+    pub(crate) looks: &'a RefCell<Looks>,
+}
+
+impl SheetCells<'_> {
+    fn style(&self, row: u32, col: u32) -> CellStyle {
+        let index = self.engine.style_index(self.sheet, row, col);
+        self.looks.borrow_mut().get(self.engine, index)
+    }
 }
 
 impl CellSource for SheetCells<'_> {
@@ -56,10 +73,26 @@ impl CellSource for SheetCells<'_> {
         if kind == ValueKind::Empty {
             return None;
         }
-        let text = self.engine.display_value(self.sheet, row, col).ok()?;
+        let shown = self.engine.display(self.sheet, row, col).ok()?;
+        let style = self.style(row, col);
+        let mut look = style.text;
+        if shown.color.is_some() {
+            look.color = shown.color;
+        }
+        let text = if shown.hashes {
+            // Can't be shown in its format: the cell fills with #.
+            "#".repeat(64)
+        } else if look.wrap {
+            shown.text
+        } else {
+            one_line(shown.text)
+        };
         Some(CellText {
-            text: one_line(text),
-            align: default_align(kind),
+            text,
+            align: style.align.unwrap_or_else(|| default_align(kind)),
+            look,
+            number: kind == ValueKind::Number || shown.hashes,
+            fill: shown.fill,
         })
     }
 
@@ -67,9 +100,32 @@ impl CellSource for SheetCells<'_> {
         self.engine.is_blank(self.sheet, row, col).unwrap_or(true)
     }
 
-    fn text_width(&mut self, text: &str) -> f64 {
+    fn text_width(&mut self, text: &str, look: &TextLook) -> f64 {
         let measure = self.measure;
-        self.widths.width(CELL_FONT, text, measure)
+        let mut looks = self.looks.borrow_mut();
+        let font = looks.css(look.font, look.size);
+        self.widths.width(font, text, measure)
+    }
+
+    fn decor(&self, row: u32, col: u32) -> Decor {
+        self.style(row, col).decor
+    }
+
+    fn merges(&self) -> Vec<Block> {
+        self.engine
+            .merged_areas(self.sheet)
+            .into_iter()
+            .map(|a| Block {
+                top: a.top,
+                left: a.left,
+                bottom: a.bottom,
+                right: a.right,
+            })
+            .collect()
+    }
+
+    fn fit_number(&mut self, row: u32, col: u32, chars: usize) -> Option<String> {
+        self.engine.general_fit(self.sheet, row, col, chars)
     }
 }
 
@@ -189,6 +245,8 @@ pub struct GridModel {
     pub message: Option<String>,
     widths: TextWidthCache,
     pub(crate) measure: Measure,
+    /// How each format index is drawn.
+    pub(crate) looks: RefCell<Looks>,
     pub stats: Option<DrawStats>,
     /// The cell being edited, if any.
     pub editor: Option<CellEditor>,
@@ -199,6 +257,9 @@ pub struct GridModel {
     pub hide_editor: bool,
     /// The column Tab started from, where Enter goes back to.
     pub(crate) tab_origin: Option<u32>,
+    /// Typing whose wrap and row height wait for the recalculation it
+    /// started: the cell, and whether the text had line breaks.
+    pub(crate) pending_fit: Option<(CellRef, bool)>,
     /// Input held while the engine recalculates.
     pub(crate) queue: VecDeque<Input>,
     /// A recalculation for the view to run on a worker thread.
@@ -237,7 +298,9 @@ impl GridModel {
     /// The grid of `sheet`, scrolled to the top left, A1 selected.
     pub fn new(workbook: Workbook, sheet: u32, measure: Measure) -> Self {
         let layout = layout_of(workbook.engine(), sheet);
+        let looks = RefCell::new(Looks::new(workbook.engine()));
         Self {
+            looks,
             workbook,
             history: History::new(),
             sheet,
@@ -260,6 +323,7 @@ impl GridModel {
             push: 0,
             hide_editor: false,
             tab_origin: None,
+            pending_fit: None,
             queue: VecDeque::new(),
             job: None,
             calc_since: None,
@@ -374,6 +438,7 @@ impl GridModel {
             sheet: self.sheet,
             widths: &mut self.widths,
             measure: self.measure,
+            looks: &self.looks,
         };
         let scene = scene::build(&self.layout, &viewport, &mut cells, &selection, self.guide);
         self.viewport.header_width = scene.header_width;
@@ -559,6 +624,8 @@ impl GridModel {
                 } else {
                     self.selection.select_cell(cell);
                 }
+                let merges = self.workbook.merges(self.sheet);
+                self.selection.fit_merges(&merges);
                 self.drag = Some(Drag::Select);
             }
             Hit::Nothing => {}
@@ -637,6 +704,8 @@ impl GridModel {
     fn extend_to_pointer(&mut self) {
         let (row, col) = self.cell_at_pointer();
         self.selection.extend_to(CellRef { row, col });
+        let merges = self.workbook.merges(self.sheet);
+        self.selection.fit_merges(&merges);
     }
 
     /// The cell a drag reaches at the pointer.
@@ -781,13 +850,13 @@ impl GridModel {
         )));
     }
 
-    /// Double-click on a row edge: back to the default height (cells hold
-    /// one line of the default font until formatting comes in M4).
+    /// Double-click on a row edge: each target row as tall as its text
+    /// (its tallest font, its wrapped lines).
     pub fn autofit_rows(&mut self, row: u32) {
         let heights = self
             .row_targets(row)
             .into_iter()
-            .map(|r| (r, DEFAULT_ROW_HEIGHT_PT))
+            .map(|r| (r, row_points_to_pt(self.fit_height(r))))
             .collect();
         self.run(Box::new(SetRowHeights::new(
             self.sheet,
@@ -798,21 +867,35 @@ impl GridModel {
 
     /// The width (points) that fits every value of column `col`, or `None`
     /// when it has none. Only the texts that could be the widest are
-    /// measured.
+    /// measured. Merged cells don't count, as in Excel.
     pub fn fit_width(&self, col: u32) -> Option<f64> {
         let (last_row, last_col) = self.workbook.used_extent(self.sheet)?;
         if col > last_col {
             return None;
         }
         let engine = self.workbook.engine();
-        let mut texts: Vec<(f64, String)> = Vec::new();
+        let merges = self.workbook.merges(self.sheet);
+        // (upper bound, text, look) of each value.
+        let mut texts: Vec<(f64, String, TextLook)> = Vec::new();
+        let mut looks = self.looks.borrow_mut();
         for row in 1..=last_row {
-            if engine.is_blank(self.sheet, row, col).unwrap_or(true) {
+            if engine.is_blank(self.sheet, row, col).unwrap_or(true)
+                || merges.iter().any(|m| m.contains(CellRef { row, col }))
+            {
                 continue;
             }
+            let look = looks
+                .get(engine, engine.style_index(self.sheet, row, col))
+                .text;
             match engine.display_value(self.sheet, row, col) {
                 Ok(text) if !text.is_empty() => {
-                    texts.push((scene::width_upper_bound(&text), text));
+                    // The bound is for the default font; others scale by
+                    // size and are measured (bold may be wider).
+                    let scale = look.size / scene::DEFAULT_FONT_SIZE;
+                    let bound = scene::width_upper_bound(&text)
+                        * scale
+                        * if look.font == 0 { 1.0 } else { 1.2 };
+                    texts.push((bound + look.indent, text, look));
                 }
                 _ => {}
             }
@@ -822,14 +905,165 @@ impl GridModel {
         }
         texts.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut widest = 0.0_f64;
-        for (bound, text) in &texts {
+        for (bound, text, look) in &texts {
             if *bound <= widest {
                 break;
             }
-            widest = widest.max((self.measure)(CELL_FONT, text));
+            let font = looks.css(look.font, look.size).to_owned();
+            widest = widest.max((self.measure)(&font, text) + look.indent);
         }
         // The text, its padding on both sides and the gridline.
         Some((widest + 2.0 * CELL_PADDING + 1.0).ceil())
+    }
+
+    /// The height (points) row `row`'s cells need: the tallest font, and
+    /// wrapped text's lines; at least the default.
+    pub fn fit_height(&self, row: u32) -> f64 {
+        let engine = self.workbook.engine();
+        let mut need = row_pt_to_points(DEFAULT_ROW_HEIGHT_PT);
+        let area = fs_calc::CellArea {
+            top: row,
+            left: 1,
+            bottom: row,
+            right: MAX_COLS,
+        };
+        let Ok(cells) = engine.existing_cells(self.sheet, area) else {
+            return need;
+        };
+        let merges = self.workbook.merges(self.sheet);
+        let mut looks = self.looks.borrow_mut();
+        for (r, c, s) in cells {
+            if merges
+                .iter()
+                .any(|m| m.contains(CellRef { row: r, col: c }))
+            {
+                continue;
+            }
+            let look = looks.get(engine, s).text;
+            let mut lines = 1;
+            let blank = engine.is_blank(self.sheet, r, c).unwrap_or(true);
+            if look.wrap && !blank {
+                if let Ok(text) = engine.display_value(self.sheet, r, c) {
+                    let room = self.layout.cols.size(c) - 2.0 * CELL_PADDING - look.indent;
+                    let font = looks.css(look.font, look.size).to_owned();
+                    let measure = self.measure;
+                    lines =
+                        scene::wrap_lines(&text, room.max(1.0), &mut |t| measure(&font, t)).len();
+                }
+            } else if blank && s == 0 {
+                continue;
+            }
+            need = need.max(scene::line_height(look.size) * lines as f64);
+        }
+        need.min(row_pt_to_points(MAX_ROW_HEIGHT_PT))
+    }
+
+    /// Fits the rows among `rows` that have no height of their own to
+    /// their text, as part of the last edit (undone with it).
+    pub fn refit_rows(&mut self, rows: impl IntoIterator<Item = u32>) {
+        let custom: Vec<u32> = self
+            .workbook
+            .engine()
+            .custom_row_heights(self.sheet)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        let auto = self.workbook.engine().auto_row_heights(self.sheet);
+        let default = row_pt_to_points(DEFAULT_ROW_HEIGHT_PT);
+        let mut changes = Vec::new();
+        for row in rows {
+            if custom.binary_search(&row).is_ok() {
+                continue;
+            }
+            let now = auto
+                .binary_search_by_key(&row, |&(r, _)| r)
+                .ok()
+                .map(|at| auto[at].1);
+            let fit = self.fit_height(row);
+            let want = ((fit - default).abs() > 0.01).then(|| row_points_to_pt(fit));
+            let same = match (now, want) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            };
+            if !same {
+                changes.push((row, want));
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        let command = Box::new(SetAutoRowHeights::new(self.sheet, changes));
+        if let Err(err) = self.history.attach(&mut self.workbook, command) {
+            self.message = Some(format!("Row Height failed: {err}"));
+        }
+        self.reload_layout();
+    }
+
+    /// The rows a format of the selection may change the height of (rows
+    /// with cells, at most [`MAX_REFIT_ROWS`]).
+    fn format_rows(&self) -> Vec<u32> {
+        let mut rows = BTreeSet::new();
+        for r in self.selection.ranges() {
+            if u64::from(r.bottom - r.top) < MAX_REFIT_ROWS as u64 && !r.is_whole_cols() {
+                rows.extend(r.top..=r.bottom);
+            } else {
+                let area = fs_calc::CellArea {
+                    top: r.top,
+                    left: r.left,
+                    bottom: r.bottom,
+                    right: r.right,
+                };
+                if let Ok(cells) = self.workbook.engine().existing_cells(self.sheet, area) {
+                    rows.extend(cells.into_iter().map(|(row, _, _)| row));
+                }
+            }
+            if rows.len() >= MAX_REFIT_ROWS {
+                break;
+            }
+        }
+        rows.into_iter().take(MAX_REFIT_ROWS).collect()
+    }
+
+    /// Formats the selection (a toolbar button or shortcut); rows without
+    /// a height of their own then fit their text when the change can
+    /// alter it.
+    pub fn format(&mut self, formatting: Formatting) {
+        if self.workbook.is_calculating() {
+            self.message = Some("The workbook is recalculating; try again in a moment.".to_owned());
+            return;
+        }
+        let refit = match &formatting {
+            Formatting::Change(change) => matches!(
+                change,
+                FormatChange::FontName(_)
+                    | FormatChange::FontSize(_)
+                    | FormatChange::Wrap(_)
+                    | FormatChange::Rotation(_)
+                    | FormatChange::NamedStyle(_)
+                    | FormatChange::Clear
+            ),
+            Formatting::Paste { .. } => true,
+            Formatting::Borders(_) => false,
+        };
+        let before = self.history.changes();
+        self.run(Box::new(FormatCells::new(
+            self.sheet,
+            self.selection.ranges().to_vec(),
+            formatting,
+        )));
+        if refit && self.history.changes() != before && self.message.is_none() {
+            let rows = self.format_rows();
+            self.refit_rows(rows);
+        }
+    }
+
+    /// The format of the active cell, for the toolbar's state.
+    pub fn active_look(&self) -> fs_calc::style::CellLook {
+        let a = self.selection.active();
+        let engine = self.workbook.engine();
+        engine.style_look(engine.style_index(self.sheet, a.row, a.col))
     }
 
     // ----- Keyboard ------------------------------------------------------
@@ -982,6 +1216,10 @@ pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
         row_pt_to_points(DEFAULT_ROW_HEIGHT_PT),
         column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS),
     );
+    // Heights Excel fitted to the text first; the user's own win.
+    for (row, pt) in engine.auto_row_heights(sheet) {
+        layout.rows.set_size(row, row_pt_to_points(pt));
+    }
     match engine.custom_row_heights(sheet) {
         Ok(rows) => {
             for (row, pt) in rows {
@@ -1034,6 +1272,30 @@ mod tests {
 
     fn c(row: u32, col: u32) -> CellRef {
         CellRef { row, col }
+    }
+
+    #[test]
+    fn bigger_fonts_grow_the_row_and_undo_with_it() {
+        let mut m = model(&[(2, 2, "big")]);
+        let default = m.layout.rows.size(2);
+        m.selection.select_cell(c(2, 2));
+        m.format(Formatting::Change(FormatChange::FontSize(20.0)));
+        assert!(m.message.is_none(), "{:?}", m.message);
+        let grown = m.layout.rows.size(2);
+        assert_eq!(grown, scene::line_height(20.0 * 4.0 / 3.0));
+        assert!(grown > default);
+        // The text is drawn in the bigger font.
+        let scene = m.scene();
+        let big = scene.items.iter().any(|i| {
+            matches!(i, scene::Item::Text { text, font: Some((_, size)), .. }
+                if text == "big" && (*size - 20.0 * 4.0 / 3.0).abs() < 1e-9)
+        });
+        assert!(big);
+        // One undo takes back the format and the height.
+        m.undo();
+        assert_eq!(m.layout.rows.size(2), default);
+        m.redo();
+        assert_eq!(m.layout.rows.size(2), grown);
     }
 
     #[test]

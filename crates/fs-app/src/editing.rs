@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fs_calc::CellArea;
+use fs_calc::style::FormatChange;
+use fs_core::format::{FormatCells, Formatting};
 use fs_io::FileFormat;
 
 use crate::document::{Handoff, OpenedFile, WriteTarget};
@@ -412,6 +414,9 @@ impl GridModel {
             self.exported(exported);
         }
         self.recalculated(outcome);
+        if let Some((cell, breaks)) = self.pending_fit.take() {
+            self.after_typing(cell, breaks);
+        }
         if let Some(file) = self.pending_open.take() {
             // Input typed for the old workbook goes with it.
             self.queue.clear();
@@ -585,9 +590,14 @@ impl GridModel {
                 .engine()
                 .content(self.sheet, cell.row, cell.col);
             if current.as_deref() != Ok(input.as_str()) {
+                let breaks = input.contains('\n');
+                let before = self.history.changes();
                 self.run(Box::new(SetCells::typing(
                     self.sheet, cell.row, cell.col, input,
                 )));
+                if self.history.changes() != before {
+                    self.after_typing(cell, breaks);
+                }
             }
         }
         match how {
@@ -595,10 +605,11 @@ impl GridModel {
             Commit::Arrow(dir, shift) => {
                 self.tab_origin = None;
                 let (rows, cols) = step_of(dir);
+                let merges = self.workbook.merges(self.sheet);
                 if shift {
-                    self.selection.extend_by(rows, cols);
+                    self.selection.extend_by_in(rows, cols, &merges);
                 } else {
-                    self.selection.move_by(rows, cols);
+                    self.selection.move_by_in(rows, cols, &merges);
                 }
             }
             Commit::Fill | Commit::Stay => {}
@@ -610,6 +621,34 @@ impl GridModel {
         };
         self.reveal(target);
         true
+    }
+
+    /// After typing into `cell`: text with line breaks (Alt+Enter) turns
+    /// Wrap Text on, as in Excel, and the row fits its text unless it has
+    /// a height of its own. Both are undone with the typing.
+    pub(crate) fn after_typing(&mut self, cell: CellRef, breaks: bool) {
+        if self.workbook.is_calculating() {
+            self.pending_fit = Some((cell, breaks));
+            return;
+        }
+        if breaks {
+            let engine = self.workbook.engine();
+            let wraps = engine
+                .style_look(engine.style_index(self.sheet, cell.row, cell.col))
+                .alignment
+                .wrap;
+            if !wraps {
+                let wrap = FormatCells::new(
+                    self.sheet,
+                    vec![CellRange::cell(cell)],
+                    Formatting::Change(FormatChange::Wrap(true)),
+                );
+                if let Err(err) = self.history.attach(&mut self.workbook, Box::new(wrap)) {
+                    self.message = Some(format!("Wrap Text failed: {err}"));
+                }
+            }
+        }
+        self.refit_rows([cell.row]);
     }
 
     /// Ctrl+Enter: `input`, written for `from`, in every selected cell,
@@ -670,12 +709,15 @@ impl GridModel {
                 if let Some(col) = self.tab_origin.take() {
                     let row = (active.row + 1).min(fs_calc::MAX_ROWS);
                     self.selection.select_cell(CellRef { row, col });
+                    let merges = self.workbook.merges(self.sheet);
+                    self.selection.fit_merges(&merges);
                     return;
                 }
             }
             _ => self.tab_origin = None,
         }
-        self.selection.advance(step);
+        let merges = self.workbook.merges(self.sheet);
+        self.selection.advance_in(step, &merges);
     }
 
     /// Delete: clears the contents of the selected cells.
@@ -1261,6 +1303,24 @@ mod tests {
         edit(&mut m, EditKey::Commit(Advance::Up));
         m.input(Input::Key(GridKey::Advance(Advance::Up), Mods::default()));
         assert_eq!(m.selection.active(), c(1, 1));
+    }
+
+    #[test]
+    fn typed_line_breaks_turn_on_wrap() {
+        let mut m = model(&[]);
+        let one_line = m.layout.rows.size(1);
+        typed(&mut m, "one");
+        edit(&mut m, EditKey::NewLine);
+        typed(&mut m, "two");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        m.selection.select_cell(c(1, 1));
+        assert!(m.active_look().alignment.wrap);
+        assert_eq!(m.layout.rows.size(1), 2.0 * one_line);
+        // One undo takes back the text, the wrap and the height.
+        m.undo();
+        assert!(!m.active_look().alignment.wrap);
+        assert_eq!(m.layout.rows.size(1), one_line);
     }
 
     #[test]
