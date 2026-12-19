@@ -10,17 +10,21 @@ use std::time::Instant;
 
 use fs_calc::IronCalcEngine;
 use nsh_base::theme;
+use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::{quit, window as app_window};
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 
 pub mod bench;
 pub mod document;
 pub mod editing;
+pub mod files;
 pub mod grid;
 pub mod model;
 pub mod paint;
 pub mod startup;
 
+use files::Files;
 use fs_core::Workbook;
 use grid::Grid;
 use model::GridModel;
@@ -53,6 +57,27 @@ pub fn bench_startup_into(path: PathBuf) {
 /// Asks the app to run the scroll benchmark, then quit.
 pub fn bench_scrolling(bench: bench::ScrollBench) {
     let _ = SCROLL_BENCH.set(bench);
+}
+
+/// The file named on the command line (double-click in Explorer).
+static FILE_ARG: OnceLock<PathBuf> = OnceLock::new();
+
+/// Asks the app to open `path` once it shows.
+pub fn open_at_start(path: PathBuf) {
+    let _ = FILE_ARG.set(path);
+}
+
+/// Binds an app-wide shortcut: in text boxes too, ahead of their own use.
+fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
+    on_key_with(
+        keystroke,
+        KeyOptions {
+            when: When::Always,
+            over_focused: OverFocused::Always,
+            ..KeyOptions::default()
+        },
+        move |_| handler(),
+    );
 }
 
 /// The workbook the window opens with: an empty one, or the benchmark's
@@ -114,9 +139,20 @@ pub fn App() -> impl IntoElement {
         0,
         grid::measure,
     ));
+    let files = Files::new(grid);
+    let benchmarking = STARTUP_BENCH.get().is_some() || SCROLL_BENCH.get().is_some();
+
+    // Excel's file shortcuts.
+    shortcut("ctrl+n", move || files.new_workbook());
+    shortcut("ctrl+o", move || files.open(None));
+    shortcut("ctrl+f12", move || files.open(None));
+    shortcut("ctrl+s", move || files.save(false));
+    shortcut("shift+f12", move || files.save(false));
+    shortcut("f12", move || files.save(true));
 
     // Time to the first frame (for `--startup-bench`), then the scroll
-    // benchmark if asked.
+    // benchmark if asked, else the files (recent, AutoRecover, the one on
+    // the command line).
     let frame_task = stored(None::<Spawned<()>>);
     frame_task.replace(Some(request_animation_frame(move |at| {
         // The grid takes the keys from the start, as Excel's does.
@@ -135,24 +171,55 @@ pub fn App() -> impl IntoElement {
         if let Some(b) = SCROLL_BENCH.get() {
             bench::run(grid, b.clone(), bench_header.clone());
         }
+        if !benchmarking {
+            files.start(FILE_ARG.get().cloned());
+        }
     })));
 
-    app_window().id("main").title(APP_TITLE).content(move || {
-        view()
-            .flex_1()
-            .flex_col()
-            .bg(move || theme().background)
-            .text_color(move || theme().foreground)
-            .child(toolbar(grid))
-            .child(grid.formula_bar())
-            .child(grid.view())
-            .child(status_bar(grid))
-    })
+    // The close button and Alt+F4 ask about unsaved changes first (the
+    // benchmarks just close).
+    let mut attributes = WindowAttributes::default();
+    attributes.close_on_press = Some(benchmarking);
+    app_window()
+        .id("main")
+        .title(move || grid.read(|m| m.title()))
+        .attributes(attributes)
+        .on_close_press(move |reason| files.close_pressed(reason))
+        .content(move || {
+            view()
+                .flex_1()
+                .flex_col()
+                .bg(move || theme().background)
+                .text_color(move || theme().foreground)
+                .on_file_drop(move |e: &FileDropEvent| {
+                    if let Some(path) = e.uris.first().and_then(|u| files::path_of_file_url(u)) {
+                        files.open(Some(path));
+                    }
+                })
+                .child(toolbar(grid, files))
+                .child(grid.formula_bar())
+                .child(grid.view())
+                .child(status_bar(grid))
+        })
 }
 
-/// The strip above the grid: for now, Freeze Panes.
-fn toolbar(grid: Grid) -> impl IntoElement {
-    let label = move || {
+/// A toolbar button.
+fn button(
+    label: impl Fn() -> &'static str + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .px_3()
+        .py_1()
+        .rounded(px(4.0))
+        .hover(|s| s.bg(theme().accent))
+        .on_press(on_press)
+        .child(text(move || SharedString::from(label())).text_sm())
+}
+
+/// The strip above the grid: the File menu and Freeze Panes.
+fn toolbar(grid: Grid, files: Files) -> impl IntoElement {
+    let freeze = move || {
         if grid.read(|m| m.is_frozen()) {
             "Unfreeze Panes"
         } else {
@@ -167,18 +234,11 @@ fn toolbar(grid: Grid) -> impl IntoElement {
         .gap_2()
         .border_b(px(1.0))
         .border_color(move || theme().border)
-        .child(
-            view()
-                .px_3()
-                .py_1()
-                .rounded(px(4.0))
-                .hover(|s| s.bg(theme().accent))
-                .on_press(move || {
-                    grid.send(editing::Input::ToggleFreeze);
-                    grid.focus.focus();
-                })
-                .child(text(move || SharedString::from(label())).text_sm()),
-        )
+        .child(button(|| "File", move || files.menu()))
+        .child(button(freeze, move || {
+            grid.send(editing::Input::ToggleFreeze);
+            grid.focus.focus();
+        }))
 }
 
 /// The strip below the grid: the active cell, End mode, messages.

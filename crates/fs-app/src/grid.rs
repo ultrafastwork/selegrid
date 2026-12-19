@@ -4,11 +4,15 @@
 //! the keyboard focus, runs recalculations on a worker thread and shows the
 //! model's dialogs.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
 use fs_core::navigation::{Direction, NavKey};
 use fs_core::{Advance, EditMode, RecalcJob};
+use fs_io::recovery::{RecoveryInfo, RecoveryStore};
+
+use crate::document::{FileTask, WriteTarget};
 use nsh_base::{alert_dialog, theme};
 use nsh_core::ScrollbarSetting;
 use nsh_core::element::input;
@@ -52,6 +56,11 @@ pub struct Grid {
     /// The dialogs shown one after another.
     alerts: Stored<Option<Spawned<()>>>,
     alert_open: Stored<bool>,
+    /// Where AutoRecover copies go (made at startup, off the UI thread).
+    pub recovery: Stored<Option<Arc<RecoveryStore>>>,
+    /// File writes running on worker threads, and how many.
+    writes: Stored<Vec<Spawned<()>>>,
+    writes_running: Stored<u32>,
     /// The owner the grid was made under. Tasks start under it: an input
     /// handler may run under a key binding that ends with the edit, and
     /// its owner would cancel them.
@@ -191,8 +200,79 @@ impl Grid {
             hint: stored(None),
             alerts: stored(None),
             alert_open: stored(false),
+            recovery: stored(None),
+            writes: stored(Vec::new()),
+            writes_running: stored(0),
             owner: Owner::current(),
         }
+    }
+
+    /// Runs `future` under the grid's owner: it lives as long as the grid,
+    /// whatever handler starts it, until the returned handle is dropped.
+    pub fn spawn_task(self, future: impl Future<Output = ()> + 'static) -> Spawned<()> {
+        self.owner.run(|| spawn(future))
+    }
+
+    /// Writes an export on a worker thread (the file, or the AutoRecover
+    /// copy), then tells the model how it went. A saved file makes the
+    /// AutoRecover copy needless.
+    fn write(self, task: FileTask) {
+        let FileTask {
+            target,
+            format,
+            bytes,
+            kept,
+            changes,
+        } = task;
+        let recovery = self.recovery.with(|r| r.clone());
+        let info = self.model.with(|m| RecoveryInfo {
+            name: m.doc.name.clone(),
+            path: m.doc.path.clone(),
+            saved_at: fs_io::recovery::now(),
+        });
+        let grid = self;
+        let job_target = target.clone();
+        let task = self.spawn_task(async move {
+            let written = blocking(move || match &job_target {
+                WriteTarget::File(path) => {
+                    let result = fs_io::write_file(path, format, bytes, Some(&kept));
+                    if result.is_ok()
+                        && let Some(store) = &recovery
+                    {
+                        store.clear();
+                    }
+                    result
+                }
+                WriteTarget::Recovery => match &recovery {
+                    Some(store) => {
+                        let bytes = match kept.merge_into(bytes) {
+                            Ok(bytes) => bytes,
+                            Err(why) => return Err(why),
+                        };
+                        store.save(&bytes, &info).map_err(|e| e.to_string())
+                    }
+                    None => Err("no AutoRecover folder".to_owned()),
+                },
+            })
+            .await;
+            let result = written.unwrap_or_else(|err| Err(format!("the save stopped: {err}")));
+            grid.update(|m| {
+                m.input(Input::Written {
+                    target,
+                    format,
+                    result,
+                    changes,
+                });
+            });
+            grid.writes_running.with(|n| *n = n.saturating_sub(1));
+        });
+        self.writes.with(|tasks| {
+            if self.writes_running.with(|n| *n == 0) {
+                tasks.clear();
+            }
+            tasks.push(task);
+        });
+        self.writes_running.with(|n| *n += 1);
     }
 
     /// Changes the model and draws again, then follows up: a recalculation
@@ -235,6 +315,9 @@ impl Grid {
             && let Some(job) = self.model.with(|m| m.take_job())
         {
             self.run_recalc(job);
+        }
+        if let Some(task) = self.model.with(|m| m.take_file_task()) {
+            self.write(task);
         }
         let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
             Some(e) if !m.hide_editor => {

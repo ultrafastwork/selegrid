@@ -259,9 +259,9 @@ impl GridModel {
         let exporter = fs_io::exporter(format, self.sheet);
         self.freeze_view();
         let Some(job) = self.workbook.start_export(Box::new(exporter)) else {
-            self.save_state = SaveState::Done(Err(
-                "The workbook is busy; try saving again in a moment.".to_owned(),
-            ));
+            let busy = Err("The workbook is busy; try saving again in a moment.".to_owned());
+            let changes = self.history.changes();
+            self.written(&target, format, busy, changes);
             return;
         };
         self.exporting = Some(Exporting {

@@ -17,6 +17,9 @@ pub struct Options {
     pub scroll_bench: Option<ScrollBench>,
     /// `--window-size WxH`: the window's size in points (default 1200x800).
     pub window_size: Option<(i32, i32)>,
+    /// A file to open (what Explorer passes when a file is opened with
+    /// the app).
+    pub file: Option<PathBuf>,
 }
 
 /// Reads the options from `args` (without the program name). Unknown
@@ -52,7 +55,11 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
                 cols = number("--bench-cols", value("--bench-cols")?, fs_calc::MAX_COLS)?
             }
             Some("--window-size") => window = Some(parse_size(&value("--window-size")?)?),
-            _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
+            Some(flag) if flag.starts_with("--") => {
+                return Err(format!("unknown argument {flag}"));
+            }
+            _ if options.file.is_none() => options.file = Some(PathBuf::from(arg)),
+            _ => return Err(format!("unexpected argument {}", arg.to_string_lossy())),
         }
     }
     if let Some(bench) = &mut options.scroll_bench {
@@ -108,6 +115,15 @@ mod tests {
         );
         assert!(parse_args(args(&["--startup-bench"])).is_err());
         assert!(parse_args(args(&["--nope"])).is_err());
+    }
+
+    #[test]
+    fn parses_a_file_to_open() {
+        assert_eq!(
+            parse_args(args(&[r"C:\a b\Budget.xlsx"])).map(|o| o.file),
+            Ok(Some(PathBuf::from(r"C:\a b\Budget.xlsx")))
+        );
+        assert!(parse_args(args(&["a.xlsx", "b.xlsx"])).is_err());
     }
 
     #[test]
