@@ -12,7 +12,7 @@ use fs_calc::CellArea;
 use fs_io::FileFormat;
 
 use crate::document::{Handoff, OpenedFile, WriteTarget};
-use fs_core::navigation::Direction;
+use fs_core::navigation::{Direction, NavKey};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
 };
@@ -256,7 +256,14 @@ impl GridModel {
                 self.auto_scroll(dt);
             }
             Input::Key(key, mods) => {
-                self.key(key, mods);
+                if self.editor.is_some() {
+                    // Pressed on the grid while input waited, before the
+                    // typing ahead of it had opened the editor (replay):
+                    // it acts on the edit, as it would have.
+                    self.key_while_editing(key, mods);
+                } else {
+                    self.key(key, mods);
+                }
             }
             Input::ToggleFreeze => self.toggle_freeze(),
             Input::Type(text) => self.type_text(&text),
@@ -308,6 +315,44 @@ impl GridModel {
                 self.replay_queue();
             }
             Input::NewWorkbook => self.new_workbook(),
+        }
+    }
+
+    /// A grid key that reached an open editor: Enter/Tab commit, arrows
+    /// commit or point, F2 switches mode, Backspace deletes. Keys an edit
+    /// has no use for are dropped rather than applied behind it.
+    fn key_while_editing(&mut self, key: GridKey, mods: Mods) {
+        let edit = match key {
+            GridKey::Advance(step) => Some(EditKey::Commit(step)),
+            GridKey::Nav(NavKey::Arrow(dir)) if !mods.ctrl && !mods.alt => {
+                Some(EditKey::Arrow(dir, mods.shift))
+            }
+            GridKey::StartEdit => Some(EditKey::ToggleMode),
+            GridKey::Backspace => {
+                if let Some(editor) = &mut self.editor {
+                    let (anchor, caret) = editor.selection();
+                    let (start, end) = (anchor.min(caret), anchor.max(caret));
+                    let start = if start == end {
+                        start.saturating_sub(1)
+                    } else {
+                        start
+                    };
+                    let text: String = editor
+                        .text()
+                        .chars()
+                        .enumerate()
+                        .filter(|(i, _)| *i < start || *i >= end)
+                        .map(|(_, c)| c)
+                        .collect();
+                    editor.text_changed(&text, start, start);
+                    self.push += 1;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(edit) = edit {
+            self.edit_key(edit);
         }
     }
 
@@ -915,6 +960,32 @@ mod tests {
         edit(&mut m, EditKey::Commit(Advance::Down));
         assert!(!m.is_busy());
         assert_eq!(shown(&m, 2, 1), "x");
+    }
+
+    /// Seen on screen (M3 check): `22` then Enter typed while a save's
+    /// recalculation was out left the editor open and moved the selection.
+    #[test]
+    fn keys_held_behind_typing_act_on_the_edit() {
+        let mut m = model(&[]);
+        typed(&mut m, "1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.is_busy());
+        // On the grid (no editor yet): typed, a Backspace, Enter, Tab.
+        typed(&mut m, "2");
+        typed(&mut m, "9");
+        m.input(Input::Key(GridKey::Backspace, Mods::default()));
+        typed(&mut m, "2");
+        m.input(Input::Key(GridKey::Advance(Advance::Down), Mods::default()));
+        typed(&mut m, "3");
+        m.input(Input::Key(
+            GridKey::Nav(NavKey::Arrow(Direction::Right)),
+            Mods::default(),
+        ));
+        settle(&mut m);
+        assert!(m.editor.is_none(), "every edit committed");
+        assert_eq!(content(&m, 2, 1), "22");
+        assert_eq!(content(&m, 3, 1), "3");
+        assert_eq!(m.selection.active(), c(3, 2));
     }
 
     #[test]

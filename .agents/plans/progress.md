@@ -8,6 +8,18 @@ and for the owner's on-screen check of M3 (`onscreen-checks.md`, M3 section, now
 M3 has been seen on screen yet; the file logic is tested in code and every saved file was checked in the installed
 Excel.
 
+## On-screen check of M3 by Claude (2026-12-19, before M4)
+The computer-use tools reached the app this time (full-screen control). Every M3 line was tried except dragging
+from Explorer, Alt+F4, Ctrl+F12/Shift+F12 and the Save button of the close prompt (`onscreen-checks.md`). Fixed:
+- **Keys pressed while input waited went to the grid, not the edit**: typing `22` then Enter during a save of the
+  50.6 MB file left the editor open with "22" and moved the selection. Replayed grid keys now act on the edit the
+  replayed typing opened (Enter/Tab commit, arrows commit or point, F2, Backspace); test
+  `keys_held_behind_typing_act_on_the_edit`.
+- The "can't be saved" warning said "use Save As and choose another name" during a Save As to another name.
+- A recent file that no longer exists asked "Want to save your changes?" before saying it was gone; it now checks
+  first, as Excel does.
+- Seen once, not reproduced: the active cell jumped to the cell under the resting pointer after a Save As.
+
 ## M3 performance and fidelity pass (2026-12-19)
 Prompt: `.agents/prompts/m3-performance.md`. The owner approved our own .xlsx reader and writer inside `fs-calc` if a
 spike met the targets; it did, so they replaced IronCalc's importer and exporter (`architecture.md` "Files").

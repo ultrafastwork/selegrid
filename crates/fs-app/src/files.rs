@@ -180,6 +180,24 @@ impl Files {
     /// the recent list (`path`).
     pub fn open(self, path: Option<PathBuf>) {
         self.run(async move {
+            // A recent file that is gone: say so before asking to save, as
+            // Excel does (a network path can be slow, so on a worker).
+            if let Some(p) = path.clone() {
+                let missing = blocking(move || match std::fs::metadata(&p) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        Some(fs_io::io_message(&p, &err))
+                    }
+                    _ => None,
+                })
+                .await
+                .ok()
+                .flatten();
+                if let (Some(why), Some(p)) = (missing, path.as_ref()) {
+                    self.alert(Alert::OpenFailed(why));
+                    self.forget(p);
+                    return;
+                }
+            }
             if !self.confirm_discard().await {
                 return;
             }
@@ -360,11 +378,26 @@ impl Files {
                 ),
             )
         } else {
+            // Over the opened file, the original goes; to another name it stays.
+            let over_original = self
+                .grid
+                .model
+                .with(|m| m.doc.path.as_deref() == Some(path));
+            let hint = if over_original {
+                "\n\nTo keep the original as it is, use Save As and choose another name."
+            } else {
+                ""
+            };
             (
                 "Some features can't be saved".to_owned(),
                 format!(
-                    "{} has parts FastSpreadsheet can't keep yet. Saving removes them from the file:\n\n{}\n\nTo keep the original as it is, use Save As and choose another name.",
+                    "{} has parts FastSpreadsheet can't keep yet. Saving leaves them out of {}:\n\n{}{hint}",
                     display_name(path),
+                    if over_original {
+                        "the file"
+                    } else {
+                        "the copy"
+                    },
                     lost.iter()
                         .map(|l| format!("\u{2022} {l}"))
                         .collect::<Vec<_>>()

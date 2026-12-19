@@ -113,51 +113,57 @@ Keyboard focus (NSH wiring we couldn't test without a window)
 
 ## M3 — Files
 
-Nothing here has been seen on screen yet (Claude's tools couldn't reach the app in the M3 session). Test files:
-make any workbook in Excel, or use `C:\Users\<you>\AppData\Local\Temp\fs-io-tests-*\rich.xlsx` (left by
-`cargo test -p fs-io`: a picture, a chart, a note, a drop-down list, AutoFilter, a table, landscape page setup, a red
-tab, grouped rows, a mixed-format text).
+Claude went through this list on screen on 2026-12-19 (dev-release, computer-use with full-screen control) and fixed
+what broke (`progress.md`, "On-screen check of M3 by Claude"). Test files: make any workbook in Excel, or use
+`C:\Users\<you>\AppData\Local\Temp\fs-io-tests-*\rich.xlsx` (left by `cargo test -p fs-io`: a picture, a chart, a
+note, a drop-down list, AutoFilter, a table, landscape page setup, a red tab, grouped rows, a mixed-format text).
 
 Title, New, Open
-- [ ] The title bar says "Book1 - FastSpreadsheet"; after opening `Budget.xlsx`, "Budget - FastSpreadsheet".
-- [ ] The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
+- [x] The title bar says "Book1 - FastSpreadsheet"; after opening `Budget.xlsx`, "Budget - FastSpreadsheet".
+- [x] The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
       Exit. Shortcuts: Ctrl+N new, Ctrl+O (and Ctrl+F12) open, Ctrl+S (and Shift+F12) save, F12 Save As.
-- [ ] Ctrl+O shows Windows' open dialog with "All Excel Files" (.xlsx, .csv); picking a workbook shows its active
+      (Claude: Ctrl+N, Ctrl+O, Ctrl+S, F12; Ctrl+F12 and Shift+F12 are for the owner.)
+- [x] Ctrl+O shows Windows' open dialog with "All Excel Files" (.xlsx, .csv); picking a workbook shows its active
       sheet with values, column widths, frozen panes. While a big file opens, the status bar says
       "Opening name (45%)", counting up to 100%, and the window stays responsive (it can be moved; typing waits).
-      D:\cargo-target\big-files\big-50mb.xlsx (11.3M cells) opens in about 3 s.
+      D:\cargo-target\big-files\big-50mb.xlsx (11.3M cells) opens in about 3 s. (Claude: about 2 s.)
 - [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `fs-app.exe C:\path\file.xlsx` opens it too.
-- [ ] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
-- [ ] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
+      (Owner: dragging from Explorer; the command line works, it's how the measurements open files.)
+- [x] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
+- [x] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
       and the current workbook stays.
 
 Save, Save As, unsaved changes
-- [ ] Type something, then Ctrl+S: Windows' save dialog suggests "Book1.xlsx" with "Excel Workbook" and "CSV UTF-8";
+- [x] Type something, then Ctrl+S: Windows' save dialog suggests "Book1.xlsx" with "Excel Workbook" and "CSV UTF-8";
       after saving, the title shows the new name and the file opens in Excel unchanged.
-- [ ] Edit a cell and Ctrl+S again: no dialog, the file is saved in place (the status bar flashes "Saving ...").
-- [ ] Ctrl+S while typing in a cell stores the cell first, then saves.
-- [ ] Open `rich.xlsx`, change a value, Save: a warning lists what can't be kept ("Grouped rows or columns",
+      (Claude didn't open the type list to see "CSV UTF-8"; typing a .csv name saves CSV.)
+- [x] Edit a cell and Ctrl+S again: no dialog, the file is saved in place (the status bar flashes "Saving ...").
+- [x] Ctrl+S while typing in a cell stores the cell first, then saves.
+- [x] Open `rich.xlsx`, change a value, Save: a warning lists what can't be kept ("Grouped rows or columns",
       "Text with mixed formatting..."), with Save Anyway / Cancel. Save Anyway: Excel opens the result without a
       repair message, with the picture, chart, note, drop-down, AutoFilter, table, page setup and red tab intact.
-      Saving again doesn't warn again.
-- [ ] F12, pick CSV: Excel's "possible data loss" warning; the .csv opens in Notepad as values with commas.
-- [ ] A .csv with semicolons (European Excel) opens in columns, and saving it keeps semicolons and its encoding.
+      Saving again doesn't warn again. (Its last line said "use Save As" even during a Save As; fixed.)
+- [x] F12, pick CSV: Excel's "possible data loss" warning; the .csv opens in Notepad as values with commas.
+- [x] A .csv with semicolons (European Excel) opens in columns, and saving it keeps semicolons and its encoding.
 - [ ] With unsaved changes, Ctrl+N, Ctrl+O, the window's X and Alt+F4 all ask "Want to save your changes to
       'Book1'?" — Save (saves, then goes on), Don't Save (goes on), Cancel (nothing happens).
-- [ ] Saving to a file open in Excel (or read-only) says why it failed; the workbook stays unsaved.
-- [ ] (Performance pass) With ig-50mb.xlsx open, type in a cell, Ctrl+S, then keep typing at once: the typing
+      (Claude: Ctrl+N, Ctrl+O, X with Don't Save and Cancel; Alt+F4 and Save are for the owner.)
+- [x] Saving to a file open in Excel (or read-only) says why it failed; the workbook stays unsaved.
+- [x] (Performance pass) With big-50mb.xlsx open, type in a cell, Ctrl+S, then keep typing at once: the typing
       shows within about a second while "Saving big-50mb..." stays in the status bar for a second or two more.
-- [ ] (Performance pass) While a workbook is open here, open the same file in Excel: Excel offers it read-only
-      (Claude, by script against the running app: writing refused, reading allowed, Excel opens it read-only)
-      (FastSpreadsheet holds it, as Excel does). Close it in Excel; Save here still works, and the picture
-      workbook's pictures are all there after saving.
-- [ ] (Performance pass) A formula typed in Excel as `=(7*14)+B12` keeps that text after opening and saving here,
-      unless its cell was edited.
+      (**Was broken**: Enter typed while the save waited left the editor open and moved the selection; fixed.)
+- [x] (Performance pass) While a workbook is open here, open the same file in Excel: Excel offers it read-only
+      (checked by script against the running app in the pass: writing refused, reading allowed, Excel read-only).
+      Close it in Excel; Save here still works, and the picture workbook's pictures are all there after saving.
+- [x] (Performance pass) A formula typed in Excel as `=(7*14)+B12` keeps that text after opening and saving here,
+      unless its cell was edited. (Checked cell by cell by `excel-compare.ps1` on the owner's files.)
 
 Recent files and AutoRecover
-- [ ] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a
-      file that no longer exists shows an error and leaves the list.
-- [ ] AutoRecover: start with `$env:FS_AUTOSAVE_SECONDS='20'; cargo run -p fs-app`, type a few cells, wait 30 s
+- [x] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a
+      file that no longer exists shows an error and leaves the list. (It asked to save first; now it checks first.)
+- [x] AutoRecover: start with `$env:FS_AUTOSAVE_SECONDS='20'; cargo run -p fs-app`, type a few cells, wait 30 s
       without typing, then end the app in Task Manager. The next start offers "FastSpreadsheet didn't close
       properly" with Open / Delete It / Not Now; Open shows the typed cells, unsaved under the old name.
-- [ ] A clean exit (or Don't Save) leaves nothing to recover on the next start.
+- [x] A clean exit (or Don't Save) leaves nothing to recover on the next start.
+- [ ] Seen once, not reproduced: after a Save As (typed path, Enter) the active cell jumped to the cell under the
+      resting pointer (G21). Owner: if a click or dialog ever moves the selection by itself, note what you did.
