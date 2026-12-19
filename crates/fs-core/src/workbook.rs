@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use fs_calc::{CalcError, CellArea, CellSnapshot, Engine, IronCalcEngine, ValueKind};
+use fs_calc::{
+    CalcError, CellArea, CellSnapshot, Engine, Exported, IronCalcEngine, SaveSnapshot, ValueKind,
+};
 
 use crate::navigation::SheetData;
 
@@ -31,17 +33,15 @@ pub struct Workbook {
     circular: Vec<SheetCell>,
     /// How long the last recalculation took.
     last_recalc: Duration,
-    /// The engine has evaluated since the workbook was read from a file
-    /// (until then formulas show the values saved in it).
-    evaluated: bool,
 }
 
-/// Turns the workbook into a file's bytes, on the worker thread, after the
-/// recalculation the save needed. The error is for the user.
-pub type Exporter = Box<dyn FnOnce(&dyn Engine) -> Result<Vec<u8>, String> + Send>;
+/// Takes what saving needs from the engine, on the worker thread, after
+/// the recalculation the save needed; quick, so input waits little. The
+/// error is for the user.
+pub type Exporter = Box<dyn FnOnce(&dyn Engine) -> Result<Exported, String> + Send>;
 
 /// What a recalculation found.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub struct RecalcOutcome {
     /// A cell of a circular reference that the previous recalculation
     /// didn't have (Excel warns about it).
@@ -49,7 +49,7 @@ pub struct RecalcOutcome {
     /// The engine failed (it panicked); the message is for the user.
     pub failed: Option<String>,
     /// What the job's [`Exporter`] made, if it had one.
-    pub exported: Option<Result<Vec<u8>, String>>,
+    pub exported: Option<Result<Exported, String>>,
 }
 
 /// A recalculation to run on a worker thread: [`RecalcJob::run`], then
@@ -68,7 +68,7 @@ pub struct RecalcDone {
     circular: Option<Vec<SheetCell>>,
     took: Duration,
     panic: Option<String>,
-    exported: Option<Result<Vec<u8>, String>>,
+    exported: Option<Result<Exported, String>>,
 }
 
 impl RecalcJob {
@@ -124,16 +124,6 @@ impl Workbook {
             calculating: false,
             circular: Vec::new(),
             last_recalc: Duration::ZERO,
-            evaluated: true,
-        }
-    }
-
-    /// A workbook read from a file: its formulas show the values saved
-    /// in it until the first recalculation.
-    pub fn loaded(engine: Box<dyn Engine>) -> Self {
-        Self {
-            evaluated: false,
-            ..Self::from_engine(engine)
         }
     }
 
@@ -214,13 +204,11 @@ impl Workbook {
         self.start_job(true, None)
     }
 
-    /// Takes the engine out to write it into a file with `export`
-    /// (recalculating first if something changed, or if the workbook was
-    /// never recalculated since it was read: every formula needs a value);
-    /// `None` when it is already out.
+    /// Takes the engine out to save it with `export` (recalculating first
+    /// if something changed; a workbook just read from a file saves the
+    /// values the file had); `None` when it is already out.
     pub fn start_export(&mut self, export: Exporter) -> Option<RecalcJob> {
-        let evaluate = self.dirty || !self.evaluated;
-        self.start_job(evaluate, Some(export))
+        self.start_job(self.dirty, Some(export))
     }
 
     fn start_job(&mut self, evaluate: bool, export: Option<Exporter>) -> Option<RecalcJob> {
@@ -261,7 +249,6 @@ impl Workbook {
             };
         };
         self.last_recalc = done.took;
-        self.evaluated = true;
         let new_circular = circular
             .iter()
             .find(|cell| !self.circular.contains(cell))
@@ -399,7 +386,7 @@ impl Engine for Calculating {
     fn rename_sheet(&mut self, _: u32, _: &str) -> Result<(), CalcError> {
         busy()
     }
-    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
+    fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {
         busy()
     }
 }
@@ -544,8 +531,8 @@ mod tests {
         fn rename_sheet(&mut self, s: u32, n: &str) -> Result<(), CalcError> {
             self.0.rename_sheet(s, n)
         }
-        fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
-            self.0.to_xlsx()
+        fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {
+            self.0.save_snapshot()
         }
     }
 
@@ -555,14 +542,14 @@ mod tests {
         assert_eq!(wb.set_input(0, 1, 1, "=6*7"), Ok(()));
         let job = match wb.start_export(Box::new(|e: &dyn Engine| {
             e.display_value(0, 1, 1)
-                .map(String::into_bytes)
+                .map(|s| Exported::Bytes(s.into_bytes()))
                 .map_err(|e| e.to_string())
         })) {
             Some(job) => job,
             None => panic!("not calculating yet"),
         };
         let outcome = wb.finish_recalc(job.run());
-        assert_eq!(outcome.exported, Some(Ok(b"42".to_vec())));
+        assert_eq!(outcome.exported, Some(Ok(Exported::Bytes(b"42".to_vec()))));
         assert!(!wb.needs_recalc());
         // Nothing changed since: the next export doesn't recalculate.
         let job = wb.start_export(Box::new(|_: &dyn Engine| Err("full".to_owned())));
@@ -590,19 +577,23 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_workbook_recalculates_before_its_first_export() {
+    fn a_loaded_workbook_saves_without_recalculating() {
         let engine = match IronCalcEngine::new_empty() {
             Ok(engine) => engine,
             Err(err) => panic!("{err}"),
         };
-        let mut wb = Workbook::loaded(Box::new(engine));
-        let job = wb.start_export(Box::new(|_: &dyn Engine| Ok(Vec::new())));
-        assert!(job.as_ref().is_some_and(|j| j.evaluate));
-        if let Some(job) = job {
-            wb.finish_recalc(job.run());
-        }
-        let job = wb.start_export(Box::new(|_: &dyn Engine| Ok(Vec::new())));
+        let mut wb = Workbook::from_engine(Box::new(engine));
+        let job = wb.start_export(Box::new(|e: &dyn Engine| {
+            e.save_snapshot()
+                .map(|s| Exported::Xlsx(Box::new(s)))
+                .map_err(|e| e.to_string())
+        }));
         assert!(job.as_ref().is_some_and(|j| !j.evaluate));
+        let outcome = job.map(|j| wb.finish_recalc(j.run()));
+        assert!(matches!(
+            outcome.and_then(|o| o.exported),
+            Some(Ok(Exported::Xlsx(_)))
+        ));
     }
 
     #[test]

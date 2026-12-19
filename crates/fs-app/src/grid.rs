@@ -5,7 +5,7 @@
 //! model's dialogs.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use fs_core::navigation::{Direction, NavKey};
@@ -183,6 +183,51 @@ fn bind(keystroke: &str, handler: impl Fn() + 'static) {
     );
 }
 
+/// Lets file writes take turns in the order they were asked for.
+static WRITES: Turns = Turns::new();
+
+/// Tickets served in order: [`Turns::wait_for`] returns once every
+/// earlier ticket's turn is over.
+struct Turns {
+    /// (next ticket, ticket being served)
+    state: Mutex<(u64, u64)>,
+    changed: Condvar,
+}
+
+/// A turn, over when dropped.
+struct Turn(u64);
+
+impl Turns {
+    const fn new() -> Self {
+        Turns {
+            state: Mutex::new((0, 0)),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn take_ticket(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 += 1;
+        state.0 - 1
+    }
+
+    fn wait_for(&'static self, ticket: u64) -> Turn {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while state.1 != ticket {
+            state = self.changed.wait(state).unwrap_or_else(|p| p.into_inner());
+        }
+        Turn(ticket)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut state = WRITES.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = self.0 + 1;
+        WRITES.changed.notify_all();
+    }
+}
+
 impl Grid {
     pub fn new(model: GridModel) -> Self {
         Self {
@@ -220,8 +265,9 @@ impl Grid {
         let FileTask {
             target,
             format,
-            bytes,
+            exported,
             kept,
+            source,
             changes,
         } = task;
         let recovery = self.recovery.with(|r| r.clone());
@@ -232,27 +278,36 @@ impl Grid {
         });
         let grid = self;
         let job_target = target.clone();
+        let turn = WRITES.take_ticket();
         let task = self.spawn_task(async move {
-            let written = blocking(move || match &job_target {
-                WriteTarget::File(path) => {
-                    let result = fs_io::write_file(path, format, bytes, Some(&kept));
-                    if result.is_ok()
-                        && let Some(store) = &recovery
-                    {
-                        store.clear();
+            let written = blocking(move || {
+                // Writes run in the order they were asked for: a big save
+                // can still be writing when the next one comes.
+                let _turn = WRITES.wait_for(turn);
+                match &job_target {
+                    WriteTarget::File(path) => {
+                        let result = fs_io::write_file(
+                            path,
+                            format,
+                            exported,
+                            Some(&kept),
+                            source.as_deref(),
+                        );
+                        if result.is_ok()
+                            && let Some(store) = &recovery
+                        {
+                            store.clear();
+                        }
+                        result
                     }
-                    result
+                    WriteTarget::Recovery => match &recovery {
+                        Some(store) => {
+                            let bytes = fs_io::xlsx_bytes(exported, &kept, source.as_deref())?;
+                            store.save(&bytes, &info).map_err(|e| e.to_string())
+                        }
+                        None => Err("no AutoRecover folder".to_owned()),
+                    },
                 }
-                WriteTarget::Recovery => match &recovery {
-                    Some(store) => {
-                        let bytes = match kept.merge_into(bytes) {
-                            Ok(bytes) => bytes,
-                            Err(why) => return Err(why),
-                        };
-                        store.save(&bytes, &info).map_err(|e| e.to_string())
-                    }
-                    None => Err("no AutoRecover folder".to_owned()),
-                },
             })
             .await;
             let result = written.unwrap_or_else(|err| Err(format!("the save stopped: {err}")));

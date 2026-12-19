@@ -7,7 +7,9 @@
 //! Rows and columns are 1-based, as in Excel and IronCalc. Sheets are 0-based
 //! indexes in tab order.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 #[doc(hidden)]
 pub mod xlsx;
@@ -139,10 +141,80 @@ pub trait Engine: Send {
     /// of `[]:*?/\`, unique).
     fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError>;
 
-    /// The workbook as an .xlsx file. Every formula must have a value:
-    /// call [`Engine::evaluate`] first after edits. A panic in the exporter
-    /// comes back as an error.
-    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError>;
+    /// A copy of the workbook to save from: quick (half a second for a
+    /// million cells), so the engine can go back to work while
+    /// [`SaveSnapshot::write`] writes the file on another thread.
+    fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError>;
+
+    /// The workbook as an .xlsx file (what `fs-io` keeps from the original
+    /// file is not in it). Formulas not calculated yet are saved without a
+    /// value and the file asks to be recalculated when opened.
+    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
+        self.save_snapshot()?.write()?.to_bytes()
+    }
+}
+
+pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
+pub use xlsx::{Body, Package, SaveSnapshot};
+
+/// What saving takes from the engine while it is out (`fs-core`'s
+/// exporter), to be written into a file once it is back.
+#[derive(Debug)]
+pub enum Exported {
+    /// A file's bytes (CSV).
+    Bytes(Vec<u8>),
+    /// A copy of the workbook to write as .xlsx once the engine is back.
+    Xlsx(Box<SaveSnapshot>),
+}
+
+/// Two copies of a workbook are never equal (only bytes compare).
+impl PartialEq for Exported {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Exported::Bytes(a), Exported::Bytes(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl SaveSnapshot {
+    /// Writes the workbook as the parts of an .xlsx file, on every core.
+    /// A panic in the engine comes back as an error.
+    pub fn write(self) -> Result<Package, CalcError> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        match catch_unwind(AssertUnwindSafe(|| xlsx::write(self))) {
+            Ok(Ok(package)) => Ok(package),
+            Ok(Err(why)) => Err(CalcError(format!(
+                "The workbook couldn't be written: {why}"
+            ))),
+            Err(payload) => Err(CalcError(format!(
+                "The workbook couldn't be written (the engine failed: {}).",
+                panic_message(payload.as_ref())
+            ))),
+        }
+    }
+}
+
+impl Package {
+    /// Adds every part to `zip`.
+    pub fn write_to<W: std::io::Write>(&self, zip: &mut ZipOut<W>) -> std::io::Result<()> {
+        for (name, body) in &self.parts {
+            match body {
+                Body::Plain(bytes) => zip.add(name, bytes, true)?,
+                Body::Streamed(part) => zip.add_streamed(name, part)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The .xlsx file's bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, CalcError> {
+        let mut zip = ZipOut::new(std::io::Cursor::new(Vec::new()));
+        self.write_to(&mut zip)
+            .and_then(|()| zip.finish())
+            .map(std::io::Cursor::into_inner)
+            .map_err(|e| CalcError(format!("The workbook couldn't be written: {e}")))
+    }
 }
 
 /// The message of a caught panic.
@@ -166,7 +238,21 @@ pub struct CellArea {
 /// A copy of one cell taken by [`Engine::snapshot`]. Opaque: only the
 /// engine that made it can put it back.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CellSnapshot(Option<ironcalc::base::types::Cell>);
+pub struct CellSnapshot {
+    cell: Option<ironcalc::base::types::Cell>,
+    /// Where it was taken.
+    at: (u32, i32, i32),
+    /// The cell had been edited since the file was opened (its formula
+    /// is no longer the file's text).
+    edited: bool,
+}
+
+impl CellSnapshot {
+    /// The cell held nothing (formats included).
+    pub fn is_empty(&self) -> bool {
+        self.cell.is_none()
+    }
+}
 
 /// A reference written in a formula, with where it sits in the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,22 +376,71 @@ const TEN_CHARS_NUDGED: f64 = 10.0 + 1.0 / 256.0;
 /// The IronCalc engine.
 pub struct IronCalcEngine {
     model: ironcalc::base::Model<'static>,
+    /// By sheet: formula texts as the file had them where IronCalc would
+    /// write them differently, and its shared formulas, to save them back
+    /// as they were (empty for a new workbook).
+    formulas: Arc<Vec<xlsx::SheetFormulas>>,
+    /// By sheet: the cells edited since the file was opened, which save
+    /// IronCalc's text. Only kept for sheets with texts of their own.
+    edited: Vec<HashSet<(i32, i32)>>,
 }
 
 impl IronCalcEngine {
+    fn from_model(model: ironcalc::base::Model<'static>) -> Self {
+        Self {
+            model,
+            formulas: Arc::new(Vec::new()),
+            edited: Vec::new(),
+        }
+    }
+
     /// A new workbook with one empty sheet, in US English and UTC.
     pub fn new_empty() -> Result<Self, CalcError> {
         // Locale, timezone and language become user settings later; IronCalc
         // needs them at creation. "en" matches Excel's en-US defaults.
         let model = ironcalc::base::Model::new_empty("Book1", "en", "UTC", "en")?;
-        Ok(Self { model })
+        Ok(Self::from_model(model))
     }
 
     /// Reads the bytes of an .xlsx file; `name` is the workbook's name (the
     /// file name without its extension). Formulas keep the values saved in
-    /// the file until the next [`Engine::evaluate`]. A panic in IronCalc's
-    /// importer comes back as an error.
+    /// the file until the next [`Engine::evaluate`].
     pub fn from_xlsx(bytes: &[u8], name: &str) -> Result<Self, CalcError> {
+        Self::read_xlsx(bytes, name, &mut |_| {})
+    }
+
+    /// [`IronCalcEngine::from_xlsx`], telling `progress` the share read.
+    /// Reads the cells on every core; should that fail, IronCalc's own
+    /// importer tries. A panic comes back as an error.
+    pub fn read_xlsx(
+        bytes: &[u8],
+        name: &str,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<Self, CalcError> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let read = xlsx::read(bytes, name, true, progress)?;
+            let model = ironcalc::base::Model::from_workbook(read.workbook, "en")?;
+            Ok::<_, String>((model, read.formulas))
+        }));
+        let why = match read {
+            Ok(Ok((model, formulas))) => {
+                let edited = vec![HashSet::new(); formulas.len()];
+                return Ok(Self {
+                    model,
+                    formulas: Arc::new(formulas),
+                    edited,
+                });
+            }
+            Ok(Err(why)) => why,
+            Err(payload) => panic_message(payload.as_ref()),
+        };
+        log::warn!("reading {name} on every core failed ({why}); trying IronCalc's importer");
+        Self::import(bytes, name)
+    }
+
+    /// Reads an .xlsx file with IronCalc's importer (one core).
+    fn import(bytes: &[u8], name: &str) -> Result<Self, CalcError> {
         use ironcalc::error::XlsxError;
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let loaded = catch_unwind(AssertUnwindSafe(|| {
@@ -327,13 +462,40 @@ impl IronCalcEngine {
             ironcalc::base::Model::from_workbook(workbook, "en")
         }));
         match loaded {
-            Ok(Ok(model)) => Ok(Self { model }),
+            Ok(Ok(model)) => Ok(Self::from_model(model)),
             Ok(Err(why)) => Err(CalcError(why)),
             Err(payload) => Err(CalcError(format!(
                 "The workbook couldn't be read (the engine failed: {}).",
                 panic_message(payload.as_ref())
             ))),
         }
+    }
+
+    /// Whether a cell of `sheet` holds a formula text from the file.
+    fn tracks_edits(&self, sheet: u32) -> bool {
+        self.formulas
+            .get(sheet as usize)
+            .is_some_and(|f| !f.texts.is_empty() || !f.groups.is_empty())
+    }
+
+    /// Notes whether a cell was edited since the file was opened.
+    fn set_edited(&mut self, sheet: u32, row: i32, col: i32, edited: bool) {
+        if !self.tracks_edits(sheet) {
+            return;
+        }
+        if let Some(cells) = self.edited.get_mut(sheet as usize) {
+            if edited {
+                cells.insert((row, col));
+            } else {
+                cells.remove(&(row, col));
+            }
+        }
+    }
+
+    fn is_edited(&self, sheet: u32, row: i32, col: i32) -> bool {
+        self.edited
+            .get(sheet as usize)
+            .is_some_and(|cells| cells.contains(&(row, col)))
     }
 
     /// Whether the cell is a formula IronCalc evaluated to `#CIRC!` (part
@@ -382,7 +544,9 @@ impl Engine for IronCalcEngine {
         let (row, col) = coords(row, col)?;
         self.model
             .set_user_input(sheet, row, col, input.to_owned())
-            .map_err(CalcError)
+            .map_err(CalcError)?;
+        self.set_edited(sheet, row, col, true);
+        Ok(())
     }
 
     fn content(&self, sheet: u32, row: u32, col: u32) -> Result<String, CalcError> {
@@ -512,10 +676,14 @@ impl Engine for IronCalcEngine {
         let cell = self.model.workbook.worksheet(sheet)?.cell(row, col);
         // A spill cell belongs to its anchor's formula, which makes it again
         // when evaluated (IronCalc's own undo does the same).
-        Ok(CellSnapshot(match cell.as_deref() {
-            None | Some(Cell::SpillCell { .. }) => None,
-            Some(cell) => Some(cell.clone()),
-        }))
+        Ok(CellSnapshot {
+            cell: match cell.as_deref() {
+                None | Some(Cell::SpillCell { .. }) => None,
+                Some(cell) => Some(cell.clone()),
+            },
+            at: (sheet, row, col),
+            edited: self.is_edited(sheet, row, col),
+        })
     }
 
     fn restore(
@@ -551,7 +719,7 @@ impl Engine for IronCalcEngine {
                 }
             }
         }
-        match &snapshot.0 {
+        match &snapshot.cell {
             Some(cell) => {
                 worksheet.sheet_data.set_cell(row, col, cell.clone());
             }
@@ -559,6 +727,9 @@ impl Engine for IronCalcEngine {
                 worksheet.sheet_data.remove_cell(row, col);
             }
         }
+        // Back as it was in the file only if it is that cell's own copy.
+        let unchanged = snapshot.at == (sheet, row, col) && !snapshot.edited;
+        self.set_edited(sheet, row, col, !unchanged);
         Ok(())
     }
 
@@ -664,24 +835,20 @@ impl Engine for IronCalcEngine {
     }
 
     fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError> {
-        Ok(self.model.rename_sheet_by_index(sheet, name)?)
+        self.model.rename_sheet_by_index(sheet, name)?;
+        // Formulas naming the sheet now read differently: the file's texts
+        // no longer hold.
+        self.formulas = Arc::new(Vec::new());
+        self.edited.clear();
+        Ok(())
     }
 
-    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-        let saved = catch_unwind(AssertUnwindSafe(|| {
-            ironcalc::export::save_xlsx_to_writer(&self.model, std::io::Cursor::new(Vec::new()))
-        }));
-        match saved {
-            Ok(Ok(cursor)) => Ok(cursor.into_inner()),
-            Ok(Err(err)) => Err(CalcError(format!(
-                "The workbook couldn't be written: {err}"
-            ))),
-            Err(payload) => Err(CalcError(format!(
-                "The workbook couldn't be written (the engine failed: {}).",
-                panic_message(payload.as_ref())
-            ))),
-        }
+    fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {
+        Ok(SaveSnapshot::new(
+            &self.model,
+            self.formulas.clone(),
+            self.edited.clone(),
+        ))
     }
 }
 
@@ -835,12 +1002,15 @@ mod tests {
         let mut e = engine();
         set(&mut e, 1, 1, "5");
         set(&mut e, 2, 1, "=A1*2");
-        let value = e.snapshot(0, 1, 1).unwrap_or(CellSnapshot(None));
-        let formula = e.snapshot(0, 2, 1).unwrap_or(CellSnapshot(None));
-        let empty = e.snapshot(0, 3, 1).unwrap_or(CellSnapshot(Some(
-            ironcalc::base::types::Cell::EmptyCell { s: 0 },
-        )));
-        assert_eq!(empty, CellSnapshot(None));
+        let snap = |e: &IronCalcEngine, row| match e.snapshot(0, row, 1) {
+            Ok(s) => s,
+            Err(err) => panic!("{err}"),
+        };
+        let value = snap(&e, 1);
+        let formula = snap(&e, 2);
+        let empty = snap(&e, 3);
+        assert!(empty.is_empty());
+        assert!(!value.is_empty());
         set(&mut e, 1, 1, "hello");
         set(&mut e, 2, 1, "7");
         set(&mut e, 3, 1, "=1+1");
@@ -858,7 +1028,10 @@ mod tests {
     #[test]
     fn restoring_over_a_spilling_formula_clears_its_spill() {
         let mut e = engine();
-        let before = e.snapshot(0, 1, 1).unwrap_or(CellSnapshot(None));
+        let before = match e.snapshot(0, 1, 1) {
+            Ok(s) => s,
+            Err(err) => panic!("{err}"),
+        };
         set(&mut e, 1, 1, "=SEQUENCE(3)");
         e.evaluate();
         assert_eq!(shown(&e, 3, 1), "3");
@@ -1088,16 +1261,162 @@ mod tests {
     }
 
     #[test]
-    fn bad_files_and_unevaluated_formulas_are_errors() {
+    fn bad_files_are_errors() {
         for bytes in [&b""[..], b"not a zip", b"PK\x03\x04garbage"] {
             assert!(IronCalcEngine::from_xlsx(bytes, "x").is_err());
         }
+    }
+
+    fn package(e: &IronCalcEngine) -> Package {
+        match e.save_snapshot().and_then(SaveSnapshot::write) {
+            Ok(p) => p,
+            Err(err) => panic!("{err}"),
+        }
+    }
+
+    /// A part of a package as text (deflated pieces inflated).
+    fn part(p: &Package, name: &str) -> String {
+        use std::io::Read;
+        let bytes = match p.to_bytes() {
+            Ok(b) => b,
+            Err(err) => panic!("{err}"),
+        };
+        let mut zip = match ::zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            Ok(z) => z,
+            Err(err) => panic!("{err}"),
+        };
+        let mut text = String::new();
+        match zip.by_name(name) {
+            Ok(mut f) => {
+                let _ = f.read_to_string(&mut text);
+            }
+            Err(err) => panic!("{name}: {err}"),
+        }
+        text
+    }
+
+    #[test]
+    fn unevaluated_formulas_save_without_a_value_and_ask_for_a_recalculation() {
         let mut e = engine();
         set(&mut e, 1, 1, "=1+1");
-        // IronCalc's exporter panics on a formula without a value.
-        assert!(e.to_xlsx().is_err());
+        let p = package(&e);
+        assert!(p.recalc_on_load);
+        assert!(part(&p, "xl/worksheets/sheet1.xml").contains("<c r=\"A1\"><f>1+1</f></c>"));
+        assert!(part(&p, "xl/workbook.xml").contains("<calcPr fullCalcOnLoad=\"1\"/>"));
         e.evaluate();
-        assert!(e.to_xlsx().is_ok());
+        let p = package(&e);
+        assert!(!p.recalc_on_load);
+        assert!(part(&p, "xl/worksheets/sheet1.xml").contains("<f>1+1</f><v>2</v>"));
+    }
+
+    #[test]
+    fn circular_values_save_as_excel_values() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "=A1+1");
+        e.evaluate();
+        let p = package(&e);
+        assert!(p.recalc_on_load);
+        let sheet = part(&p, "xl/worksheets/sheet1.xml");
+        assert!(
+            sheet.contains("<c r=\"A1\"><f>A1+1</f><v>0</v></c>"),
+            "{sheet}"
+        );
+    }
+
+    /// `e` saved, with sheet 1's cells replaced by `rows` (XML).
+    fn file_with_rows(e: &IronCalcEngine, rows: &str) -> Vec<u8> {
+        use std::io::Read;
+        let bytes = e.to_xlsx().unwrap_or_default();
+        let mut zip = match ::zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            Ok(z) => z,
+            Err(err) => panic!("{err}"),
+        };
+        let mut out = ZipOut::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let Ok(mut f) = zip.by_index(i) else { continue };
+            if f.is_dir() {
+                continue;
+            }
+            let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
+            let mut text = Vec::new();
+            let _ = f.read_to_end(&mut text);
+            if name == "xl/worksheets/sheet1.xml" {
+                let s = String::from_utf8_lossy(&text).into_owned();
+                let (Some(a), Some(b)) = (s.find("<sheetData>"), s.find("</sheetData>")) else {
+                    panic!("no sheetData");
+                };
+                text = format!("{}<sheetData>{rows}{}", &s[..a], &s[b..]).into_bytes();
+            }
+            assert!(out.add(&name, &text, true).is_ok());
+        }
+        out.finish()
+            .map(std::io::Cursor::into_inner)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn formulas_keep_the_files_text_until_edited() {
+        let rows = r#"<row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>(7*14)+A1</f><v>100</v></c></row><row r="2"><c r="A2"><f t="shared" ref="A2:A4" si="0">A1*2</f><v>4</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"/><v>8</v></c></row><row r="4"><c r="A4"><f t="shared" si="0"/><v>16</v></c></row>"#;
+        let bytes = file_with_rows(&engine(), rows);
+        let mut e = match IronCalcEngine::from_xlsx(&bytes, "Book") {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        };
+        let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("<f>(7*14)+A1</f>"), "{sheet}");
+        assert!(
+            sheet.contains(r#"<c r="A2"><f t="shared" ref="A2:A4" si="0">A1*2</f><v>4</v></c>"#),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains(r#"<c r="A4"><f t="shared" si="0"/><v>16</v></c>"#),
+            "{sheet}"
+        );
+
+        // Edited cells save IronCalc's text; the rest of the group stays.
+        let old_b1 = e.snapshot(0, 1, 2);
+        let old_a3 = e.snapshot(0, 3, 1);
+        set(&mut e, 1, 2, "=(7*14)+A1+0");
+        set(&mut e, 3, 1, "=A2*3");
+        e.evaluate();
+        let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("<f>7*14+A1+0</f>"), "{sheet}");
+        assert!(sheet.contains(r#"<c r="A3"><f>A2*3</f>"#), "{sheet}");
+        assert!(
+            sheet.contains(r#"<f t="shared" ref="A2:A4" si="0">A1*2</f>"#),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains(r#"<c r="A4"><f t="shared" si="0"/>"#),
+            "{sheet}"
+        );
+
+        // Undo puts the file's text back.
+        for (row, col, old) in [(1, 2, old_b1), (3, 1, old_a3)] {
+            match old {
+                Ok(old) => assert_eq!(e.restore(0, row, col, &old), Ok(())),
+                Err(err) => panic!("{err}"),
+            }
+        }
+        e.evaluate();
+        let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("<f>(7*14)+A1</f>"), "{sheet}");
+        assert!(
+            sheet.contains(r#"<c r="A3"><f t="shared" si="0"/>"#),
+            "{sheet}"
+        );
+
+        // Editing the cell holding a shared formula's text ends the group.
+        set(&mut e, 2, 1, "=A1*5");
+        e.evaluate();
+        let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
+        assert!(!sheet.contains("t=\"shared\""), "{sheet}");
+        assert!(sheet.contains(r#"<c r="A3"><f>A2*2</f>"#), "{sheet}");
+
+        // Renaming a sheet changes what formulas say: the texts go.
+        assert_eq!(e.rename_sheet(0, "Data"), Ok(()));
+        let sheet = part(&package(&e), "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("<f>7*14+A1</f>"), "{sheet}");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use fs_calc::Engine;
+use fs_calc::{Engine, Exported};
 use fs_io::{FileFormat, Opened, Progress};
 use rust_xlsxwriter::{
     Chart, ChartType, Color, DataValidation, Format, Image, Note, Table, Workbook,
@@ -82,10 +82,16 @@ fn open(path: &Path) -> Opened {
 /// Saves `opened` (after `evaluate`) to `path` the way the app does.
 fn save(opened: &mut Opened, path: &Path, format: FileFormat) {
     opened.engine.evaluate();
-    let bytes = ok((fs_io::exporter(format, opened.active_sheet))(
+    let exported = ok((fs_io::exporter(format, opened.active_sheet))(
         &opened.engine,
     ));
-    ok(fs_io::write_file(path, format, bytes, Some(&opened.kept)));
+    ok(fs_io::write_file(
+        path,
+        format,
+        exported,
+        Some(&opened.kept),
+        opened.source.as_ref(),
+    ));
 }
 
 struct Package {
@@ -299,9 +305,15 @@ fn circular_references_save_as_excel_values() {
     ok(engine.set_input(0, 1, 2, "=A1+1"));
     ok(engine.set_input(0, 2, 1, "=NOSUCH(1)"));
     engine.evaluate();
-    let bytes = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
+    let exported = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
     let path = temp("circular.xlsx");
-    ok(fs_io::write_file(&path, FileFormat::Xlsx, bytes, None));
+    ok(fs_io::write_file(
+        &path,
+        FileFormat::Xlsx,
+        exported,
+        None,
+        None,
+    ));
     let mut package = Package::read(&path);
     let sheet = package.text("xl/worksheets/sheet1.xml");
     assert!(!sheet.contains("#CIRC!"), "{sheet}");
@@ -323,9 +335,15 @@ fn texts_keep_their_spaces_and_line_breaks() {
     ok(engine.set_input(0, 2, 1, "  "));
     ok(engine.set_input(0, 3, 1, "tape\n"));
     engine.evaluate();
-    let bytes = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
+    let exported = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
     let path = temp("spaces.xlsx");
-    ok(fs_io::write_file(&path, FileFormat::Xlsx, bytes, None));
+    ok(fs_io::write_file(
+        &path,
+        FileFormat::Xlsx,
+        exported,
+        None,
+        None,
+    ));
     let strings = Package::read(&path).text("xl/sharedStrings.xml");
     assert!(
         strings.contains(r#"<t xml:space="preserve">Grade </t>"#),
@@ -390,10 +408,69 @@ fn a_failed_save_leaves_the_old_file() {
     // Saving into a folder that doesn't exist fails before touching it.
     let bad = temp("no-such-dir").join("x.xlsx");
     let csv = FileFormat::Csv(fs_io::CsvFormat::default());
-    assert!(fs_io::write_file(&bad, csv, b"new".to_vec(), None).is_err());
-    ok(fs_io::write_file(&path, csv, b"new".to_vec(), None));
+    let bytes = |b: &[u8]| Exported::Bytes(b.to_vec());
+    assert!(fs_io::write_file(&bad, csv, bytes(b"new"), None, None).is_err());
+    ok(fs_io::write_file(&path, csv, bytes(b"new"), None, None));
     assert_eq!(ok(std::fs::read(&path)), b"new");
-    // Bytes that aren't a workbook fail an .xlsx save, and the file stays.
-    assert!(fs_io::write_file(&path, FileFormat::Xlsx, b"junk".to_vec(), None).is_err());
+    // Bytes aren't a workbook: an .xlsx save fails, and the file stays.
+    assert!(fs_io::write_file(&path, FileFormat::Xlsx, bytes(b"junk"), None, None).is_err());
     assert_eq!(ok(std::fs::read(&path)), b"new");
+}
+
+#[test]
+fn kept_parts_come_from_the_original_file_held_open() {
+    let path = temp("held.xlsx");
+    ok(std::fs::write(&path, rich_workbook()));
+    let mut opened = open(&path);
+    assert!(opened.source.is_some(), "the file is held open");
+    #[cfg(windows)]
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&path).is_err(),
+        "no one else can change it"
+    );
+    // Saved over itself, twice: the second save copies the parts from the
+    // file the first one wrote.
+    for _ in 0..2 {
+        save(&mut opened, &path, FileFormat::Xlsx);
+        let mut package = Package::read(&path);
+        package.check_consistent();
+        let names = package.names();
+        assert!(names.contains("xl/media/image1.png"), "{names:?}");
+        assert!(names.contains("xl/charts/chart1.xml"), "{names:?}");
+    }
+    // Saved elsewhere: that file is held instead.
+    let other = temp("held-elsewhere.xlsx");
+    save(&mut opened, &other, FileFormat::Xlsx);
+    #[cfg(windows)]
+    {
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&other)
+                .is_err()
+        );
+    }
+    drop(opened);
+    let again = open(&other);
+    assert_eq!(again.engine.display_value(0, 1, 1), Ok("10".to_owned()));
+}
+
+#[test]
+fn kept_parts_can_stay_in_memory() {
+    let path = temp("in-memory.xlsx");
+    ok(std::fs::write(&path, rich_workbook()));
+    let mut opened = ok(fs_io::open_with(
+        &path,
+        fs_io::KeepParts::InMemory,
+        &mut |_| {},
+    ));
+    assert!(opened.source.is_none());
+    // The original can go: what was kept is held.
+    ok(std::fs::remove_file(&path));
+    let saved = temp("in-memory-saved.xlsx");
+    save(&mut opened, &saved, FileFormat::Xlsx);
+    let mut package = Package::read(&saved);
+    package.check_consistent();
+    assert!(package.names().contains("xl/media/image1.png"));
 }

@@ -17,12 +17,13 @@
 //! adjust them, or warn).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fs::File;
 use std::io::{Cursor, Read, Write};
 
+use fs_calc::{Body, Package, RawPart, ZipOut};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
-use zip::write::{SimpleFileOptions, ZipWriter};
 
 use crate::xml::{self, ContentTypes, MC_NS, REL_NS, Rel};
 
@@ -117,7 +118,8 @@ struct KeptSheet {
 /// A part copied as it was (a drawing, an image, a chart, its `.rels`).
 #[derive(Debug, Clone)]
 struct KeptPart {
-    bytes: Vec<u8>,
+    /// `None`: copied from the original file when saving.
+    bytes: Option<Vec<u8>>,
     /// `None` for `.rels` parts, which have a default type.
     content_type: Option<String>,
 }
@@ -268,8 +270,10 @@ impl Kept {
     }
 
     /// Takes what IronCalc drops from the .xlsx file `bytes`. Never fails:
-    /// what it can't read is listed in [`Kept::lost`].
-    pub fn read(bytes: &[u8]) -> Kept {
+    /// what it can't read is listed in [`Kept::lost`]. `parts_in_file`:
+    /// the file stays open (a [`crate::Source`]) and saving copies the
+    /// kept parts from it; otherwise they are held here.
+    pub fn read(bytes: &[u8], parts_in_file: bool) -> Kept {
         let mut kept = Kept::default();
         let mut zip = match ZipArchive::new(Cursor::new(bytes)) {
             Ok(zip) => zip,
@@ -279,7 +283,7 @@ impl Kept {
                 return kept;
             }
         };
-        if let Err(err) = kept.read_package(&mut zip) {
+        if let Err(err) = kept.read_package(&mut zip, parts_in_file) {
             log::warn!("could not read the package: {err}");
             kept.lose(UNREADABLE);
         }
@@ -289,6 +293,7 @@ impl Kept {
     fn read_package<R: Read + std::io::Seek>(
         &mut self,
         zip: &mut ZipArchive<R>,
+        parts_in_file: bool,
     ) -> Result<(), String> {
         let types = ContentTypes::parse(
             &read_text(zip, "[Content_Types].xml").ok_or("no [Content_Types].xml")?,
@@ -395,7 +400,7 @@ impl Kept {
                 }
             }
         }
-        self.copy_parts(zip, &types, queue);
+        self.copy_parts(zip, &types, queue, parts_in_file);
         self.check_formatting(zip, &workbook_dir, &workbook_rels);
         Ok(())
     }
@@ -552,6 +557,7 @@ impl Kept {
         zip: &mut ZipArchive<R>,
         types: &ContentTypes,
         mut queue: VecDeque<String>,
+        parts_in_file: bool,
     ) {
         while let Some(path) = queue.pop_front() {
             if self.parts.contains_key(&path) {
@@ -561,8 +567,12 @@ impl Kept {
                 self.lose(OBJECTS);
                 continue;
             }
-            let (Some(bytes), Some(content_type)) = (read_bytes(zip, &path), types.of(&path))
-            else {
+            let bytes = if parts_in_file {
+                zip.index_for_name(&path).map(|_| None)
+            } else {
+                read_bytes(zip, &path).map(Some)
+            };
+            let (Some(bytes), Some(content_type)) = (bytes, types.of(&path)) else {
                 // A missing part: Excel would complain about it too.
                 log::warn!("part {path} is missing or has no content type");
                 continue;
@@ -592,7 +602,7 @@ impl Kept {
             self.parts.insert(
                 rels_path,
                 KeptPart {
-                    bytes: rels_bytes,
+                    bytes: (!parts_in_file).then_some(rels_bytes),
                     content_type: None,
                 },
             );
@@ -702,22 +712,25 @@ impl Kept {
         }
     }
 
-    /// Puts what was kept into `xlsx`, the bytes IronCalc wrote, and turns
-    /// IronCalc's own error values into ones Excel knows (Excel refuses a
-    /// file with `#CIRC!` in it).
-    pub fn merge_into(&self, xlsx: Vec<u8>) -> Result<Vec<u8>, String> {
-        let mut src = ZipArchive::new(Cursor::new(xlsx.as_slice())).map_err(|e| e.to_string())?;
-        let text = |src: &mut ZipArchive<Cursor<&[u8]>>, path: &str| {
-            read_text(src, path).ok_or_else(|| format!("the engine wrote no {path}"))
+    /// Puts what was kept into `package`, the parts the engine wrote: each
+    /// sheet's kept elements into its XML, the relationships and content
+    /// types they need, the links to other workbooks. The kept parts
+    /// themselves are added by [`Kept::write`].
+    pub fn merge(&self, package: &mut Package) -> Result<(), String> {
+        let text = |package: &Package, path: &str| {
+            plain(package, path)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(|t| t.trim_start_matches('\u{feff}').to_owned())
+                .ok_or_else(|| format!("the engine wrote no {path}"))
         };
-        let mut types = ContentTypes::parse(&text(&mut src, "[Content_Types].xml")?)?;
-        let workbook_xml = text(&mut src, "xl/workbook.xml")?;
+        let mut types = ContentTypes::parse(&text(package, "[Content_Types].xml")?)?;
+        let workbook_xml = text(package, "xl/workbook.xml")?;
         let info = read_workbook(&workbook_xml)?;
-        let mut workbook_rels = xml::rels(&text(&mut src, "xl/_rels/workbook.xml.rels")?)?;
-        let mut replaced: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut errors_fixed = false;
+        let mut workbook_rels = xml::rels(&text(package, "xl/_rels/workbook.xml.rels")?)?;
         for entry in &info.sheets {
-            let kept = self.sheets.get(&entry.sheet_id);
+            let Some(kept) = self.sheets.get(&entry.sheet_id) else {
+                continue;
+            };
             let Some(path) = workbook_rels
                 .iter()
                 .find(|r| r.id == entry.rel_id)
@@ -725,24 +738,32 @@ impl Kept {
             else {
                 continue;
             };
-            let mut sheet_xml = text(&mut src, &path)?;
-            let fixed = fix_error_values(&sheet_xml);
-            if let Some(fixed) = fixed {
-                sheet_xml = fixed;
-                errors_fixed = true;
-            } else if kept.is_none() {
-                continue;
-            }
-            let Some(kept) = kept else {
-                replaced.insert(path, sheet_xml.into_bytes());
-                continue;
+            let Some(Body::Streamed(part)) = package
+                .parts
+                .iter_mut()
+                .find(|(name, _)| *name == path)
+                .map(|(_, body)| body)
+            else {
+                return Err(format!("the engine wrote no {path}"));
             };
-            replaced.insert(path.clone(), splice(&sheet_xml, kept)?.into_bytes());
+            // The cells stay where they are: the rest is spliced around a
+            // mark in their place.
+            let sheet_xml = format!(
+                "{}{CELLS_MARK}{}",
+                String::from_utf8_lossy(&part.head),
+                String::from_utf8_lossy(&part.tail)
+            );
+            let spliced = splice(&sheet_xml, kept)?;
+            let at = spliced
+                .find(CELLS_MARK)
+                .ok_or("the sheet's cells were lost while putting back what was kept")?;
+            part.head = spliced.as_bytes()[..at].to_vec();
+            part.tail = spliced.as_bytes()[at + CELLS_MARK.len()..].to_vec();
             if !kept.rels.is_empty() {
                 let rels_path = xml::rels_path(&path);
-                let mut rels = match read_text(&mut src, &rels_path) {
-                    Some(t) => xml::rels(&t)?,
-                    None => Vec::new(),
+                let mut rels = match text(package, &rels_path) {
+                    Ok(t) => xml::rels(&t)?,
+                    Err(_) => Vec::new(),
                 };
                 let same_dir = xml::folder(&path) == kept.source_dir;
                 for rel in &kept.rels {
@@ -754,22 +775,8 @@ impl Kept {
                     }
                     rels.push(rel);
                 }
-                replaced.insert(rels_path, xml::rels_xml(&rels).into_bytes());
+                set_plain(package, &rels_path, xml::rels_xml(&rels).into_bytes());
             }
-        }
-        // IronCalc writes texts as `<t>..</t>`: without `xml:space`, Excel
-        // drops their leading and trailing spaces and line breaks.
-        if let Some(strings) = read_text(&mut src, "xl/sharedStrings.xml")
-            && strings.contains("<si><t>")
-        {
-            let kept_spaces = strings.replace("<si><t>", "<si><t xml:space=\"preserve\">");
-            replaced.insert("xl/sharedStrings.xml".to_owned(), kept_spaces.into_bytes());
-        }
-        let mut workbook_out = workbook_xml.clone();
-        if errors_fixed {
-            // Excel recalculates on opening, so it shows its own values for
-            // the cells whose errors were replaced.
-            workbook_out = workbook_out.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
         }
         if !self.external_refs.is_empty() {
             // After `<sheets>`, in the original order (`CT_Workbook`).
@@ -779,18 +786,17 @@ impl Kept {
                 .map(|id| format!("<externalReference r:id=\"{}\"/>", xml::escape(id)))
                 .collect();
             let block = format!("</sheets><externalReferences>{refs}</externalReferences>");
-            if !workbook_out.contains("</sheets>") {
+            if !workbook_xml.contains("</sheets>") {
                 return Err("the engine wrote no sheet list".to_owned());
             }
-            workbook_out = workbook_out.replacen("</sheets>", &block, 1);
-        }
-        if workbook_out != workbook_xml {
-            replaced.insert("xl/workbook.xml".to_owned(), workbook_out.into_bytes());
+            let workbook_out = workbook_xml.replacen("</sheets>", &block, 1);
+            set_plain(package, "xl/workbook.xml", workbook_out.into_bytes());
         }
         if !self.workbook_rels.is_empty() {
             workbook_rels.extend(self.workbook_rels.iter().cloned());
-            replaced.insert(
-                "xl/_rels/workbook.xml.rels".to_owned(),
+            set_plain(
+                package,
+                "xl/_rels/workbook.xml.rels",
                 xml::rels_xml(&workbook_rels).into_bytes(),
             );
         }
@@ -802,112 +808,106 @@ impl Kept {
                     types.overrides.insert(path.clone(), ct.clone());
                 }
             }
-            replaced.insert(
-                "[Content_Types].xml".to_owned(),
-                types.to_xml().into_bytes(),
-            );
+            set_plain(package, "[Content_Types].xml", types.to_xml().into_bytes());
         }
-        if replaced.is_empty() {
-            drop(src);
-            return Ok(xlsx);
-        }
+        Ok(())
+    }
 
-        let mut out = ZipWriter::new(Cursor::new(Vec::with_capacity(xlsx.len() + 4096)));
-        // The rewritten parts are whole sheets: deflate level 3 is about
-        // three times as fast as the default (6) for sheets about 17%
-        // bigger (50 MB test file: 3 s instead of 10 s; level 1 nearly
-        // doubles the size). Speed first, as AGENTS.md asks.
-        let options = SimpleFileOptions::default().compression_level(Some(3));
-        let zip_err = |e: zip::result::ZipError| e.to_string();
-        for i in 0..src.len() {
-            let file = src.by_index(i).map_err(zip_err)?;
-            let name = file.name().map_err(zip_err)?.into_owned();
-            if let Some(bytes) = replaced.remove(&name) {
-                drop(file);
-                out.start_file(name, options).map_err(zip_err)?;
-                out.write_all(&bytes).map_err(|e| e.to_string())?;
-            } else if self.parts.contains_key(&name) {
+    /// Zips `package` (after [`Kept::merge`]) and the kept parts into
+    /// `out`: those held here, and those still in `source`, the original
+    /// file, copied as they are stored there.
+    pub fn write<W: Write>(
+        &self,
+        package: &Package,
+        out: W,
+        source: Option<&File>,
+    ) -> Result<W, String> {
+        let io = |e: std::io::Error| e.to_string();
+        let mut zip = ZipOut::new(out);
+        for (name, body) in &package.parts {
+            if self.parts.contains_key(name) {
                 // Ours replaces it (never expected: paths are checked).
                 continue;
-            } else {
-                out.raw_copy_file(file).map_err(zip_err)?;
+            }
+            match body {
+                Body::Plain(bytes) => zip.add(name, bytes, true).map_err(io)?,
+                Body::Streamed(part) => zip.add_streamed(name, part).map_err(io)?,
             }
         }
-        for (name, bytes) in replaced {
-            out.start_file(name, options).map_err(zip_err)?;
-            out.write_all(&bytes).map_err(|e| e.to_string())?;
-        }
-        // Pictures are compressed already: deflating them again costs time
-        // for nothing (a workbook of 1,563 PNGs: 6.7 s).
-        let stored =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut original: Option<ZipArchive<&File>> = None;
         for (name, part) in &self.parts {
-            let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            let compressed = matches!(
-                ext.as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "wdp"
-            );
-            out.start_file(name.clone(), if compressed { stored } else { options })
-                .map_err(zip_err)?;
-            out.write_all(&part.bytes).map_err(|e| e.to_string())?;
+            if let Some(bytes) = &part.bytes {
+                zip.add(name, bytes, !is_compressed(name)).map_err(io)?;
+                continue;
+            }
+            let archive = match &mut original {
+                Some(archive) => archive,
+                None => {
+                    let file = source.ok_or("the original file isn't open any more")?;
+                    original.insert(ZipArchive::new(file).map_err(|e| e.to_string())?)
+                }
+            };
+            let index = archive
+                .index_for_name(name)
+                .ok_or_else(|| format!("{name} is missing from the original file"))?;
+            let mut file = archive.by_index_raw(index).map_err(|e| e.to_string())?;
+            let method = match file.compression() {
+                zip::CompressionMethod::Stored => Some(0),
+                zip::CompressionMethod::Deflated => Some(8),
+                _ => None,
+            };
+            if let Some(method) = method {
+                let (crc, compressed_size, size) =
+                    (file.crc32(), file.compressed_size(), file.size());
+                zip.add_raw(
+                    name,
+                    RawPart {
+                        method,
+                        crc,
+                        compressed_size,
+                        size,
+                        data: &mut file,
+                    },
+                )
+                .map_err(io)?;
+            } else {
+                // Another compression: written again as deflate.
+                drop(file);
+                let bytes = read_bytes(archive, name)
+                    .ok_or_else(|| format!("{name} couldn't be read from the original file"))?;
+                zip.add(name, &bytes, !is_compressed(name)).map_err(io)?;
+            }
         }
-        Ok(out.finish().map_err(zip_err)?.into_inner())
+        zip.finish().map_err(io)
     }
 }
 
-/// IronCalc's error values Excel doesn't know, and what a saved cell holds
-/// instead: a circular reference shows 0 in Excel (its last value, 0 when
-/// it never had one); the others become `#N/A` (Excel recalculates the
-/// file on opening anyway).
-const ENGINE_ERRORS: [(&str, Option<&str>); 3] = [
-    ("#CIRC!", None),
-    ("#ERROR!", Some("#N/A")),
-    ("#N/IMPL", Some("#N/A")),
-];
+/// Stands in for a sheet's cells while kept elements are spliced around
+/// them.
+const CELLS_MARK: &str = "FS-CELLS-GO-HERE-7f3a";
 
-/// `sheet` with IronCalc's own error values replaced (`None`: there were
-/// none). Cells look like `<c r="A1" t="e"><f>B1</f><v>#CIRC!</v></c>`.
-fn fix_error_values(sheet: &str) -> Option<String> {
-    if !ENGINE_ERRORS.iter().any(|(e, _)| sheet.contains(e)) {
-        return None;
+/// Pictures are compressed already: deflating them again costs time for
+/// nothing (a workbook of 1,563 PNGs: 6.7 s).
+fn is_compressed(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "wdp"
+    )
+}
+
+fn plain<'p>(package: &'p Package, path: &str) -> Option<&'p Vec<u8>> {
+    package.parts.iter().find_map(|(name, body)| match body {
+        Body::Plain(bytes) if name == path => Some(bytes),
+        _ => None,
+    })
+}
+
+fn set_plain(package: &mut Package, path: &str, bytes: Vec<u8>) {
+    match package.parts.iter_mut().find(|(name, _)| name == path) {
+        Some((_, body)) => *body = Body::Plain(bytes),
+        None => package.parts.push((path.to_owned(), Body::Plain(bytes))),
     }
-    // (where the value starts, the error, its replacement)
-    let mut hits: Vec<(usize, &str, Option<&str>)> = Vec::new();
-    for (error, instead) in ENGINE_ERRORS {
-        let value = format!("<v>{error}</v>");
-        hits.extend(
-            sheet
-                .match_indices(&value)
-                .map(|(at, _)| (at, error, instead)),
-        );
-    }
-    hits.sort_by_key(|h| h.0);
-    let mut out = String::with_capacity(sheet.len());
-    let mut done = 0;
-    for (at, error, instead) in hits {
-        match instead {
-            Some(instead) => {
-                out.push_str(&sheet[done..at]);
-                out.push_str(&format!("<v>{instead}</v>"));
-            }
-            None => {
-                // A number now: the cell's `t="e"` goes too.
-                let cell = sheet[..at].rfind("<c ").filter(|&c| c >= done);
-                match cell.and_then(|c| sheet[c..at].find('>').map(|gt| (c, c + gt))) {
-                    Some((c, gt)) => {
-                        out.push_str(&sheet[done..c]);
-                        out.push_str(&sheet[c..gt].replace(" t=\"e\"", ""));
-                        out.push_str(&sheet[gt..at]);
-                    }
-                    None => out.push_str(&sheet[done..at]),
-                }
-                out.push_str("<v>0</v>");
-            }
-        }
-        done = at + format!("<v>{error}</v>").len();
-    }
-    out.push_str(&sheet[done..]);
-    Some(out)
 }
 
 /// The `uri` attribute of an `<ext>` element.
@@ -1111,21 +1111,6 @@ mod tests {
         let ext = r#"<ext uri="u" xmlns:x14="x14ns"><x14:a xr:b="1"/></ext>"#;
         let got = rename_ids(ext, &r, &renamed).ok().flatten().map(|(_, p)| p);
         assert_eq!(got, Some(["xr".to_owned()].into()));
-    }
-
-    #[test]
-    fn engine_errors_become_excel_values() {
-        let sheet = r#"<sheetData><row r="1"><c r="A1" s="2" t="e"><f>B1+1</f><v>#CIRC!</v></c><c r="B1" t="e"><f>X()</f><v>#N/IMPL</v></c><c r="C1" t="e"><v>#DIV/0!</v></c><c r="D1" t="s"><v>0</v></c></row></sheetData>"#;
-        assert_eq!(
-            fix_error_values(sheet).as_deref(),
-            Some(
-                r#"<sheetData><row r="1"><c r="A1" s="2"><f>B1+1</f><v>0</v></c><c r="B1" t="e"><f>X()</f><v>#N/A</v></c><c r="C1" t="e"><v>#DIV/0!</v></c><c r="D1" t="s"><v>0</v></c></row></sheetData>"#
-            )
-        );
-        assert_eq!(
-            fix_error_values("<c r=\"A1\" t=\"e\"><v>#REF!</v></c>"),
-            None
-        );
     }
 
     #[test]

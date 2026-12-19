@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fs_core::Workbook;
-use fs_io::{FileFormat, Kept, Opened};
+use fs_core::{Exported, Workbook};
+use fs_io::{FileFormat, Kept, Opened, Source};
 
 use crate::editing::Alert;
 use crate::model::GridModel;
@@ -37,6 +37,9 @@ pub struct Document {
     pub format: FileFormat,
     /// What saving as .xlsx puts back, and what it loses.
     pub kept: Arc<Kept>,
+    /// The .xlsx file held open, which the kept parts are copied from
+    /// (`None`: they are in `kept`).
+    pub source: Option<Arc<Source>>,
     /// The history's change count when it was last saved or opened.
     pub saved_changes: u64,
     /// The change count of the last AutoRecover copy.
@@ -57,6 +60,7 @@ impl Document {
             name: "Book1".to_owned(),
             format: FileFormat::Xlsx,
             kept: Arc::new(Kept::default()),
+            source: None,
             saved_changes: 0,
             autosaved_changes: 0,
             recovered: false,
@@ -75,14 +79,15 @@ pub enum WriteTarget {
     Recovery,
 }
 
-/// Bytes the engine exported, for the view to write on a worker thread
+/// What the engine exported, for the view to write on a worker thread
 /// and answer with [`crate::editing::Input::Written`].
 #[derive(Debug)]
 pub struct FileTask {
     pub target: WriteTarget,
     pub format: FileFormat,
-    pub bytes: Vec<u8>,
+    pub exported: Exported,
     pub kept: Arc<Kept>,
+    pub source: Option<Arc<Source>>,
     /// The change count the bytes hold.
     pub changes: u64,
 }
@@ -290,19 +295,20 @@ impl GridModel {
         self.send_job(job);
     }
 
-    /// The engine finished an export: the bytes go to the view to write.
-    pub(crate) fn exported(&mut self, result: Result<Vec<u8>, String>) {
+    /// The engine finished an export: the view writes it.
+    pub(crate) fn exported(&mut self, result: Result<Exported, String>) {
         let Some(export) = self.exporting.take() else {
             return;
         };
         self.slow_export = export.started.elapsed() > SLOW_EXPORT;
         match result {
-            Ok(bytes) => {
+            Ok(exported) => {
                 self.file_task = Some(FileTask {
                     target: export.target,
                     format: export.format,
-                    bytes,
+                    exported,
                     kept: self.doc.kept.clone(),
+                    source: self.doc.source.clone(),
                     changes: export.changes,
                 });
             }
@@ -364,14 +370,16 @@ impl GridModel {
             kept,
             active_sheet,
             notes,
+            source,
         } = opened;
         let recalc = kept.recalc_on_load;
-        self.replace(Workbook::loaded(Box::new(engine)), active_sheet);
+        self.replace(Workbook::from_engine(Box::new(engine)), active_sheet);
         self.doc = match recovered_name {
             Some(name) => Document {
                 name,
                 recovered: true,
                 kept: Arc::new(kept),
+                source: source.map(Arc::new),
                 ..Document::new_book()
             },
             None => Document {
@@ -379,6 +387,7 @@ impl GridModel {
                 path: Some(path),
                 format,
                 kept: Arc::new(kept),
+                source: source.map(Arc::new),
                 ..Document::new_book()
             },
         };
@@ -471,6 +480,17 @@ mod tests {
         settle(m);
     }
 
+    /// The bytes of an exported file (as the view would write them).
+    fn bytes_of(task: FileTask) -> Vec<u8> {
+        match task.exported {
+            Exported::Bytes(bytes) => bytes,
+            exported => match fs_io::xlsx_bytes(exported, &task.kept, None) {
+                Ok(bytes) => bytes,
+                Err(err) => panic!("{err}"),
+            },
+        }
+    }
+
     /// Runs the save the view would: export, then "write" (keeping bytes).
     fn save(m: &mut GridModel, path: &str) -> Vec<u8> {
         let path = PathBuf::from(path);
@@ -486,7 +506,7 @@ mod tests {
             result: Ok(()),
             changes: task.changes,
         });
-        task.bytes
+        bytes_of(task)
     }
 
     #[test]
@@ -659,6 +679,7 @@ mod tests {
                 kept,
                 active_sheet: 0,
                 notes: vec!["3 values were left out.".to_owned()],
+                source: None,
             },
             path: PathBuf::from(r"C:\x\Sales.xlsx"),
             recovered_name: None,
@@ -696,6 +717,7 @@ mod tests {
                 kept: Kept::default(),
                 active_sheet: 0,
                 notes: Vec::new(),
+                source: None,
             },
             path: PathBuf::from(r"C:\recovery\1.xlsx"),
             recovered_name: Some("Budget".to_owned()),
@@ -725,6 +747,7 @@ mod tests {
                 kept: Kept::default(),
                 active_sheet: 0,
                 notes: Vec::new(),
+                source: None,
             },
             path: PathBuf::from(r"C:\x\B.xlsx"),
             recovered_name: None,

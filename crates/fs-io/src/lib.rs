@@ -9,17 +9,20 @@ pub mod csv;
 pub mod keep;
 pub mod recent;
 pub mod recovery;
+mod source;
 mod xml;
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use fs_calc::Exported;
 use fs_calc::{Engine, IronCalcEngine, panic_message};
 
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
+pub use source::Source;
 
 /// A file format we open and save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +64,8 @@ impl FileFormat {
 pub enum Progress {
     /// Reading the file: the share read.
     Reading(f64),
-    /// Reading the workbook's contents (no share known).
-    Loading,
+    /// Reading the workbook's contents: the share done.
+    Loading(f64),
     /// Filling cells from a CSV file: the share done.
     Filling(f64),
 }
@@ -77,6 +80,19 @@ pub struct Opened {
     pub active_sheet: u32,
     /// Things the user should hear about (values left out, …).
     pub notes: Vec<String>,
+    /// The file, held open: saving copies what was kept from it.
+    pub source: Option<Source>,
+}
+
+/// Where the parts kept from an .xlsx file (pictures, charts, …) stay
+/// while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepParts {
+    /// In the file, held open so no one changes it (as Excel does); in
+    /// memory when someone else has it open for writing.
+    InFile,
+    /// In memory (a file that may go away, like an AutoRecover copy).
+    InMemory,
 }
 
 /// The name of a workbook read from `path`: its file name without the
@@ -91,7 +107,36 @@ pub fn workbook_name(path: &Path) -> String {
 /// Opens `path`: an .xlsx workbook, or a CSV file (by extension; other
 /// files by their content). `progress` hears how far it got.
 pub fn open(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Opened, String> {
-    let bytes = read_file(path, progress)?;
+    open_with(path, KeepParts::InFile, progress)
+}
+
+/// [`open`], choosing where what is kept from an .xlsx file stays.
+pub fn open_with(
+    path: &Path,
+    keep: KeepParts,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Opened, String> {
+    let xlsx_by_name = FileFormat::from_path(path) == Some(FileFormat::Xlsx);
+    let source = match keep {
+        KeepParts::InFile if xlsx_by_name => match Source::lock(path) {
+            Ok(source) => Some(source),
+            Err(err) => {
+                log::info!(
+                    "{} stays unlocked ({err}): kept parts go in memory",
+                    path.display()
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    let bytes = match &source {
+        Some(source) => {
+            let mut file = source.file()?;
+            read_from(&mut file, path, progress)?
+        }
+        None => read_file(path, progress)?,
+    };
     let name = workbook_name(path);
     let format = FileFormat::from_path(path).unwrap_or(if bytes.starts_with(b"PK\x03\x04") {
         FileFormat::Xlsx
@@ -99,7 +144,7 @@ pub fn open(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Opened, S
         FileFormat::Csv(CsvFormat::default())
     });
     catch_unwind(AssertUnwindSafe(|| match format {
-        FileFormat::Xlsx => open_xlsx(&bytes, &name, progress),
+        FileFormat::Xlsx => open_xlsx(&bytes, &name, source, progress),
         FileFormat::Csv(_) => open_csv(&bytes, &name, progress),
     }))
     .unwrap_or_else(|payload| {
@@ -112,6 +157,16 @@ pub fn open(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Opened, S
 
 fn read_file(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>, String> {
     let mut file = File::open(path).map_err(|e| io_message(path, &e))?;
+    read_from(&mut file, path, progress)
+}
+
+fn read_from(
+    file: &mut File,
+    path: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Vec<u8>, String> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| io_message(path, &e))?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     let mut chunk = vec![0u8; 1 << 20];
@@ -131,11 +186,13 @@ fn read_file(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>,
 fn open_xlsx(
     bytes: &[u8],
     name: &str,
+    source: Option<Source>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Opened, String> {
-    progress(Progress::Loading);
-    let engine = IronCalcEngine::from_xlsx(bytes, name).map_err(|e| e.to_string())?;
-    let kept = Kept::read(bytes);
+    progress(Progress::Loading(0.0));
+    let engine = IronCalcEngine::read_xlsx(bytes, name, &mut |f| progress(Progress::Loading(f)))
+        .map_err(|e| e.to_string())?;
+    let kept = Kept::read(bytes, source.is_some());
     let sheets = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     let active_sheet = if kept.active_sheet < sheets {
         kept.active_sheet
@@ -148,6 +205,7 @@ fn open_xlsx(
         kept,
         active_sheet,
         notes: Vec::new(),
+        source,
     })
 }
 
@@ -186,6 +244,7 @@ fn open_csv(
         kept: Kept::default(),
         active_sheet: 0,
         notes,
+        source: None,
     })
 }
 
@@ -205,58 +264,107 @@ fn sheet_name_for(name: &str) -> String {
     }
 }
 
-/// What to give the workbook's recalculation job so it writes `format`:
-/// the engine's .xlsx bytes, or `sheet` as CSV. Runs on the worker while
-/// the engine is out; [`write_file`] finishes the work without it.
+/// What to give the workbook's recalculation job so it saves `format`: a
+/// copy of the workbook to write as .xlsx (quick: input waits only for the
+/// copy), or `sheet` as CSV. Runs on the worker while the engine is out;
+/// [`write_file`] does the rest without it.
 pub fn exporter(
     format: FileFormat,
     sheet: u32,
-) -> impl FnOnce(&dyn Engine) -> Result<Vec<u8>, String> + Send + 'static {
+) -> impl FnOnce(&dyn Engine) -> Result<Exported, String> + Send + 'static {
     move |engine: &dyn Engine| match format {
-        FileFormat::Xlsx => engine.to_xlsx().map_err(|e| e.to_string()),
+        FileFormat::Xlsx => engine
+            .save_snapshot()
+            .map(|snapshot| Exported::Xlsx(Box::new(snapshot)))
+            .map_err(|e| e.to_string()),
         FileFormat::Csv(csv_format) => {
             let text = csv::write(engine, sheet, csv_format.delimiter)?;
-            Ok(csv::encode(&text, csv_format.encoding))
+            Ok(Exported::Bytes(csv::encode(&text, csv_format.encoding)))
         }
     }
 }
 
-/// Writes what [`exporter`] made to `path`: for .xlsx, with what `kept`
-/// holds put back. The file is replaced only once the new one is
-/// completely written (a failure leaves the old one as it was).
+/// The .xlsx file for `exported`, with what `kept` holds put back (the
+/// parts still in the original file read from `source`), zipped into
+/// `out`.
+fn write_xlsx<W: Write>(
+    exported: Exported,
+    kept: &Kept,
+    source: Option<&File>,
+    out: W,
+) -> Result<W, String> {
+    let Exported::Xlsx(snapshot) = exported else {
+        return Err("the workbook wasn't exported as .xlsx".to_owned());
+    };
+    let mut package = snapshot.write().map_err(|e| e.to_string())?;
+    kept.merge(&mut package)
+        .map_err(|why| format!("The file couldn't be finished: {why}"))?;
+    kept.write(&package, out, source)
+        .map_err(|why| format!("The file couldn't be finished: {why}"))
+}
+
+/// The .xlsx file's bytes, for an AutoRecover copy (see [`write_file`]).
+pub fn xlsx_bytes(
+    exported: Exported,
+    kept: &Kept,
+    source: Option<&Source>,
+) -> Result<Vec<u8>, String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let guard = source.map(Source::file).transpose()?;
+        write_xlsx(
+            exported,
+            kept,
+            guard.as_deref(),
+            io::Cursor::new(Vec::new()),
+        )
+        .map(io::Cursor::into_inner)
+    }))
+    .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
+}
+
+/// Writes what [`exporter`] made to `path`, on a worker thread: for .xlsx,
+/// with what `kept` holds put back, the parts still in the original file
+/// read from `source`, which then holds the new file instead. The file is
+/// replaced only once the new one is completely written (a failure leaves
+/// the old one as it was).
 pub fn write_file(
     path: &Path,
     format: FileFormat,
-    bytes: Vec<u8>,
+    exported: Exported,
     kept: Option<&Kept>,
+    source: Option<&Source>,
 ) -> Result<(), String> {
-    let nothing_kept = Kept::default();
-    let bytes = match format {
-        // Always through `merge_into`: it also turns IronCalc's own error
-        // values into ones Excel opens.
-        FileFormat::Xlsx => {
-            let kept = kept.unwrap_or(&nothing_kept);
-            catch_unwind(AssertUnwindSafe(|| kept.merge_into(bytes)))
-                .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
-                .map_err(|why| format!("The file couldn't be finished: {why}"))?
+    catch_unwind(AssertUnwindSafe(|| match (format, exported) {
+        (FileFormat::Csv(_), Exported::Bytes(bytes)) => {
+            replace_file(path, &bytes).map_err(|e| io_message(path, &e))
         }
-        FileFormat::Csv(_) => bytes,
-    };
-    replace_file(path, &bytes).map_err(|e| io_message(path, &e))
+        (FileFormat::Xlsx, exported) => {
+            let nothing_kept = Kept::default();
+            let kept = kept.unwrap_or(&nothing_kept);
+            let mut guard = source.map(Source::file).transpose()?;
+            let relock = guard.is_some();
+            let new_lock = replace_file_with(path, relock, |file| {
+                let out = BufWriter::with_capacity(1 << 20, file);
+                let out = write_xlsx(exported, kept, guard.as_deref(), out)?;
+                out.into_inner().map(|_| ()).map_err(|e| e.to_string())
+            })?;
+            // The new file holds the kept parts now: keep it open instead.
+            if let (Some(guard), Some(new_lock)) = (guard.as_mut(), new_lock) {
+                **guard = new_lock;
+            }
+            Ok(())
+        }
+        (FileFormat::Csv(_), Exported::Xlsx(_)) => {
+            Err("the workbook wasn't exported as CSV".to_owned())
+        }
+    }))
+    .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
 }
 
 /// Writes `bytes` to a temporary file next to `path`, then puts it in
 /// `path`'s place.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temp = dir.join(format!("~${name}.{}.tmp", std::process::id()));
+    let temp = temp_path(path);
     let written = (|| {
         let mut file = File::create(&temp)?;
         file.write_all(bytes)?;
@@ -271,6 +379,55 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+/// Where a new version of `path` is written before it takes its place.
+fn temp_path(path: &Path) -> PathBuf {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    dir.join(format!("~${name}.{}.tmp", std::process::id()))
+}
+
+/// Has `write` fill a temporary file next to `path`, then puts it in
+/// `path`'s place; with `lock`, returns the new file held open (see
+/// [`Source`]). Errors are for the user.
+fn replace_file_with(
+    path: &Path,
+    lock: bool,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<Option<File>, String> {
+    let temp = temp_path(path);
+    let fail = |why: String| {
+        let _ = fs::remove_file(&temp);
+        why
+    };
+    let mut file = File::create(&temp).map_err(|e| io_message(path, &e))?;
+    write(&mut file).map_err(fail)?;
+    file.sync_all().map_err(|e| fail(io_message(path, &e)))?;
+    drop(file);
+    // Held before the rename, so nothing can change it in between.
+    let held = if lock {
+        match Source::lock(&temp) {
+            Ok(source) => source.into_file(),
+            Err(err) => {
+                log::warn!("could not hold {} open: {err}", path.display());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Err(err) = fs::rename(&temp, path) {
+        drop(held);
+        return Err(fail(io_message(path, &err)));
+    }
+    Ok(held)
 }
 
 /// A file error as the user should read it.

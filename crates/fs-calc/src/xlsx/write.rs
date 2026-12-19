@@ -45,15 +45,23 @@ pub struct SaveSnapshot {
     /// By sheet, by formula index: the parsed formulas.
     pub(crate) parsed: Vec<Vec<Arc<Node>>>,
     /// By sheet: the formula texts the file had.
-    pub(crate) formulas: Vec<SheetFormulas>,
+    pub(crate) formulas: Arc<Vec<SheetFormulas>>,
     /// By sheet: the cells edited since the file was opened.
     pub(crate) edited: Vec<HashSet<(i32, i32)>>,
+}
+
+impl std::fmt::Debug for SaveSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaveSnapshot")
+            .field("sheets", &self.workbook.worksheets.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SaveSnapshot {
     pub fn new(
         model: &Model<'_>,
-        formulas: Vec<SheetFormulas>,
+        formulas: Arc<Vec<SheetFormulas>>,
         edited: Vec<HashSet<(i32, i32)>>,
     ) -> Self {
         SaveSnapshot {
@@ -576,10 +584,9 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
     } = snapshot;
     let strings = std::mem::take(&mut workbook.shared_strings);
     let mut parsed = parsed.into_iter();
-    let mut formulas = formulas.into_iter();
     let mut edited = edited.into_iter();
     let mut sheets: Vec<SheetCells> = Vec::with_capacity(workbook.worksheets.len());
-    for worksheet in &mut workbook.worksheets {
+    for (index, worksheet) in workbook.worksheets.iter_mut().enumerate() {
         let data = std::mem::take(&mut worksheet.sheet_data);
         let row_list = std::mem::take(&mut worksheet.rows);
         let rc = std::mem::take(&mut worksheet.shared_formulas);
@@ -591,7 +598,8 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         }
         rows.sort_unstable();
         rows.dedup();
-        let sheet_formulas = formulas.next().unwrap_or_default();
+        let none = SheetFormulas::default();
+        let sheet_formulas = formulas.get(index).unwrap_or(&none);
         let mut sheet = SheetCells {
             name: worksheet.name.clone(),
             data,
@@ -603,8 +611,8 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             edited: edited.next().unwrap_or_default(),
             groups: Groups::default(),
         };
-        sheet.plan_groups(&sheet_formulas);
-        sheet.texts = sheet_formulas.texts;
+        sheet.plan_groups(sheet_formulas);
+        sheet.texts = sheet_formulas.texts.clone();
         sheets.push(sheet);
     }
 
@@ -760,6 +768,14 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                     tail,
                 }),
             ));
+        } else if name == "xl/workbook.xml" && recalc_on_load {
+            // Excel works the values out again when it opens the file.
+            let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+            if !text.contains("<calcPr/>") {
+                return Err("the engine wrote no calculation settings".to_owned());
+            }
+            let text = text.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
+            parts.push((name, Body::Plain(text.into_bytes())));
         } else {
             parts.push((name, Body::Plain(bytes)));
         }

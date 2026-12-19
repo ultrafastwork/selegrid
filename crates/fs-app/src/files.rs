@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use fs_io::recent::RecentFiles;
 use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryStore};
-use fs_io::{FileFormat, Progress};
+use fs_io::{FileFormat, KeepParts, Progress};
 use nsh_base::alert_dialog;
 use nsh_core::desktop::CloseReason;
 use nsh_core::element::desktop::{MenuItem, popup_menu, quit};
@@ -399,11 +399,15 @@ impl Files {
             loop {
                 timer(PROGRESS_EVERY).await;
                 let seen = progress.lock().ok().and_then(|p| *p);
-                let text = match seen {
-                    Some(Progress::Reading(f) | Progress::Filling(f)) => {
-                        format!("{name} ({:.0}%)", f * 100.0)
-                    }
-                    _ => format!("{name} ({:.0} s)", started.elapsed().as_secs_f64()),
+                // Reading the file is quick next to reading what it holds.
+                let share = match seen {
+                    Some(Progress::Reading(f)) => Some(f * 0.05),
+                    Some(Progress::Loading(f) | Progress::Filling(f)) => Some(0.05 + f * 0.95),
+                    None => None,
+                };
+                let text = match share {
+                    Some(f) => format!("{name} ({:.0}%)", f * 100.0),
+                    None => format!("{name} ({:.0} s)", started.elapsed().as_secs_f64()),
                 };
                 grid.update(|m| {
                     if m.opening.is_some() {
@@ -413,8 +417,15 @@ impl Files {
             }
         });
         let job_path = path.clone();
+        // An AutoRecover copy goes away once saved: what it keeps is held
+        // in memory. Other files are held open while the workbook is.
+        let keep = if recovered.is_some() {
+            KeepParts::InMemory
+        } else {
+            KeepParts::InFile
+        };
         let opened = blocking(move || {
-            fs_io::open(&job_path, &mut |p| {
+            fs_io::open_with(&job_path, keep, &mut |p| {
                 if let Ok(mut slot) = shared.lock() {
                     *slot = Some(p);
                 }

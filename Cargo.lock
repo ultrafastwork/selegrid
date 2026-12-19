@@ -677,6 +677,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "ironcalc",
+ "log",
  "memchr",
  "quick-xml",
  "zip",
