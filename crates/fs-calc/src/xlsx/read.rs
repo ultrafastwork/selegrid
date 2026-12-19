@@ -7,7 +7,7 @@
 //! would build (checked cell by cell in the tests).
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -23,11 +23,9 @@ use super::cells::{Block, SheetContext, read_block, read_shared_strings};
 use super::xml::{Tok, Tokens, attr_value, attrs};
 
 /// About this much of a sheet's XML goes to a worker at a time.
-const BLOCK: usize = 2 << 20;
+const BLOCK: usize = 1 << 20;
 /// Read from the zip this much at a time.
 const CHUNK: usize = 1 << 20;
-
-type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 /// A workbook read from a file, with the formula texts to write back.
 pub struct ReadWorkbook {
@@ -40,7 +38,10 @@ fn zip_err(e: zip::result::ZipError) -> String {
     e.to_string()
 }
 
-fn read_part(zip: &mut Zip<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
+fn read_part<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &str,
+) -> Result<Option<Vec<u8>>, String> {
     let mut file = match zip.by_name(path) {
         Ok(f) => f,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -53,7 +54,7 @@ fn read_part(zip: &mut Zip<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
 
 /// The worksheet parts in the order IronCalc loads them (the workbook's
 /// sheets whose relationship is a worksheet), resolved as IronCalc does.
-fn worksheet_paths(zip: &mut Zip<'_>) -> Result<Vec<String>, String> {
+fn worksheet_paths<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<String>, String> {
     let workbook = read_part(zip, "xl/workbook.xml")?.ok_or("the file has no xl/workbook.xml")?;
     let rels = read_part(zip, "xl/_rels/workbook.xml.rels")?
         .ok_or("the file has no xl/_rels/workbook.xml.rels")?;
@@ -99,7 +100,10 @@ fn worksheet_paths(zip: &mut Zip<'_>) -> Result<Vec<String>, String> {
 /// A copy of the package for IronCalc's importer: its XML parts, with each
 /// worksheet replaced by `sheets[path]` and without the shared strings
 /// (read here, much faster).
-fn skeleton(zip: &mut Zip<'_>, sheets: &HashMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+fn skeleton<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    sheets: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
     let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for i in 0..zip.len() {
@@ -183,14 +187,14 @@ struct Job {
     xml: Vec<u8>,
 }
 
-/// Reads `bytes`, an .xlsx file. `progress` hears the share read so far.
-pub fn read(
-    bytes: &[u8],
+/// Reads `file`, an .xlsx file. `progress` hears the share read so far.
+pub fn read<R: Read + Seek>(
+    file: R,
     name: &str,
     keep_texts: bool,
     progress: &mut dyn FnMut(f64),
 ) -> Result<ReadWorkbook, String> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|e| {
+    let mut zip = ZipArchive::new(file).map_err(|e| {
         format!("The file isn't an Excel workbook (.xlsx), or it is damaged. ({e})")
     })?;
     let paths = worksheet_paths(&mut zip)?;
@@ -223,9 +227,10 @@ pub fn read(
         .max(1);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     let failed = AtomicBool::new(false);
-    let (job_tx, job_rx) = sync_channel::<Job>(workers * 2);
+    // Few blocks wait: each is 1 MB of XML (and more once read).
+    let (job_tx, job_rx) = sync_channel::<Job>(2);
     let job_rx = Mutex::new(job_rx);
-    let (out_tx, out_rx) = sync_channel::<(u64, usize, Result<Block, String>)>(workers * 2);
+    let (out_tx, out_rx) = sync_channel::<(u64, usize, Result<Block, String>)>(workers);
     let sheet_count = paths.len();
 
     let (splits, assembled) = std::thread::scope(|scope| {
@@ -356,8 +361,8 @@ fn assemble(
 
 /// Reads each sheet part, keeps its XML around the rows, and sends the
 /// rows to the workers in blocks.
-fn split_sheets(
-    zip: &mut Zip<'_>,
+fn split_sheets<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
     paths: &[String],
     jobs: &std::sync::mpsc::SyncSender<Job>,
     failed: &AtomicBool,

@@ -119,7 +119,7 @@ fn main() {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let t = Instant::now();
-        let ours = xlsx::read(&bytes, &stem, true, &mut |_| {});
+        let ours = xlsx::read(std::io::Cursor::new(&bytes[..]), &stem, true, &mut |_| {});
         let ours_s = t.elapsed().as_secs_f64();
         if ours_only {
             drop(bytes);

@@ -100,7 +100,12 @@ fn main() {
             failed = true;
             continue;
         };
-        let read = match xlsx::read(&bytes, &stem, !ours_only, &mut |_| {}) {
+        let read = match xlsx::read(
+            std::io::Cursor::new(&bytes[..]),
+            &stem,
+            !ours_only,
+            &mut |_| {},
+        ) {
             Ok(r) => r,
             Err(e) => {
                 println!("{name}: can't open: {e}");

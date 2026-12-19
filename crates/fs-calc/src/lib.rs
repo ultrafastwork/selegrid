@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 
 #[doc(hidden)]
@@ -417,9 +418,20 @@ impl IronCalcEngine {
         name: &str,
         progress: &mut dyn FnMut(f64),
     ) -> Result<Self, CalcError> {
+        Self::read_xlsx_from(&mut io::Cursor::new(bytes), name, progress)
+    }
+
+    /// [`IronCalcEngine::read_xlsx`] from `file`, read a part at a time:
+    /// the file needn't be in memory (only if IronCalc's importer has to
+    /// try).
+    pub fn read_xlsx_from<R: io::Read + io::Seek>(
+        file: &mut R,
+        name: &str,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<Self, CalcError> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let read = catch_unwind(AssertUnwindSafe(|| {
-            let read = xlsx::read(bytes, name, true, progress)?;
+            let read = xlsx::read(&mut *file, name, true, progress)?;
             let model = ironcalc::base::Model::from_workbook(read.workbook, "en")?;
             Ok::<_, String>((model, read.formulas))
         }));
@@ -436,7 +448,11 @@ impl IronCalcEngine {
             Err(payload) => panic_message(payload.as_ref()),
         };
         log::warn!("reading {name} on every core failed ({why}); trying IronCalc's importer");
-        Self::import(bytes, name)
+        let mut bytes = Vec::new();
+        file.seek(io::SeekFrom::Start(0))
+            .and_then(|_| file.read_to_end(&mut bytes))
+            .map_err(|e| CalcError(format!("The file couldn't be read: {e}")))?;
+        Self::import(&bytes, name)
     }
 
     /// Reads an .xlsx file with IronCalc's importer (one core).

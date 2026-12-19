@@ -58,6 +58,48 @@ impl Source {
     }
 }
 
+/// Reads `file` from its own position: several can read one handle at
+/// once (each read says where), as opening does with the cells and what
+/// to keep.
+pub(crate) struct ReadAt<'f> {
+    file: &'f File,
+    pos: u64,
+}
+
+impl<'f> ReadAt<'f> {
+    pub(crate) fn new(file: &'f File) -> Self {
+        ReadAt { file, pos: 0 }
+    }
+}
+
+impl io::Read for ReadAt<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(self.file, buf, self.pos)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(self.file, buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl io::Seek for ReadAt<'_> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let (base, offset) = match to {
+            io::SeekFrom::Start(n) => {
+                self.pos = n;
+                return Ok(n);
+            }
+            io::SeekFrom::Current(d) => (self.pos, d),
+            io::SeekFrom::End(d) => (self.file.metadata()?.len(), d),
+        };
+        self.pos = base
+            .checked_add_signed(offset)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
+        Ok(self.pos)
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -86,6 +128,17 @@ mod tests {
             let _ = file.read_to_string(&mut text);
         }
         assert_eq!(text, "opened", "the handle still reads what was opened");
+        if let Ok(file) = source.file() {
+            // Two readers of one handle keep their own places.
+            let (mut x, mut y) = (ReadAt::new(&file), ReadAt::new(&file));
+            let mut two = [0u8; 2];
+            assert!(x.seek(SeekFrom::Start(2)).is_ok());
+            assert!(x.read_exact(&mut two).is_ok() && &two == b"en");
+            assert!(y.read_exact(&mut two).is_ok() && &two == b"op");
+            assert!(x.read_exact(&mut two).is_ok() && &two == b"ed");
+            assert_eq!(y.seek(SeekFrom::End(-1)).ok(), Some(5));
+            assert!(y.seek(SeekFrom::Current(-9)).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

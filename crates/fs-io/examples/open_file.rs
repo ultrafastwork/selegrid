@@ -50,9 +50,9 @@ fn main() -> std::process::ExitCode {
     println!("OPENED");
     // Memory is sampled now.
     std::thread::sleep(Duration::from_secs(3));
-    if let Ok(bytes) = std::fs::read(&path) {
+    if let Ok(file) = std::fs::File::open(&path) {
         let t = Instant::now();
-        let _ = fs_io::Kept::read(&bytes, opened.source.is_some());
+        let _ = fs_io::Kept::read_from(file, opened.source.is_some());
         println!(
             "of which reading what to keep: {:.2} s",
             t.elapsed().as_secs_f64()

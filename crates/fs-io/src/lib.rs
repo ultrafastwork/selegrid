@@ -22,6 +22,7 @@ use fs_calc::{Engine, IronCalcEngine, panic_message};
 
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
+use source::ReadAt;
 pub use source::Source;
 
 /// A file format we open and save.
@@ -62,7 +63,8 @@ impl FileFormat {
 /// How far opening a file got.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Progress {
-    /// Reading the file: the share read.
+    /// Reading a file into memory first (CSV, or an .xlsx that can't be
+    /// held open): the share read.
     Reading(f64),
     /// Reading the workbook's contents: the share done.
     Loading(f64),
@@ -130,21 +132,40 @@ pub fn open_with(
         },
         _ => None,
     };
-    let bytes = match &source {
-        Some(source) => {
-            let mut file = source.file()?;
-            read_from(&mut file, path, progress)?
-        }
-        None => read_file(path, progress)?,
-    };
     let name = workbook_name(path);
+    if let Some(source) = source {
+        // Read from the held file a part at a time: a file of pictures
+        // needn't pass through memory.
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let file = source.file()?;
+            read_xlsx(
+                ReadAt::new(&file),
+                ReadAt::new(&file),
+                &name,
+                true,
+                progress,
+            )
+        }))
+        .unwrap_or_else(|payload| {
+            Err(CouldNotRead::Engine(format!(
+                "The file couldn't be read (it failed: {}).",
+                panic_message(payload.as_ref())
+            )))
+        });
+        let (engine, kept) = read.map_err(|why| match why {
+            CouldNotRead::Engine(why) => why,
+            CouldNotRead::File(why) => io_message(path, &why),
+        })?;
+        return Ok(opened_xlsx(engine, kept, Some(source)));
+    }
+    let bytes = read_file(path, progress)?;
     let format = FileFormat::from_path(path).unwrap_or(if bytes.starts_with(b"PK\x03\x04") {
         FileFormat::Xlsx
     } else {
         FileFormat::Csv(CsvFormat::default())
     });
     catch_unwind(AssertUnwindSafe(|| match format {
-        FileFormat::Xlsx => open_xlsx(&bytes, &name, source, progress),
+        FileFormat::Xlsx => open_xlsx(&bytes, &name, progress),
         FileFormat::Csv(_) => open_csv(&bytes, &name, progress),
     }))
     .unwrap_or_else(|payload| {
@@ -157,16 +178,6 @@ pub fn open_with(
 
 fn read_file(path: &Path, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>, String> {
     let mut file = File::open(path).map_err(|e| io_message(path, &e))?;
-    read_from(&mut file, path, progress)
-}
-
-fn read_from(
-    file: &mut File,
-    path: &Path,
-    progress: &mut dyn FnMut(Progress),
-) -> Result<Vec<u8>, String> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| io_message(path, &e))?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     let mut chunk = vec![0u8; 1 << 20];
@@ -183,38 +194,74 @@ fn read_from(
     Ok(bytes)
 }
 
+/// Why an .xlsx file couldn't be read.
+enum CouldNotRead {
+    /// What the engine said, for the user.
+    Engine(String),
+    /// Reading the file itself failed.
+    File(io::Error),
+}
+
+impl From<String> for CouldNotRead {
+    fn from(why: String) -> Self {
+        CouldNotRead::Engine(why)
+    }
+}
+
+/// Reads the workbook from `cells` and what to keep from `kept_file`
+/// (two readers of the same file), at the same time.
+fn read_xlsx<R: Read + Seek + Send>(
+    mut cells: R,
+    kept_file: R,
+    name: &str,
+    parts_in_file: bool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(IronCalcEngine, Kept), CouldNotRead> {
+    progress(Progress::Loading(0.0));
+    // A file that can't be read at all is a file error, not a damaged one.
+    cells
+        .read_exact(&mut [0u8; 1])
+        .and_then(|_| cells.seek(SeekFrom::Start(0)))
+        .map_err(CouldNotRead::File)?;
+    std::thread::scope(|scope| {
+        let kept = scope.spawn(|| Kept::read_from(kept_file, parts_in_file));
+        let engine = IronCalcEngine::read_xlsx_from(&mut cells, name, &mut |f| {
+            progress(Progress::Loading(f))
+        });
+        let kept = kept.join().map_err(|p| panic_message(p.as_ref()))?;
+        Ok((engine.map_err(|e| e.to_string())?, kept))
+    })
+}
+
 fn open_xlsx(
     bytes: &[u8],
     name: &str,
-    source: Option<Source>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Opened, String> {
-    progress(Progress::Loading(0.0));
-    // What to keep is read at the same time as the cells.
-    let parts_in_file = source.is_some();
-    let (engine, kept) = std::thread::scope(|scope| {
-        let kept = scope.spawn(|| Kept::read(bytes, parts_in_file));
-        let engine =
-            IronCalcEngine::read_xlsx(bytes, name, &mut |f| progress(Progress::Loading(f)));
-        let kept = kept.join().map_err(|p| panic_message(p.as_ref()));
-        (engine, kept)
-    });
-    let engine = engine.map_err(|e| e.to_string())?;
-    let kept = kept?;
+    let cursor = || io::Cursor::new(bytes);
+    let (engine, kept) =
+        read_xlsx(cursor(), cursor(), name, false, progress).map_err(|why| match why {
+            CouldNotRead::Engine(why) => why,
+            CouldNotRead::File(why) => why.to_string(),
+        })?;
+    Ok(opened_xlsx(engine, kept, None))
+}
+
+fn opened_xlsx(engine: IronCalcEngine, kept: Kept, source: Option<Source>) -> Opened {
     let sheets = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     let active_sheet = if kept.active_sheet < sheets {
         kept.active_sheet
     } else {
         0
     };
-    Ok(Opened {
+    Opened {
         engine,
         format: FileFormat::Xlsx,
         kept,
         active_sheet,
         notes: Vec::new(),
         source,
-    })
+    }
 }
 
 fn open_csv(

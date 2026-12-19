@@ -75,7 +75,12 @@ fn rich_workbook() -> Vec<u8> {
 fn open(path: &Path) -> Opened {
     let mut stages = Vec::new();
     let opened = ok(fs_io::open(path, &mut |p| stages.push(p)));
-    assert!(stages.iter().any(|p| matches!(p, Progress::Reading(_))));
+    // A held .xlsx file is read as it loads; others are read first.
+    assert!(
+        stages
+            .iter()
+            .any(|p| matches!(p, Progress::Reading(_) | Progress::Loading(_)))
+    );
     opened
 }
 

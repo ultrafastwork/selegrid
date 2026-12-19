@@ -397,8 +397,13 @@ impl Kept {
     /// the file stays open (a [`crate::Source`]) and saving copies the
     /// kept parts from it; otherwise they are held here.
     pub fn read(bytes: &[u8], parts_in_file: bool) -> Kept {
+        Kept::read_from(Cursor::new(bytes), parts_in_file)
+    }
+
+    /// [`Kept::read`] from `file`, read a part at a time.
+    pub fn read_from<R: Read + std::io::Seek>(file: R, parts_in_file: bool) -> Kept {
         let mut kept = Kept::default();
-        let mut zip = match ZipArchive::new(Cursor::new(bytes)) {
+        let mut zip = match ZipArchive::new(file) {
             Ok(zip) => zip,
             Err(err) => {
                 log::warn!("not a zip file: {err}");
