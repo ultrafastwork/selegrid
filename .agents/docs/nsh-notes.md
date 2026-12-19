@@ -189,10 +189,11 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   `flex_wrap()` lets a row wrap onto more lines.
 - **Press counts**: `on_press_down(|e: &PressEvent| e.clicks)` is 2 on a double click (the format painter's
   "keep painting").
-- **Paint cost** (scroll bench, 1918 × 1120 window): a sheet where every cell has a font, color, border or fill
-  costs Direct2D more to replay than plain cells (about 20 ms frames in the fast phases vs 16.7). Grouping texts by
-  font didn't change it; joining border segments helped a little. Text count and colors add up; no single item
-  kind is the cost.
+- **A canvas clip is expensive**: `Painter::clip` builds a geometry and pushes a Direct2D *layer* with an
+  anti-aliased mask (`nsh-platform-windows` `canvas.rs`, `push_mask`); there is no axis-aligned clip on the
+  canvas. A frame of a big window with one clip per cut-off text (~150) ran at 50 fps; sharing one clip per column
+  (`scene.rs`, `cut`) brought it to 60. Keep clips per frame in the single digits.
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

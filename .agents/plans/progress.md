@@ -203,11 +203,6 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 ## Known gaps
 - (M4) **Nothing of M4 was seen on screen** (toolbar, menus, dialogs, drawing of formats): the logic is tested in
   code; M4 list in `onscreen-checks.md`.
-- (M4) **Scrolling a fully formatted sheet in a big window** (1918 × 1120, every cell formatted) runs at about
-  50 fps in the fast and jump phases (frame gap mean 20 ms; target 60 fps): the grid's own work is 3–4 ms, the
-  rest is Direct2D replaying more texts, colors and lines. At 1200 × 800, and at wheel speed in any size, it's
-  60 fps. Possible fixes: draw identical neighbouring fills as one rectangle, or ask NSH for cached text layouts
-  across frames (they are cached per text; jumps make every text new). Plain sheets are unchanged (60 fps).
 - (M4) No Format Cells dialog (Ctrl+1): custom number codes go through "More Number Formats..." (a text prompt);
   there's no border color/style picker (Draw Borders), no "More Colors" or theme tints in the color menus, no
   pattern fill picker, no protection settings, no New/Modify Cell Style. Fonts come from a fixed list of 14; sizes
@@ -348,7 +343,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M3 pass, while `fs-app` has the file open: write-open / read-open / Excel | refused / allowed / opens read-only |
 | 2026-12-19 | M4 scroll 1,000,000 × 10, every cell formatted (`--bench-formatted`), 1200 × 638 pt view, dev-release: frame gap mean / grid code mean, p95 (target 60 fps, grid < 16, ideally < 4 ms) | wheel 16.8 / 1.34, 1.88; fast 16.7 / 3.10, 3.83; jumps 16.7 / 2.07, 3.83 ms (before the measuring fix: fast 20.1 / 7.90 ms) |
 | 2026-12-19 | Same, plain cells (M4 build) | wheel 16.8 / 1.11; fast 16.7 / 2.79; jumps 16.7 / 2.25 ms |
-| 2026-12-19 | Same formatted, 1918 × 990 pt view | wheel 16.8 / 1.72; fast 20.4 / 4.16; jumps 20.0 / 3.34 ms (**about 50 fps: missed**, Direct2D replay; plain at this size: 16.7 in every phase) |
+| 2026-12-19 | Same formatted, 1918 × 990 pt view, first build | wheel 16.8 / 1.72; fast 20.4 / 4.16; jumps 20.0 / 3.34 ms (about 50 fps: missed) |
+| 2026-12-19 | Same after sharing clips (one per column, not one per cut-off text: 150 → 7 Direct2D layers a frame), 1918 × 990 / 1200 × 638, 2 runs each | every phase 16.7 ms (60 fps) in both sizes; grid mean wheel 1.1–1.6, fast 3.0–4.5, jumps 1.9–3.1 ms |
 | 2026-12-19 | M4 frame parts, 200,000 × 10 (`formatted_frame_cost`, measuring injected): display / style index per cell, scene per frame | plain 771 ns / 30 ns / 0.37 ms; formatted 1.01 µs / 20 ns / 0.53 ms |
 | 2026-12-19 | M4, 50.6 MB file (11.3M cells), `measure-open.ps1`, 2 runs: open (target < 5 s) / peak while opening | 1.89–2.10 s / 1.03× (721–736 vs 699–712 MB) |
 | 2026-12-19 | Same: save — input waits (target < 1 s) / writing after | 0.64–0.67 s / 1.51–1.61 s; 48.8 MB file |

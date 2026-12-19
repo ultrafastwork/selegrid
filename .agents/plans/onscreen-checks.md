@@ -214,4 +214,4 @@ Files and speed
 - [ ] Open one of the owner's formatted workbooks: fonts, fills, borders, merged cells, number formats, wrapped and
       rotated text look like Excel's. Save, open the copy in Excel: the formatting is all still there.
 - [ ] `fs-app.exe --scroll-bench out.txt --bench-formatted` on the dev-release build scrolls a formatted sheet
-      smoothly (numbers in progress.md); with the window maximized it may drop a little in the fast phases.
+      smoothly (numbers in progress.md), also with the window maximized. Long texts cut off by a neighbour still stop at the cell edge.

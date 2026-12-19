@@ -659,6 +659,8 @@ fn draw_pane(
     // Texts. One-line texts too wide run on over blank neighbours (right
     // of left-aligned text, left of right-aligned, both sides of centered).
     let mut texts = Vec::new();
+    // Texts cut sideways, by clip: (left, right, top, bottom, items).
+    let mut cut: Vec<(f64, f64, f64, f64, Vec<Item>)> = Vec::new();
     let last_col_end = c1.end();
     for (ri, row) in pane.rows.iter().enumerate() {
         for (ci, col) in pane.cols.iter().enumerate() {
@@ -670,12 +672,13 @@ fn draw_pane(
             };
             let rect = Rect::new(col.pos, row.pos, col.size, row.size);
             let placed = lay_out_text(cells, row.index, col.index, cell, rect);
-            if !placed.clip {
+            let mut clip_start = rect.x;
+            let mut clip_end = rect.right() - 1.0;
+            let inside = |start: f64, end: f64| placed.left >= start && placed.right <= end;
+            if !placed.clip && inside(clip_start, clip_end) {
                 texts.extend(placed.items);
                 continue;
             }
-            let mut clip_start = rect.x;
-            let mut clip_end = rect.right() - 1.0;
             if placed.spill {
                 let blank = |c: u32| cells.is_blank(row.index, c) && !merged(row.index, c);
                 let mut crossed = Vec::new();
@@ -711,11 +714,39 @@ fn draw_pane(
                     });
                 }
             }
-            let clip = Rect::new(clip_start, row.pos, clip_end - clip_start, row.size - 1.0);
-            texts.push(Item::PushClip(clip));
-            texts.extend(placed.items);
-            texts.push(Item::PopClip);
+            if !placed.clip && inside(clip_start, clip_end) {
+                // The blank neighbours hold all of it.
+                texts.extend(placed.items);
+                continue;
+            }
+            if placed.clip {
+                // Taller than its row: a clip of its own.
+                let clip = Rect::new(clip_start, row.pos, clip_end - clip_start, row.size - 1.0);
+                texts.push(Item::PushClip(clip));
+                texts.extend(placed.items);
+                texts.push(Item::PopClip);
+                continue;
+            }
+            // Cut only sideways: texts cut at the same left and right (a
+            // column) share one tall clip, as each clip is a Direct2D layer.
+            let bottom = row.pos + row.size - 1.0;
+            match cut
+                .iter_mut()
+                .find(|g| g.0 == clip_start && g.1 == clip_end)
+            {
+                Some(g) => {
+                    g.2 = g.2.min(row.pos);
+                    g.3 = g.3.max(bottom);
+                    g.4.extend(placed.items);
+                }
+                None => cut.push((clip_start, clip_end, row.pos, bottom, placed.items)),
+            }
         }
+    }
+    for (x0, x1, y0, y1, items) in cut {
+        texts.push(Item::PushClip(Rect::new(x0, y0, x1 - x0, y1 - y0)));
+        texts.extend(items);
+        texts.push(Item::PopClip);
     }
     for (m, rect) in &shown {
         let Some(cell) = cells.cell(m.top, m.left) else {
@@ -1089,7 +1120,9 @@ fn lay_out_text(
         items: out,
         left,
         right: left + w,
-        clip: too_wide || cell.fill.is_some() || size > rect.h,
+        // Sideways overflow is judged from `left`/`right` by the caller (a
+        // clip is a Direct2D layer: only where text really runs past).
+        clip: size > rect.h,
         spill,
     }
 }
@@ -1617,7 +1650,8 @@ mod tests {
 
     #[test]
     fn long_text_runs_over_blank_cells_and_stops_at_the_next_value() {
-        let long = "a long piece of text running on";
+        // 38 characters (228 wide) don't fit in A to C (191).
+        let long = "a long piece of text running on and on";
         let mut cells = Cells::new(&[(1, 1, long, Align::Left), (1, 4, "x", Align::Left)]);
         let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
         let hw = scene.header_width;
@@ -1627,6 +1661,32 @@ mod tests {
             _ => None,
         });
         assert_eq!(clip.map(|r| r.right()), Some(hw + 3.0 * 64.0 - 1.0));
+    }
+
+    #[test]
+    fn texts_cut_in_one_column_share_a_clip() {
+        // Three long texts in A, each stopped by a value in B.
+        let long = "a long piece of text cut short";
+        let mut cells = Cells::new(&[
+            (1, 1, long, Align::Left),
+            (1, 2, "x", Align::Left),
+            (2, 1, long, Align::Left),
+            (2, 2, "x", Align::Left),
+            (3, 1, long, Align::Left),
+            (3, 2, "x", Align::Left),
+        ]);
+        let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
+        let hw = scene.header_width;
+        let clips: Vec<Rect> = scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::PushClip(r) if r.x == hw && r.y >= 20.0 && r.h < 100.0 => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clips, vec![Rect::new(hw, 20.0, 63.0, 59.0)]);
+        assert_eq!(texts(&scene).iter().filter(|t| t.0 == long).count(), 3);
     }
 
     #[test]
@@ -1973,13 +2033,18 @@ mod tests {
         let scene = build(&layout(), &vp(), &mut cells, &one_cell(5, 5), None);
         let hw = scene.header_width;
         let clip = scene.items.iter().find_map(|i| match i {
-            Item::PushClip(r) if r.y == 20.0 => Some(*r),
+            Item::PushClip(r) if r.y == 20.0 && r.x >= hw && r.h < 30.0 => Some(*r),
             _ => None,
         });
-        // 120 wide in a 64-wide C: into B and D.
-        assert_eq!(
-            clip.map(|r| (r.x, r.right())),
-            Some((hw + 64.0, hw + 4.0 * 64.0 - 1.0))
-        );
+        // 120 wide in a 64-wide C: into B and D, which hold all of it, so
+        // nothing is clipped; the gridlines it crosses are hidden.
+        assert_eq!(clip, None);
+        let hidden = |x: f64| {
+            scene.items.iter().any(|i| {
+                matches!(i, Item::Fill { rect, role: Role::Background }
+                    if rect.x == x && rect.y == 20.0 && rect.w == 1.0)
+            })
+        };
+        assert!(hidden(hw + 2.0 * 64.0 - 1.0) && hidden(hw + 3.0 * 64.0 - 1.0));
     }
 }

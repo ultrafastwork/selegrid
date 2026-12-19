@@ -98,7 +98,7 @@ As built in M1:
   `Item`s with color `Role`s). It is unit-tested without NSH. `fs-app/src/paint.rs` maps it onto an NSH `Painter`
   and picks colors for light/dark.
 - Offsets are `f64` points: 1,048,576 rows × 20 pt overflows `f32` precision.
-- Clips are rare (one per pane, one per overflowing text): each clip is a Direct2D layer, which costs.
+- Clips are rare: each is a Direct2D layer, which costs. One per pane, one per text taller than its row, and one per column for texts cut off at its edges (M4); text whose blank neighbours hold it isn't clipped.
 - `fs-core` owns what the grid edits: `Workbook` (engine + cached used extent; `Engine::used_extent` walks every
   cell), `Selection` (ranges, active cell, anchor/focus, whole rows/columns), `Navigator` (Excel's keys, End
   mode) and `History` of `Command`s (`SetColumnWidths`, `SetRowHeights`, `SetFrozenPanes`).

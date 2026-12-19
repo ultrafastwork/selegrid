@@ -1644,6 +1644,17 @@ mod tests {
                 std::hint::black_box(m.scene());
             }
             let frame = started.elapsed() / frames;
+            // What one big-window frame draws, by kind (each clip is a Direct2D layer).
+            m.resize(1918.0, 990.0);
+            m.viewport.scroll_y = 500_000.0;
+            let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+            for item in &m.scene().items {
+                let name = format!("{item:?}");
+                let kind = name.split([' ', '(', '{']).next().unwrap_or("").to_owned();
+                *kinds.entry(kind).or_default() += 1;
+            }
+            println!("formatted {formatted}: items {kinds:?}");
+
             println!(
                 "formatted {formatted}: display {display:?}/cell, style_index {style:?}/cell, \
                  scene {frame:?}/frame"
