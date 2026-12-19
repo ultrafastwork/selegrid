@@ -9,8 +9,9 @@
 //! with the parts they point at, and [`Kept::merge_into`] puts them into
 //! what IronCalc wrote, in the order the file format wants. What can't be
 //! kept this way (PivotTables, macros, links to other workbooks, outlines,
-//! some cell formatting) is listed in [`Kept::lost`] so the app can warn
-//! before saving.
+//! text with mixed formatting inside a cell) is listed in [`Kept::lost`] so
+//! the app can warn before saving. Cell formats aren't IronCalc's to keep:
+//! fs-calc writes styles.xml and the theme itself.
 //!
 //! The kept elements are positional (cell ranges, anchors): they stay
 //! right while rows and columns can't be inserted or deleted (M6 must
@@ -741,105 +742,22 @@ impl Kept {
         }
     }
 
-    /// Cell formatting IronCalc can't hold (engine-gaps.md #5) and rich
-    /// text inside cells.
+    /// Rich text inside cells, which no part of the save keeps. Every cell
+    /// format is kept: fs-calc reads and writes styles.xml itself.
     fn check_formatting<R: Read + std::io::Seek>(
         &mut self,
         zip: &mut ZipArchive<R>,
         workbook_dir: &str,
         workbook_rels: &[Rel],
     ) {
-        let part = |kind: &str| {
-            workbook_rels
-                .iter()
-                .find(|r| r.kind() == kind)
-                .and_then(|r| xml::resolve(workbook_dir, &r.target))
-        };
-        if let Some(path) = part("sharedStrings")
+        let path = workbook_rels
+            .iter()
+            .find(|r| r.kind() == "sharedStrings")
+            .and_then(|r| xml::resolve(workbook_dir, &r.target));
+        if let Some(path) = path
             && part_contains(zip, &path, &[b"<r>", b"<r "])
         {
             self.lose("Text with mixed formatting inside a cell (it keeps one format)");
-        }
-        let Some(text) = part("styles").and_then(|p| read_text(zip, &p)) else {
-            return;
-        };
-        let mut found = BTreeSet::new();
-        let mut reader = Reader::from_str(&text);
-        let mut section = String::new();
-        while let Ok(event) = reader.read_event() {
-            match event {
-                Event::Start(tag) | Event::Empty(tag) => {
-                    let name = xml::local(tag.name().0).to_owned();
-                    if matches!(
-                        name.as_str(),
-                        "fonts" | "fills" | "cellXfs" | "dxfs" | "cellStyleXfs"
-                    ) {
-                        section = name.clone();
-                    }
-                    if !matches!(section.as_str(), "fonts" | "fills" | "cellXfs") {
-                        continue;
-                    }
-                    let a = xml::attrs(&tag);
-                    match name.as_str() {
-                        "gradientFill" => {
-                            found.insert("gradient fills");
-                        }
-                        "patternFill" => {
-                            if !matches!(
-                                xml::attr(&a, "patternType"),
-                                None | Some("none" | "solid" | "gray125")
-                            ) {
-                                found.insert("pattern fills");
-                            }
-                        }
-                        "alignment" => {
-                            let set = |k: &str| xml::attr(&a, k).is_some_and(|v| v != "0");
-                            if set("textRotation") {
-                                found.insert("rotated text");
-                            }
-                            if set("indent") {
-                                found.insert("indents");
-                            }
-                            if matches!(xml::attr(&a, "shrinkToFit"), Some("1" | "true")) {
-                                found.insert("shrink to fit");
-                            }
-                        }
-                        "sz" if section == "fonts" => {
-                            if xml::attr(&a, "val")
-                                .and_then(|v| v.parse::<f64>().ok())
-                                .is_some_and(|v| v.fract() != 0.0)
-                            {
-                                found.insert("half-point font sizes");
-                            }
-                        }
-                        "vertAlign" if section == "fonts" => {
-                            if !matches!(xml::attr(&a, "val"), Some("baseline")) {
-                                found.insert("superscript and subscript");
-                            }
-                        }
-                        "u" if section == "fonts" => {
-                            if matches!(
-                                xml::attr(&a, "val"),
-                                Some("double" | "doubleAccounting" | "singleAccounting")
-                            ) {
-                                found.insert("double and accounting underlines");
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Event::End(tag) => {
-                    if xml::local(tag.name().0) == section {
-                        section.clear();
-                    }
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-        if !found.is_empty() {
-            let list: Vec<&str> = found.into_iter().collect();
-            self.lose(format!("Some cell formatting ({})", list.join(", ")));
         }
     }
 

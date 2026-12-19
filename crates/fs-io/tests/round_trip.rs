@@ -304,6 +304,58 @@ fn a_plain_workbook_loses_nothing() {
 }
 
 #[test]
+fn cell_formatting_is_kept_and_not_reported() {
+    use rust_xlsxwriter::{FormatBorder, FormatPattern, FormatScript, FormatUnderline};
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    let looks = [
+        Format::new().set_font_size(10.5).set_italic(),
+        Format::new().set_rotation(45),
+        Format::new().set_indent(2),
+        Format::new().set_shrink(),
+        Format::new().set_font_script(FormatScript::Superscript),
+        Format::new().set_underline(FormatUnderline::Double),
+        Format::new()
+            .set_pattern(FormatPattern::DarkGray)
+            .set_background_color(Color::Yellow),
+        Format::new()
+            .set_border(FormatBorder::DashDot)
+            .set_num_format("0.0%"),
+    ];
+    for (i, look) in looks.iter().enumerate() {
+        let row = u32::try_from(i).unwrap_or(0);
+        ok(ws.write_with_format(row, 0, 0.25, look));
+    }
+    ok(ws.merge_range(10, 0, 10, 2, "merged", &Format::new().set_bold()));
+    let path = temp("formatted.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+    let mut opened = open(&path);
+    assert!(opened.kept.lost.is_empty(), "{:?}", opened.kept.lost);
+    let saved = temp("formatted-saved.xlsx");
+    save(&mut opened, &saved, FileFormat::Xlsx);
+    Package::read(&saved).check_consistent();
+
+    let again = open(&saved);
+    let e = &again.engine;
+    let look = |row: u32| e.style_look(e.style_index(0, row, 1));
+    assert_eq!(look(1).font.size, 10.5);
+    assert!(look(1).font.italic);
+    assert_eq!(look(2).alignment.rotation, 45);
+    assert_eq!(look(3).alignment.indent, 2);
+    assert!(look(4).alignment.shrink);
+    assert_eq!(
+        look(5).font.vert_align,
+        fs_calc::style::VertAlign::Superscript
+    );
+    assert_eq!(look(6).font.underline, fs_calc::style::Underline::Double);
+    assert!(look(7).fill.is_some());
+    assert_eq!(look(8).edges[0].0, fs_calc::style::LineStyle::DashDot);
+    assert_eq!(e.display_value(0, 8, 1), Ok("25.0%".to_owned()));
+    assert_eq!(e.merged_areas(0).len(), 1);
+    assert!(look(11).font.bold);
+}
+
+#[test]
 fn circular_references_save_as_excel_values() {
     let mut engine = ok(fs_calc::IronCalcEngine::new_empty());
     ok(engine.set_input(0, 1, 1, "=B1+1"));
