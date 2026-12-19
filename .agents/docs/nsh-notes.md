@@ -217,6 +217,26 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **Ctrl+Alt+V** arrives as `on_key_down` with `modifiers.ctrl && modifiers.alt` and `code == "KeyV"` (AltGr is
   Ctrl+Alt on Windows, so a layout's AltGr+V lands there too).
 
+## Learned while building sheets and structure (M6, 0.10.1; seen on screen 2026-12-19)
+
+- **An open popup menu loses its keys to a canvas's `capture_keys`.** NSH's `WH_GETMESSAGE` hook (window.rs,
+  `suppress_translation`) also runs inside `TrackPopupMenuEx`'s own message loop: a key the focused view captures
+  (our grid captures Escape, arrows, Enter) is rewritten to NSH's private key message, the menu never sees it, and the
+  menu then stops answering the mouse too: the app looks frozen with the menu open. Workaround: every menu opens
+  through `Grid::show_menu`, which sets the canvas's `capture_keys` (it takes a closure) to `KeyCapture::None` until
+  `popup_menu`'s `Answer` resolves (it does once the menu closes, chosen or dismissed). Worth reporting upstream.
+  `GetGUIThreadInfo` flags `0x14` (menu mode, popup) tell a stuck menu from a hung app; `WM_CANCELMODE` to the owner
+  closes it.
+- Lists: `each(items, key, |item: ReadSignal<T>, index: ReadSignal<usize>| view)`; keys must change when an item
+  should be rebuilt (we key tabs by index and name). `computed(f)` gives a `Memo<T>` that notifies only on change.
+- Right click: `on_context_menu(|e: &ContextMenuEvent| ..)`, position in the view's coordinates; `popup_menu(items)`
+  opens at the pointer. `MenuItem::submenu(label, items)`, `.disabled(true)`, `MenuItem::separator()`.
+- Drags: `on_pan_start` / `on_pan_end(PanEvent { cancelled, origin, translation, .. })`; frames from
+  `on_layout(|b: &Bounds<Points>| ..)`.
+- Dialogs: `alert_dialog()...destructive(id, label).cancel(id, label)` draws a red button; start a fresh
+  `alert_dialog()` for it, or an earlier `.action("ok", "OK")` stays as a third button.
+- Theme colors are `AdaptiveColor` (`AdaptiveColor::rgb(light, dark)`), not `Hsla`; `font_weight` takes a value,
+  not a closure.
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

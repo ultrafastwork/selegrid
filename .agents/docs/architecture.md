@@ -180,6 +180,26 @@ As built in M1:
   command and `History::finish` puts it back where it belongs. Meanwhile the grid shows what it showed and input
   waits, as for a long recalculation; the status bar says "Pasting...". `Command` is `Send` for this.
 
+## Sheets and structure (M6)
+
+- **Our own line shifting** (`fs-calc/src/structure.rs`), not IronCalc's `insert_rows`/`delete_rows` (they miss
+  ranges, names, merges and other sheets' formulas). Cells move in IronCalc's storage; every formula on every sheet
+  that points at the sheet is rewritten from IronCalc's relative R1C1 form (`#REF!` for deleted cells, ranges grow and
+  shrink as in Excel); merges, row and column records, conditional formats, hyperlinks, notes, defined names and
+  tables move too. Formula texts kept from the file move by their text, so saving keeps Excel's own spelling. When
+  names or tables changed, and for sheet changes (add, rename, move, delete), the model is parsed again
+  (`rebuild`, through IronCalc's `from_workbook`).
+- **The change log**: each structure change appends a `SheetChange` (lines of a sheet, a rename, a move, a removal)
+  to the engine. Saving gives the log to `fs-io` (`shift.rs`), which applies it in order to what the file keeps
+  outside the engine (drawings' anchors, chart ranges, data validation, AutoFilter, tables, notes, page breaks...).
+  Undo removes its entry. Sheet ids are never reused, so kept parts can't land on a new sheet.
+- **Commands** in `fs-core/src/structure.rs` (one undo step each; a deleted sheet comes back whole). Find and Replace,
+  Go To in `fs-core/src/find.rs`, independent of the UI.
+- **Speed**: structure edits whose sheet holds more than 50,000 cells (an estimate, `Engine::cell_count`) run on the
+  worker like M5's big edits; Find over more than 100,000 cells runs there as a search job (`Workbook::start_search`,
+  `Searched`), with the view frozen and "Searching..." in the status bar.
+- **The app** keeps one `SheetView` (selection, scroll) per sheet name, the tabs in `tabs.rs`, the Find/Replace and
+  Go To strips in `find_bar.rs`. Popup menus open through `Grid::show_menu` (NSH workaround, `nsh-notes.md`).
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

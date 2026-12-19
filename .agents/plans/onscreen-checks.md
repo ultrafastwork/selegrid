@@ -265,3 +265,47 @@ Fill
 Speed
 - [x] Open the 1M-cell test file (100,000 rows × 10), select columns A:D, Ctrl+C, click column L, Ctrl+V: all 100,000
       rows arrive in under 0.3 s and the window keeps responding ("Pasting..." is gone before a screenshot can show it).
+
+## M6 — Sheets and structure
+
+Checked on screen by Claude (computer use, 2026-12-19, dev-release build, dark mode) except where a line says
+"Left:". Found and fixed: Escape, arrows or Enter in any popup menu froze the app with the menu open (all menus, also
+M4's and M5's); the delete-sheet warning had an extra OK button. Start with `fs-app.exe` on a copy of a workbook with
+two sheets (or add one with +), with numbers in A2:A6 and `=SUM(A2:A6)` in A7.
+
+Sheets
+- [x] Tabs at the bottom; click one or press Ctrl+PgDn / Ctrl+PgUp to switch. Each sheet keeps its own selection.
+- [x] + adds "Sheet1" after the active sheet and shows it. Double-click a tab, type a name, Enter: renamed. Left:
+      Escape while renaming keeps the old name.
+- [x] Right-click a tab: Insert Sheet, Delete, Rename, Move Left, Move Right (greyed at the end), Tab Color ▸ (No
+      Color, Theme Colors ▸, Excel's standard colors), Hide, Unhide... Pick a color: a colored bar under the tab.
+- [x] Delete a sheet with something on it: "Delete sheet" asks Delete or Cancel; Delete removes it, Ctrl+Z brings it
+      back. Escape closes the menu without doing anything.
+- [ ] Drag a tab left or right: it moves where you let go. Left.
+- [ ] Hide a sheet, then Unhide... ▸ lists it; formulas on other sheets pointing at it keep working. Left.
+- [ ] Rename a sheet that another sheet's formula uses: the formula shows the new name. Delete it: the formula shows
+      `#REF!` (Ctrl+Z restores). Left (checked in code and against Excel by script).
+
+Rows and columns
+- [x] Right-click row header 3: Cut, Copy, Paste Options ▸, Insert, Delete, Clear Contents, Hide, Unhide. Insert: a
+      blank row 3, `=SUM(A2:A6)` became `=SUM(A2:A7)`; Ctrl+Z takes it back.
+- [x] Select a cell, Ctrl+9: its row hides (row numbers skip it). Left: Ctrl+Shift+9 to unhide, Ctrl+0 / Ctrl+Shift+0
+      for columns, arrows stepping over hidden rows.
+- [ ] Right-click a column header: Insert / Delete a column; formulas to its right follow. Left.
+- [ ] Select B3 (part of a row), Ctrl+Plus: a menu Entire row / Entire column; Ctrl+Minus the same for delete. With
+      whole rows selected (click a row number), Ctrl+Plus inserts at once. Left.
+- [ ] Delete rows under a picture or chart, save, open in Excel: the picture moved up with its cells. Left (checked in
+      code and by script with Excel).
+
+Find, Replace, Go To
+- [x] Ctrl+H: Find what / Replace with, Match case, Match entire cell contents, Within: Sheet, Find Previous, Find
+      Next, Replace, Replace All, Close. Replace All "item" → "thing": "All done. We made 6 replacements."; Ctrl+Z
+      undoes all of them.
+- [ ] Ctrl+F: Look in Formulas / Values, Within Workbook finds matches on other sheets (and switches to them); a
+      search with no match says "We couldn't find what you were looking for...". Left.
+- [x] F5 (or Ctrl+G), type `Table!C2`, Enter: switches to that sheet with C2 selected. Left: Names ▾ (a file with
+      defined names), typing a reference in the name box.
+
+Speed
+- [ ] Open the 1M-row test file, right-click row 2, Insert: the window keeps drawing ("Inserting..." in the status
+      bar) and the row appears in about a second; Ctrl+Z the same. Left (measured by `structure_cost`).

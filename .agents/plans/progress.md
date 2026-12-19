@@ -3,8 +3,57 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M5 — Clipboard and fill: built (2026-12-19, below) and checked on screen by Claude with computer use (next section).
-Waiting for the owner before M6. A few M5 lines are left for the owner (`onscreen-checks.md`, M5 section, unticked).
+M6 — Sheets and structure: built (2026-12-19, below), compared with Excel on copies of the owner's workbooks, and
+checked on screen by Claude with computer use (next section). Waiting for the owner before M7. Lines left for the
+owner: `onscreen-checks.md`, M6 section, unticked.
+
+## On-screen check of M6 by Claude (2026-12-19)
+- Seen working: sheet tabs (click, Ctrl+PgUp/PgDn, ◀ ▶ scrolling, + adding after the active sheet, double-click
+  rename, the tab menu with Tab Color's submenu, a color bar, Move Right greyed on the last tab), the header menu
+  (Insert, Delete, Clear Contents, Hide, Unhide) inserting a row with `=SUM(A2:A6)` becoming `=SUM(A2:A7)` and Ctrl+Z
+  taking it back, Ctrl+H Replace All with "All done. We made 6 replacements." and one-step undo, the delete-sheet
+  warning then Ctrl+Z bringing the sheet back, F5 Go To `Table!C2` switching sheets, Ctrl+9 hiding a row.
+- **Fixed**: Escape (or an arrow or Enter) in any popup menu froze the app with the menu open. NSH's key
+  pre-translation hook also runs inside the menu's own message loop and rewrote the keys the grid canvas captures.
+  Every menu now opens through `Grid::show_menu`, which drops the canvas's key capture until the menu closes
+  (`nsh-notes.md`). This was there since M4's menus too.
+- **Fixed**: the delete-sheet warning had an extra OK button; it asks Delete or Cancel.
+- Left for the owner: dragging a tab, Find with Within: Workbook / Look in: Values, the Go To Names ▾ menu, Ctrl+Plus
+  and Ctrl+Minus on a part of a row (the Entire row / Entire column menu), unhiding, column operations by mouse.
+
+## M6 — Sheets and structure (2026-12-19)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade; NSH's alert dialog still has no text field
+  on Windows, so the number format prompt stays our strip. No owner notes since the M5 check.
+- **Engine** (`fs-calc/src/structure.rs`): inserting and deleting rows and columns is ours, not IronCalc's
+  (`insert_rows` misses ranges, names, merges, other sheets' formulas): cells move in IronCalc's storage, formulas on
+  every sheet are rewritten from their relative form (`#REF!` where they pointed at deleted cells, ranges grow and
+  shrink as in Excel), and merges, row/column sizes and formats, conditional formats, hyperlinks, notes, defined
+  names and tables move with them. Excel's refusals and messages (pushing cells off the sheet, part of an array or a
+  merge). Sheets: add, rename (Excel's name rules and messages), move, delete (formulas pointing at it become
+  `#REF!`), hide, tab colors (saved as `tabColor`). Each change is logged (`SheetChange`) for the save.
+- **Files** (`fs-io/src/shift.rs`, `keep.rs`): what the file keeps outside the engine follows on save: pictures' anchors,
+  every chart's ranges, data validation, protected ranges, ignored errors, AutoFilter, page breaks, notes, threaded
+  comments and tables; a deleted sheet takes its parts with it. Formula texts kept from the file move with the lines (so a
+  saved formula keeps Excel's own spelling, e.g. `(7*14)+B12`).
+- **Commands** (`fs-core/src/structure.rs`): `ShiftLines`, `HideLines`, `AddSheet`, `DeleteSheet`, `RenameSheet`,
+  `MoveSheet`, `SetTabColor`, `HideSheet`, each one undo step; a deleted sheet comes back with Ctrl+Z (Excel can't).
+  Find and Replace (`find.rs`: match case, whole cell, formulas or values, sheet or workbook, by rows, `*` `?` `~`
+  wildcards, Excel's messages) and Go To (`A1`, ranges, `Sheet!A1`, `'My sheet'!A1`, defined names). Cut and paste
+  between sheets moves the cells and repoints formulas that pointed at them.
+- **App**: sheet tabs (`tabs.rs`), the tab menu, header and cell menus with Insert/Delete/Hide/Unhide, Ctrl+Plus /
+  Ctrl+Minus, Ctrl+9/0 and Ctrl+Shift+9/0, Shift+F11, Ctrl+PgUp/PgDn, arrows skipping hidden lines, each sheet keeping
+  its own selection and scroll, Find/Replace and Go To strips (`find_bar.rs`; Ctrl+F, Ctrl+H, Ctrl+G, F5).
+- **Speed** (the owner: "must not freeze"): structure edits and searches over big sheets run on the recalculation
+  worker like M5's big pastes (over 50,000 cells, searches over 100,000); the UI thread spends ≤ 6.3 ms on them on a
+  1,000,000-row sheet (`structure_cost`, Measurements). Trade-off: the input waits about 1 s on the worker for those.
+- **Proof**: unit tests (fs-calc shifts, refusals, sheets, names, tables; fs-core commands, find, go to, cut between
+  sheets; fs-io kept parts after inserts/deletes/sheet deletes, formula texts kept; fs-app tabs, views, menus' logic,
+  find and replace, big edits on the worker). Excel: `scripts/excel-structure.ps1` makes the same edits in Excel and
+  in ours and compares every cell: the same on copies of Workbook A.xlsx (1,362 cells, 8 edits), Workbook B.xlsx (309 cells,
+  6 edits), Workbook C.xlsx (2,558 cells, 6 edits) and the synthetic file with a picture, chart, note,
+  validation, AutoFilter, table and tab color; `excel-check.ps1` opens all of ours without repairs. Found and fixed
+  that way: two cells sharing a formula that lost a reference to deleted rows got one formula; formulas moved by an
+  insert lost Excel's parentheses on save; a column format reaching column XFD stopped one short after a delete.
 
 ## On-screen check of M5 by Claude (2026-12-19)
 - Seen working: marching ants and the copy-mode status text, Ctrl+V keeping copy mode, Enter pasting once, Escape and
@@ -264,7 +313,25 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
-- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
+- (M6) **PivotTables block nothing**: Excel refuses to insert or delete rows through a PivotTable; we allow it, and
+  PivotTables are dropped on save anyway (M3 warning), so the report's cells stay as values where they were.
+- (M6) A deleted sheet's references become `#REF!` without the cell part (`=#REF!*2`; Excel writes `=#REF!B2*2`).
+  Same value.
+- (M6) 3D references (`Sheet1:Sheet3!A1`) aren't shifted or renamed; IronCalc doesn't support them anyway.
+- (M6) Insert and Delete work on entire rows and columns only: no "Shift cells right/down" or "Shift cells
+  left/up" (Excel's Insert dialog for a part of a row asks Entire row / Entire column here).
+- (M6) No Find All list (Find Next / Find Previous / Replace / Replace All only), no "Search: By Columns" option on
+  screen (the code has it), no format search. The name box and Go To don't define names; Go To Special is missing.
+- (M6) Pointing at another sheet while typing a formula doesn't insert `Sheet2!A1` (switching sheets commits the
+  formula).
+- (M6) Pictures anchored "move but don't size" (`oneCellAnchor`) grow with inserted rows like `twoCellAnchor` ones.
+- (M6) A column inserted inside a table gets a `ColumnN` name that may differ from the one Excel picks.
+- (M6) Dragging a tab moves it on release; there's no drop marker while dragging. Ctrl+arrow and Ctrl+End don't skip
+  hidden lines (plain arrows do).
+- (M6) A structure edit on a sheet of over 50,000 cells, a new sheet in a big workbook and searches over 100,000 cells
+  run on the worker: the window keeps drawing but input waits for them (about 1 s for a row in a 1,000,000-row sheet,
+  3.7 s for the worst Find). The size check uses an estimate of the cells.
+- (M6) Excel's own sheet-delete prompt appears only for sheets with something on them, and can't be undone; ours can.- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
   tables, the Cut/Copy buttons.
 - (M5) Transposing another program's copy can't pin a mixed reference (`$B3`) where it pointed, as Excel does with its
   own copy: the clipboard doesn't say where the cells came from. It keeps its distance instead.
@@ -272,8 +339,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   validation, column widths, Paste Link or Paste as Picture. No Paste Options / Auto Fill Options buttons after a paste
   or fill, no right-drag fill menu, no Fill Series dialog, no Flash Fill, no custom lists of one's own.
 - (M5) A cut doesn't move what is kept positionally from the file (data validation, conditional formats, notes,
-  pictures) and doesn't update defined names; formulas on every sheet that point into the cut cells do follow (cutting
-  between sheets waits for sheet tabs, M6).
+  pictures) and doesn't update defined names; formulas on every sheet that point into the cut cells do follow (also
+  between sheets since M6). Inserting and deleting lines does move all of those (M6).
 - (M5) From other programs: "(5)" stays text (Excel reads -5, IronCalc's typing doesn't); a web table's own font
   isn't applied (only bold/italic/underline/colors on cells); Excel's richer formats (Biff12: comments, conditional
   formats, validation) aren't read, only XML Spreadsheet, HTML and text. Pictures and files on the clipboard paste
@@ -310,15 +377,12 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   minutes while it has unsaved changes). Could stream into the recovery folder instead.
 - (M3 pass) Saving as CSV still writes the text while the engine is out (input waits): fine for normal sheets, long
   for millions of cells.
-- (M3 pass) Renaming a sheet (not in the UI until M6) drops the kept formula texts, so formulas are then saved in
-  IronCalc's normalized form.
 - (M3 pass) Our reader and writer use IronCalc's public `Workbook` types: on an IronCalc upgrade, run
   `compare_read` and `compare_write` (fs-calc examples) on the real and generated files.
 - (M3 pass) The 1M-cell file peaks at 1.35× its memory once open while opening (103 vs 76 MB; the 50.6 MB file 1.03×):
   row blocks in flight weigh more next to a small workbook.
-- (M3) Kept parts (drawings, validation, AutoFilter, tables, print areas...) are positional: right until rows and
-  columns can be inserted or deleted (M6 must move them, or warn). A table whose header cell is edited may be
-  repaired by Excel (the table part keeps the old column name).
+- (M3) A table whose header cell is edited may be repaired by Excel (the table part keeps the old column name).
+  (Kept parts move with inserted and deleted rows and columns since M6.)
 
 - (M3) Links to other workbooks are kept in the file, but our engine can't read the linked files: such formulas
   show IronCalc's error until M-later; Excel still has the link and its cached values.
@@ -332,8 +396,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   thumbnail.
 - (M3) Only .xlsx and CSV/TXT/TSV: no .xls, .xlsm, .xlsb, .ods. The open dialog offers .xlsx and .csv.
 - (M3) Opening replaces the workbook in this window (after the save prompt); Excel opens another window.
-- (M3) Only one sheet shows (the one active in the file); the others are kept and saved. Saving as CSV writes the one
-  showing.
+- (M3) Saving as CSV writes the sheet showing.
 - (M3) CSV: values are typed as Excel en-US would (IronCalc's `en` locale); a CSV is written from A1 (Excel starts at
   the used range's corner, dropping blank leading rows and columns); the delimiter comes from the first 20 lines.
 - (M3) Ctrl+S while editing a cell commits the edit, then saves (Excel ignores Ctrl+S in Edit mode). Picked as the
@@ -369,7 +432,6 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - Drag auto-scroll when the pointer leaves the window: we treat a leave as "past the nearest edge"; letting go
   outside the window ends it through `on_pan_end` (verified on the status bar, not outside the window: the testing
   tool won't move the pointer over the desktop).
-- Ctrl+Page Up/Down (switch sheets) does nothing until sheets arrive (M5).
 - After undoing a size change, IronCalc keeps the old default size as a custom one (`engine-gaps.md` #16).
 - Memory: 1.18 GB for the 1,000,000 × 10 benchmark sheet filled cell by cell, all IronCalc storage (`engine-gaps.md` #14). A 1,000,000-cell file opened takes 63 MB; 11.3M cells, 675 MB (M3 Measurements).
 - No headless UI test file (`*.test.tsx`) yet: the grid's and editor's behaviour is tested in `GridModel` without
@@ -450,8 +512,31 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
 
+M6 (dev-release; `structure_cost` in AGENTS.md):
+
+| Date | What | Result |
+|---|---|---|
+| 2026-12-19 | Cold start to first frame, dev-release, after M6 (target < 500 ms), 10 runs | median 240 ms (187–273) |
+| 2026-12-19 | M6 `structure_cost`, 1,000,000 rows × 4 formatted + 100,000 formulas: insert a row, UI thread / worker | 5.1 ms / 1.02 s |
+| 2026-12-19 | M6 same sheet: undo the insert; delete a row; undo the delete (UI / worker) | 0.4 ms / 0.73 s; 5.0 ms / 0.87 s; 0.45 ms / 0.76 s |
+| 2026-12-19 | M6 same sheet: insert a column (UI / worker); hide a row (UI) | 6.3 ms / 1.34 s; 85 µs |
+| 2026-12-19 | M6 Find, worst case (match near the end, in formulas), UI / worker (was 3.7 s on the UI thread) | 4.3 ms / 3.70 s |
+| 2026-12-19 | M6 add a sheet to that workbook; delete the big sheet; undo the delete (UI / worker) | 4.8 ms / 0.98 s; 5.7 ms / 0.70 s; 83 µs / 0.99 s |
+| 2026-12-19 | M6 insert a row before the cell-count estimate (UI thread scanned the used range) | 56 ms → 5.1 ms |
+
 ## Decisions made without the owner
 
+- (M6) Deleting a sheet can be undone (Ctrl+Z), unlike Excel; the warning says so. Empty sheets go without a warning,
+  as in Excel.
+- (M6) Sheet ids are never reused after a delete (Excel does the same in practice), so kept parts can't be confused.
+- (M6) The + button adds the new sheet after the active one, like Excel's; Shift+F11 and the menu's Insert Sheet add
+  it before, like Excel's.
+- (M6) Each sheet remembers its own selection and scroll by name for this session (Excel also saves them in the
+  file; we don't yet).
+- (M6) Replace forces "Look in: Formulas", as Excel's Replace tab only offers formulas.
+- (M6) Ctrl+Plus / Ctrl+Minus on a part of a row or column shows a small menu (Entire row / Entire column) instead of
+  Excel's Insert/Delete dialog; whole rows or columns selected insert or delete at once.
+- (M6) Big structure edits and searches go to the worker (as M5's big pastes); see Known gaps for what that costs.
 - (M4 on-screen check) Automatic text and border colors follow the appearance on plain cells (light in dark mode)
   but stay dark on a fill, so they read on yellow. A font color equal to the workbook's default counts as automatic.
 - (M4 on-screen check) A number format change widens columns of default width to show the selection's numbers, as
@@ -557,8 +642,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M5.
-2. Apply the owner's notes from the on-screen checks (M5 section first, then the older unticked lines).
-3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`).
-4. M6 (sheets and structure) from `.agents/plans/roadmap.md`. Inserting and deleting rows/columns must move what
-   is kept positionally from the file (M3 gap) and what a cut doesn't move yet (M5 gap).
+1. Wait for the owner after M6.
+2. Apply the owner's notes from the on-screen checks (M6 section first, then the older unticked lines).
+3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, see whether its key hook still
+   takes keys from open menus (`Grid::show_menu` works around it).
+4. M7 (data tools: sort, AutoFilter, conditional formatting, data validation) from `.agents/plans/roadmap.md`.
