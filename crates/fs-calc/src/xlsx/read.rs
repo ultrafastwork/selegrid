@@ -32,6 +32,8 @@ pub struct ReadWorkbook {
     pub workbook: Workbook,
     /// By worksheet index.
     pub formulas: Vec<SheetFormulas>,
+    /// The file's styles, read by us (`None`: they couldn't be).
+    pub styles: Option<crate::style::StyleBook>,
 }
 
 fn zip_err(e: zip::result::ZipError) -> String {
@@ -198,6 +200,7 @@ pub fn read<R: Read + Seek>(
         format!("The file isn't an Excel workbook (.xlsx), or it is damaged. ({e})")
     })?;
     let paths = worksheet_paths(&mut zip)?;
+    let styles = crate::formats::read_styles(&mut zip);
     let strings = match read_part(&mut zip, "xl/sharedStrings.xml")? {
         Some(xml) => read_shared_strings(&xml)?,
         None => Vec::new(),
@@ -318,7 +321,11 @@ pub fn read<R: Read + Seek>(
     }
     workbook.shared_strings = strings.into_strings();
     progress(1.0);
-    Ok(ReadWorkbook { workbook, formulas })
+    Ok(ReadWorkbook {
+        workbook,
+        formulas,
+        styles,
+    })
 }
 
 /// Takes the blocks in order and builds the sheets.

@@ -53,6 +53,11 @@ impl<'a> Tokens<'a> {
         Self { text, pos: 0 }
     }
 
+    /// Where the next token starts.
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
     /// The next token, `None` at the end.
     #[inline]
     pub(crate) fn next(&mut self) -> Result<Option<Tok<'a>>, String> {

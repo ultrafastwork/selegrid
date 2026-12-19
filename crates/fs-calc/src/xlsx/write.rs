@@ -48,6 +48,8 @@ pub struct SaveSnapshot {
     pub(crate) formulas: Arc<Vec<SheetFormulas>>,
     /// By sheet: the cells edited since the file was opened.
     pub(crate) edited: Vec<HashSet<(i32, i32)>>,
+    /// The workbook's formats, written instead of IronCalc's.
+    pub(crate) styles: crate::style::StyleBook,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -63,6 +65,7 @@ impl SaveSnapshot {
         model: &Model<'_>,
         formulas: Arc<Vec<SheetFormulas>>,
         edited: Vec<HashSet<(i32, i32)>>,
+        styles: crate::style::StyleBook,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -73,6 +76,7 @@ impl SaveSnapshot {
                 .collect(),
             formulas,
             edited,
+            styles,
         }
     }
 }
@@ -581,6 +585,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         parsed,
         formulas,
         edited,
+        styles,
     } = snapshot;
     let strings = std::mem::take(&mut workbook.shared_strings);
     let mut parsed = parsed.into_iter();
@@ -776,6 +781,20 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             }
             let text = text.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
             parts.push((name, Body::Plain(text.into_bytes())));
+        } else if name == "xl/styles.xml" {
+            // Ours, which keep what IronCalc's lose; its conditional
+            // formats' `<dxfs>` stand in if it added some.
+            let text = String::from_utf8_lossy(&bytes);
+            let dxfs = text.find("<dxfs").and_then(|at| {
+                text[at..]
+                    .find("</dxfs>")
+                    .map(|end| &text[at..at + end + 7])
+            });
+            parts.push((name, Body::Plain(styles.to_xml(dxfs).into_bytes())));
+        } else if name == "xl/theme/theme1.xml" && styles.theme_xml.is_some() {
+            // The file's own theme (IronCalc writes its own fonts in it).
+            let theme = styles.theme_xml.as_deref().cloned().unwrap_or(bytes);
+            parts.push((name, Body::Plain(theme)));
         } else {
             parts.push((name, Body::Plain(bytes)));
         }

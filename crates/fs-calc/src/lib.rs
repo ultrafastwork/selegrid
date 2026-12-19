@@ -12,8 +12,13 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
+mod formats;
+pub mod style;
 #[doc(hidden)]
 pub mod xlsx;
+
+pub use formats::{Shown, is_date_format};
+use style::{CellLook, FormatChange, StyleBook};
 
 /// Number of rows in a sheet, the same as Excel.
 pub const MAX_ROWS: u32 = 1_048_576;
@@ -153,7 +158,113 @@ pub trait Engine: Send {
     fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
         self.save_snapshot()?.write()?.to_bytes()
     }
+
+    // Formatting (M4). Defaults suit an engine that is away (recalculating).
+
+    /// The cell's value as its number format shows it, with the format's
+    /// color and fill character.
+    fn display(&self, sheet: u32, row: u32, col: u32) -> Result<Shown, CalcError> {
+        self.display_value(sheet, row, col).map(Shown::plain)
+    }
+
+    /// The cell's format index: its own, else its row's, else its
+    /// column's. Quick: called for every cell drawn.
+    fn style_index(&self, _sheet: u32, _row: u32, _col: u32) -> u32 {
+        0
+    }
+
+    /// What format `index` looks like.
+    fn style_look(&self, _index: u32) -> CellLook {
+        StyleBook::default().look(0)
+    }
+
+    /// Format `index` with `change` applied: its index (added if new).
+    fn style_with(&mut self, _index: u32, _change: &FormatChange) -> Result<u32, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Gives a cell format `index` (an empty cell becomes a formatted one).
+    fn set_style_index(&mut self, _s: u32, _r: u32, _c: u32, _i: u32) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes away the cell if it is empty (undoing a format put on a cell
+    /// that had nothing).
+    fn drop_empty_cell(&mut self, _s: u32, _r: u32, _c: u32) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The cells that exist in `area` (value, formula or format), row by
+    /// row, with their format index.
+    fn existing_cells(
+        &self,
+        _sheet: u32,
+        _area: CellArea,
+    ) -> Result<Vec<(u32, u32, u32)>, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The rows with a format of their own: (row, format), sorted.
+    fn row_formats(&self, _sheet: u32) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
+    /// Gives a row a format of its own (`None`: none).
+    fn set_row_format(&mut self, _s: u32, _row: u32, _f: Option<u32>) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The columns with a format of their own: (first, last, format),
+    /// sorted.
+    fn column_formats(&self, _sheet: u32) -> Vec<(u32, u32, u32)> {
+        Vec::new()
+    }
+
+    /// Gives columns `first..=last` a format of their own (`None`: none).
+    fn set_column_format(
+        &mut self,
+        _sheet: u32,
+        _first: u32,
+        _last: u32,
+        _format: Option<u32>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The sheet's merged areas.
+    fn merged_areas(&self, _sheet: u32) -> Vec<CellArea> {
+        Vec::new()
+    }
+
+    /// Merges `area`, taking apart merged areas it overlaps. The cells it
+    /// covers (all but the top-left) must be emptied first.
+    fn merge(&mut self, _sheet: u32, _area: CellArea) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes apart the merged areas inside `area`.
+    fn unmerge(&mut self, _sheet: u32, _area: CellArea) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The cell styles to offer (the workbook's, then Excel's others).
+    fn cell_style_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The cell style `name` as a [`FormatChange::NamedStyle`], added to
+    /// the workbook from Excel's built-in ones if needed.
+    fn named_style(&mut self, _name: &str) -> Option<FormatChange> {
+        None
+    }
+
+    /// The workbook's default font (its Normal style's).
+    fn default_font(&self) -> style::Font {
+        style::Font::default()
+    }
 }
+
+const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
 pub use xlsx::{Body, Package, SaveSnapshot};
@@ -384,15 +495,25 @@ pub struct IronCalcEngine {
     /// By sheet: the cells edited since the file was opened, which save
     /// IronCalc's text. Only kept for sheets with texts of their own.
     edited: Vec<HashSet<(i32, i32)>>,
+    /// The workbook's formats (IronCalc's are a mirror: `formats.rs`).
+    styles: StyleBook,
+    /// By sheet: row and column formats, for quick lookups.
+    lines: Vec<formats::LineStyles>,
 }
 
 impl IronCalcEngine {
-    fn from_model(model: ironcalc::base::Model<'static>) -> Self {
-        Self {
+    fn from_model(model: ironcalc::base::Model<'static>, styles: Option<StyleBook>) -> Self {
+        let styles = styles.unwrap_or_else(|| formats::fallback_styles(&model.workbook.styles));
+        let mut engine = Self {
             model,
             formulas: Arc::new(Vec::new()),
             edited: Vec::new(),
-        }
+            styles,
+            lines: Vec::new(),
+        };
+        engine.mirror_styles();
+        engine.index_lines();
+        engine
     }
 
     /// A new workbook with one empty sheet, in US English and UTC.
@@ -400,7 +521,12 @@ impl IronCalcEngine {
         // Locale, timezone and language become user settings later; IronCalc
         // needs them at creation. "en" matches Excel's en-US defaults.
         let model = ironcalc::base::Model::new_empty("Book1", "en", "UTC", "en")?;
-        Ok(Self::from_model(model))
+        Ok(Self::from_model(model, Some(StyleBook::default())))
+    }
+
+    /// The workbook's formats.
+    pub fn styles(&self) -> &StyleBook {
+        &self.styles
     }
 
     /// Reads the bytes of an .xlsx file; `name` is the workbook's name (the
@@ -433,16 +559,15 @@ impl IronCalcEngine {
         let read = catch_unwind(AssertUnwindSafe(|| {
             let read = xlsx::read(&mut *file, name, true, progress)?;
             let model = ironcalc::base::Model::from_workbook(read.workbook, "en")?;
-            Ok::<_, String>((model, read.formulas))
+            Ok::<_, String>((model, read.formulas, read.styles))
         }));
         let why = match read {
-            Ok(Ok((model, formulas))) => {
+            Ok(Ok((model, formulas, styles))) => {
                 let edited = vec![HashSet::new(); formulas.len()];
-                return Ok(Self {
-                    model,
-                    formulas: Arc::new(formulas),
-                    edited,
-                });
+                let mut engine = Self::from_model(model, styles);
+                engine.formulas = Arc::new(formulas);
+                engine.edited = edited;
+                return Ok(engine);
             }
             Ok(Err(why)) => why,
             Err(payload) => panic_message(payload.as_ref()),
@@ -477,8 +602,11 @@ impl IronCalcEngine {
                 })?;
             ironcalc::base::Model::from_workbook(workbook, "en")
         }));
+        let styles = zip::ZipArchive::new(io::Cursor::new(bytes))
+            .ok()
+            .and_then(|mut zip| formats::read_styles(&mut zip));
         match loaded {
-            Ok(Ok(model)) => Ok(Self::from_model(model)),
+            Ok(Ok(model)) => Ok(Self::from_model(model, styles)),
             Ok(Err(why)) => Err(CalcError(why)),
             Err(payload) => Err(CalcError(format!(
                 "The workbook couldn't be read (the engine failed: {}).",
@@ -558,9 +686,14 @@ fn coords(row: u32, col: u32) -> Result<(i32, i32), CalcError> {
 impl Engine for IronCalcEngine {
     fn set_input(&mut self, sheet: u32, row: u32, col: u32, input: &str) -> Result<(), CalcError> {
         let (row, col) = coords(row, col)?;
-        self.model
+        let old_style = self.input_style(sheet, row, col);
+        let result = self
+            .model
             .set_user_input(sheet, row, col, input.to_owned())
-            .map_err(CalcError)?;
+            .map_err(CalcError);
+        // Even refused input may have left styles behind.
+        self.sync_input_style(sheet, row, col, old_style);
+        result?;
         self.set_edited(sheet, row, col, true);
         Ok(())
     }
@@ -573,15 +706,13 @@ impl Engine for IronCalcEngine {
     }
 
     fn display_value(&self, sheet: u32, row: u32, col: u32) -> Result<String, CalcError> {
-        let (row, col) = coords(row, col)?;
-        if self.is_circ(sheet, row, col) {
-            // Excel keeps a circular formula's last value, 0 when it never
-            // had one, instead of an error.
-            return Ok("0".to_owned());
-        }
-        self.model
-            .get_formatted_cell_value(sheet, row, col)
-            .map_err(CalcError)
+        self.display(sheet, row, col).map(|shown| {
+            if shown.hashes {
+                "#".repeat(shown.text.len().max(1))
+            } else {
+                shown.text
+            }
+        })
     }
 
     fn evaluate(&mut self) {
@@ -864,7 +995,97 @@ impl Engine for IronCalcEngine {
             &self.model,
             self.formulas.clone(),
             self.edited.clone(),
+            self.styles.clone(),
         ))
+    }
+
+    fn display(&self, sheet: u32, row: u32, col: u32) -> Result<Shown, CalcError> {
+        // Excel keeps a circular formula's last value, 0 when it never had
+        // one, instead of an error (`shown` formats it).
+        let (row, col) = coords(row, col)?;
+        self.shown(sheet, row, col)
+    }
+
+    fn style_index(&self, sheet: u32, row: u32, col: u32) -> u32 {
+        match coords(row, col) {
+            Ok((row, col)) => self.style_at(sheet, row, col),
+            Err(_) => 0,
+        }
+    }
+
+    fn style_look(&self, index: u32) -> CellLook {
+        self.styles.look(index)
+    }
+
+    fn style_with(&mut self, index: u32, change: &FormatChange) -> Result<u32, CalcError> {
+        if let FormatChange::NumberFormat(code) = change {
+            style::numfmt::NumberFormat::check(code).map_err(CalcError)?;
+        }
+        let new = self.styles.with_change(index, change);
+        self.mirror_new_styles();
+        Ok(new)
+    }
+
+    fn set_style_index(&mut self, s: u32, r: u32, c: u32, i: u32) -> Result<(), CalcError> {
+        self.put_style(s, r, c, i)
+    }
+
+    fn drop_empty_cell(&mut self, s: u32, r: u32, c: u32) -> Result<(), CalcError> {
+        self.drop_empty(s, r, c)
+    }
+
+    fn existing_cells(
+        &self,
+        sheet: u32,
+        area: CellArea,
+    ) -> Result<Vec<(u32, u32, u32)>, CalcError> {
+        self.cells_in(sheet, area)
+    }
+
+    fn row_formats(&self, sheet: u32) -> Vec<(u32, u32)> {
+        IronCalcEngine::row_formats(self, sheet)
+    }
+
+    fn set_row_format(&mut self, s: u32, row: u32, f: Option<u32>) -> Result<(), CalcError> {
+        self.put_row_format(s, row, f)
+    }
+
+    fn column_formats(&self, sheet: u32) -> Vec<(u32, u32, u32)> {
+        IronCalcEngine::column_formats(self, sheet)
+    }
+
+    fn set_column_format(
+        &mut self,
+        sheet: u32,
+        first: u32,
+        last: u32,
+        format: Option<u32>,
+    ) -> Result<(), CalcError> {
+        self.put_column_format(sheet, first, last, format)
+    }
+
+    fn merged_areas(&self, sheet: u32) -> Vec<CellArea> {
+        self.merges(sheet)
+    }
+
+    fn merge(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        self.merge_area(sheet, area)
+    }
+
+    fn unmerge(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        self.unmerge_area(sheet, area)
+    }
+
+    fn cell_style_names(&self) -> Vec<String> {
+        self.styles.style_names()
+    }
+
+    fn named_style(&mut self, name: &str) -> Option<FormatChange> {
+        self.styles.named_style(name).map(FormatChange::NamedStyle)
+    }
+
+    fn default_font(&self) -> style::Font {
+        self.styles.default_font().clone()
     }
 }
 
@@ -1453,5 +1674,141 @@ mod tests {
         assert!(e.set_input(0, MAX_ROWS + 1, 1, "x").is_err());
         assert!(e.set_input(0, 1, MAX_COLS + 1, "x").is_err());
         assert!(e.display_value(7, 1, 1).is_err(), "missing sheet");
+    }
+
+    fn with(e: &mut IronCalcEngine, index: u32, change: FormatChange) -> u32 {
+        match e.style_with(index, &change) {
+            Ok(i) => i,
+            Err(err) => panic!("{err}"),
+        }
+    }
+
+    #[test]
+    fn typed_formats_keep_the_rest_of_the_format() {
+        let mut e = engine();
+        let bold = with(&mut e, 0, FormatChange::Bold(true));
+        assert_eq!(e.set_style_index(0, 1, 1, bold), Ok(()));
+        set(&mut e, 1, 1, "5%");
+        assert_eq!(shown(&e, 1, 1), "5%");
+        let s = e.style_index(0, 1, 1);
+        let look = e.style_look(s);
+        assert!(look.font.bold, "typing kept the bold");
+        assert_eq!(look.number_format_code, "0%");
+        set(&mut e, 2, 1, "1/2/2024");
+        assert_eq!(shown(&e, 2, 1), "1/2/2024");
+        set(&mut e, 3, 1, "'0123");
+        assert_eq!(shown(&e, 3, 1), "0123");
+        assert!(e.styles().xf(e.style_index(0, 3, 1)).quote_prefix);
+        set(&mut e, 4, 1, "$1,234.5");
+        assert_eq!(shown(&e, 4, 1), "$1,234.50");
+        // IronCalc's own copies stay in step with ours.
+        assert_eq!(
+            e.model.workbook.styles.cell_xfs.len(),
+            e.styles().cell_xfs.len()
+        );
+    }
+
+    #[test]
+    fn number_formats_show_as_excel() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "0.25");
+        let f = with(
+            &mut e,
+            0,
+            FormatChange::NumberFormat("#,##0.0_);[Red](#,##0.0)".to_owned()),
+        );
+        assert_eq!(e.set_style_index(0, 1, 1, f), Ok(()));
+        assert_eq!(shown(&e, 1, 1), "0.3 ");
+        set(&mut e, 1, 1, "-1234.56");
+        let d = e.display(0, 1, 1).unwrap_or_default();
+        assert_eq!(d.text, "(1,234.6)");
+        assert_eq!(d.color, Some(0xFF0000));
+        assert!(
+            e.style_with(0, &FormatChange::NumberFormat("0;0;0;0;0".to_owned()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rows_and_columns_have_formats() {
+        let mut e = engine();
+        let fill = with(
+            &mut e,
+            0,
+            FormatChange::Fill(Some(style::Color::rgb(0xFFFF00))),
+        );
+        assert_eq!(e.set_column_format(0, 2, 4, Some(fill)), Ok(()));
+        assert_eq!(e.style_index(0, 100, 3), fill);
+        assert_eq!(e.style_index(0, 100, 5), 0);
+        assert_eq!(e.column_formats(0), vec![(2, 4, fill)]);
+        assert_eq!(e.set_column_format(0, 3, 3, None), Ok(()));
+        assert_eq!(e.column_formats(0), vec![(2, 2, fill), (4, 4, fill)]);
+        assert_eq!(e.set_row_format(0, 7, Some(fill)), Ok(()));
+        assert_eq!(e.style_index(0, 7, 9), fill);
+        assert_eq!(e.row_formats(0), vec![(7, fill)]);
+        assert_eq!(e.set_row_format(0, 7, None), Ok(()));
+        assert_eq!(e.style_index(0, 7, 9), 0);
+    }
+
+    #[test]
+    fn formats_and_merges_survive_saving() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "Title");
+        set(&mut e, 2, 2, "1234.5");
+        let mut s = with(&mut e, 0, FormatChange::FontSize(10.5));
+        s = with(&mut e, s, FormatChange::Underline(style::Underline::Double));
+        s = with(&mut e, s, FormatChange::HAlign(style::HAlign::Center));
+        s = with(&mut e, s, FormatChange::Rotation(45));
+        let edge = style::Edge {
+            style: style::LineStyle::DashDot,
+            color: Some(style::Color::rgb(0x00AA00)),
+        };
+        s = with(
+            &mut e,
+            s,
+            FormatChange::Edges {
+                left: Some(edge),
+                top: None,
+                right: None,
+                bottom: Some(edge),
+            },
+        );
+        assert_eq!(e.set_style_index(0, 1, 1, s), Ok(()));
+        let money = with(
+            &mut e,
+            0,
+            FormatChange::NumberFormat("\"€\"#,##0.00".to_owned()),
+        );
+        assert_eq!(e.set_style_index(0, 2, 2, money), Ok(()));
+        assert_eq!(
+            e.set_style_index(0, 5, 5, s),
+            Ok(()),
+            "an empty formatted cell"
+        );
+        let area = CellArea {
+            top: 1,
+            left: 1,
+            bottom: 1,
+            right: 3,
+        };
+        assert_eq!(e.merge(0, area), Ok(()));
+        let bytes = match e.to_xlsx() {
+            Ok(b) => b,
+            Err(err) => panic!("{err}"),
+        };
+        let back = match IronCalcEngine::from_xlsx(&bytes, "Book1") {
+            Ok(b) => b,
+            Err(err) => panic!("{err}"),
+        };
+        let look = back.style_look(back.style_index(0, 1, 1));
+        assert_eq!(look.font.size, 10.5);
+        assert_eq!(look.font.underline, style::Underline::Double);
+        assert_eq!(look.alignment.horizontal, style::HAlign::Center);
+        assert_eq!(look.alignment.rotation, 45);
+        assert_eq!(look.edges[0], (style::LineStyle::DashDot, 0x00AA00));
+        assert_eq!(look.edges[3], (style::LineStyle::DashDot, 0x00AA00));
+        assert_eq!(back.display_value(0, 2, 2), Ok("€1,234.50".to_owned()));
+        assert_eq!(back.style_index(0, 5, 5), back.style_index(0, 1, 1));
+        assert_eq!(back.merged_areas(0), vec![area]);
     }
 }

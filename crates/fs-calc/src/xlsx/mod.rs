@@ -6,7 +6,7 @@ mod assemble;
 mod cells;
 mod read;
 mod write;
-mod xml;
+pub(crate) mod xml;
 pub mod zip;
 
 pub use assemble::{SharedGroup, SheetFormulas};

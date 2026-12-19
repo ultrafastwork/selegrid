@@ -115,6 +115,7 @@ fn main() {
         };
         drop(bytes);
         let formulas = read.formulas;
+        let styles = read.styles.unwrap_or_default();
         let Ok(model) = Model::from_workbook(read.workbook, "en") else {
             println!("{name}: no model");
             failed = true;
@@ -126,7 +127,8 @@ fn main() {
             Vec::new()
         };
         let t = Instant::now();
-        let snapshot = xlsx::SaveSnapshot::new(&model, std::sync::Arc::new(keep), Vec::new());
+        let snapshot =
+            xlsx::SaveSnapshot::new(&model, std::sync::Arc::new(keep), Vec::new(), styles);
         let snap_s = t.elapsed().as_secs_f64();
         let t = Instant::now();
         let package = match xlsx::write(snapshot) {
