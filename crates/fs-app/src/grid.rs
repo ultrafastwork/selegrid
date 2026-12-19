@@ -198,7 +198,7 @@ fn point(p: Point<Points>) -> (f64, f64) {
 
 /// Binds `keystroke` while the current owner lives, in text boxes too and
 /// ahead of their own use of it.
-fn bind(keystroke: &str, handler: impl Fn() + 'static) {
+pub(crate) fn bind(keystroke: &str, handler: impl Fn() + 'static) {
     on_key_with(
         keystroke,
         KeyOptions {

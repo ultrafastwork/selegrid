@@ -298,6 +298,80 @@ mod tests {
     }
 
     #[test]
+    fn all_then_thick_outside_borders_keep_the_inner_lines() {
+        let mut m = model(&[(5, 3, "Fill"), (6, 3, "12.5")]);
+        m.selection.select_cell(c(5, 3));
+        m.selection.extend_to(c(7, 5));
+        m.format_action(FormatAction::VAlign(VAlign::Center));
+        m.undo();
+        m.format_action(FormatAction::Set(FormatChange::Fill(Some(
+            fs_calc::style::Color::Argb(0xFFFF_FF00),
+        ))));
+        m.format_action(FormatAction::Borders(BorderPreset::All));
+        m.format_action(FormatAction::Borders(BorderPreset::ThickOutside));
+        let scene = m.scene();
+        let mut lines = Vec::new();
+        for item in &scene.items {
+            if let fs_render::scene::Item::Strokes {
+                width, segments, ..
+            } = item
+            {
+                for s in segments {
+                    lines.push((*width, *s));
+                }
+            }
+        }
+        // Inner horizontal lines: between rows 5 and 6, and 6 and 7.
+        let horizontal: Vec<_> = lines.iter().filter(|(_, s)| s[1] == s[3]).collect();
+        assert_eq!(horizontal.len(), 4, "{lines:?}");
+        // On a fill, automatic lines stay black in dark appearance too.
+        let roles: Vec<_> = scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                fs_render::scene::Item::Strokes { role, .. } => Some(*role),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            roles.iter().all(|r| *r == fs_render::scene::Role::Rgb(0)),
+            "{roles:?}"
+        );
+    }
+
+    #[test]
+    fn number_formats_widen_default_columns_like_excel() {
+        // Found on screen: "$" on 1234.5 showed ####.
+        let mut m = model(&[(1, 1, "1234.5"), (1, 2, "1234.5")]);
+        let default = m.layout.cols.size(1);
+        // Column B was sized by hand: it keeps its width (and shows ####).
+        m.selection.select_cell(c(1, 2));
+        m.autofit_cols(2);
+        let b = m.layout.cols.size(2);
+        m.selection.select_cell(c(1, 1));
+        m.selection.extend_to(c(1, 2));
+        m.format_action(FormatAction::Set(FormatChange::NumberFormat(
+            codes::ACCOUNTING.to_owned(),
+        )));
+        assert!(m.layout.cols.size(1) > default);
+        assert_eq!(m.layout.cols.size(2), b);
+        let shown: Vec<String> = m
+            .scene()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                fs_render::scene::Item::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(shown.iter().any(|t| t.contains("1,234.50")), "{shown:?}");
+        // One undo takes back the format and the width.
+        m.undo();
+        assert_eq!(m.layout.cols.size(1), default);
+        assert_eq!(m.active_look().number_format_code, "General");
+    }
+
+    #[test]
     fn decimals_and_number_shortcuts() {
         let mut m = model(&[(1, 1, "1.5")]);
         m.selection.select_cell(c(1, 1));

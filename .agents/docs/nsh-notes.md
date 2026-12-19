@@ -173,7 +173,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **Timers in a task**: `timer(duration).await` (a `Delay`); a polling loop of these waits on model state (our
   Save flows wait for `SaveState::Done`). `blocking(f)` returns a tokio `JoinHandle` (`Result<R, JoinError>`).
 
-## Learned while building formatting (M4, 0.10.1; none of it seen on screen yet)
+## Learned while building formatting (M4, 0.10.1; seen on screen 2026-12-19)
 
 - **Canvas**: `Painter` has `save`/`restore`, `translate(x, y)`, `rotate(Radians(f32))` (clockwise, as Canvas 2D),
   `scale`, `line_width`, `line_dash(&[Points])` (`&[]` turns dashes off again: the dash stays set otherwise),
@@ -182,9 +182,16 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   (spaces allowed: `bold 20px Times New Roman`).
 - **Menus**: `MenuItem::submenu(label, items)` nests; `.checked(bool)` ticks an item; `.disabled(bool)`. Our
   toolbar's drop-downs are native popup menus at the pointer (`popup_menu`); its answer is a future we drop.
-- **Text prompt**: `alert_dialog().input(AlertDialogInput::new().default_value(..).select_text_on_focus(true)
-  .required(true))`; the typed text comes back in `AlertDialogResult::value`. `.cancel(id, label)` adds the
-  cancel-role button.
+- **Text prompt — not on Windows**: `alert_dialog().input(AlertDialogInput::..)` compiles and resolves, but
+  the Windows backend (`nsh-platform-windows` `system.rs` `show_dialog`) draws only the title, message and
+  buttons: no text field (seen on screen, 0.10.1). Our number format prompt is a strip of our own under the
+  toolbar instead (`toolbar.rs` `code_prompt`: `input().auto_focus(true).select_text_on_focus(true)`,
+  `on_submit` for Enter, an `escape` key binding to cancel). Check again after an NSH upgrade.
+- **`.cancel(id, label)`** adds the cancel-role button of an alert dialog.
+- **The in-cell text box can be late**: typing queued during a recalculation is replayed and opens the editor,
+  but the text box takes the keyboard before it has the model's text, then reports its own (shorter) text
+  through `on_change`. `editing.rs` (`box_behind`, `box_seen`) puts the characters it typed back on top of
+  the model's text.
 - **Toolbar text styles**: `font_weight(FontWeight::BOLD)`, `italic()`, `underline()`, `line_through()`;
   `flex_wrap()` lets a row wrap onto more lines.
 - **Press counts**: `on_press_down(|e: &PressEvent| e.clicks)` is 2 on a double click (the format painter's

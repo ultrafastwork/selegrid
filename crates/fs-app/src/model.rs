@@ -3,7 +3,7 @@
 //! without a window.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use fs_calc::style::FormatChange;
@@ -276,6 +276,12 @@ pub struct GridModel {
     /// Bumped when the model changes the editor's text or selection itself
     /// (starting, pointing, F4): the view copies them into the text box.
     pub push: u64,
+    /// The text the editor's text box last reported (empty while nothing
+    /// is edited).
+    pub(crate) box_seen: String,
+    /// The editor was opened by typing that waited, and its text box may
+    /// not have been given that text yet.
+    pub(crate) box_behind: bool,
     /// The editor is hidden: its commit waits for a recalculation.
     pub hide_editor: bool,
     /// The column Tab started from, where Enter goes back to.
@@ -346,6 +352,8 @@ impl GridModel {
             stats: None,
             editor: None,
             push: 0,
+            box_seen: String::new(),
+            box_behind: false,
             hide_editor: false,
             tab_origin: None,
             pending_fit: None,
@@ -1069,16 +1077,118 @@ impl GridModel {
             Formatting::Paste { .. } => true,
             Formatting::Borders(_) => false,
         };
+        // A number format change (Excel widens columns for those).
+        let widen = matches!(
+            &formatting,
+            Formatting::Change(FormatChange::NumberFormat(_))
+        );
         let before = self.history.changes();
         self.run(Box::new(FormatCells::new(
             self.sheet,
             self.selection.ranges().to_vec(),
             formatting,
         )));
-        if refit && self.history.changes() != before && self.message.is_none() {
+        let changed = self.history.changes() != before && self.message.is_none();
+        if refit && changed {
             let rows = self.format_rows();
             self.refit_rows(rows);
         }
+        if changed && widen {
+            self.widen_for_numbers();
+        }
+    }
+
+    /// After a number format change, as Excel does: columns of the default
+    /// width grow to show the selection's numbers that no longer fit (they
+    /// would show ####), as part of the same edit. Columns sized by hand
+    /// keep their width.
+    fn widen_for_numbers(&mut self) {
+        const MAX_COLS_WIDENED: u32 = 256;
+        let custom: Vec<u32> = self
+            .workbook
+            .engine()
+            .custom_column_widths(self.sheet)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let mut widths: BTreeMap<u32, f64> = BTreeMap::new();
+        {
+            // Measured as the grid measures (numbers by their characters),
+            // so the text surely fits once widened.
+            let mut cells = SheetCells {
+                engine: self.workbook.engine(),
+                sheet: self.sheet,
+                widths: &mut self.widths,
+                measure: self.measure,
+                looks: &self.looks,
+            };
+            let engine = cells.engine;
+            let mut cells_seen = 0usize;
+            'ranges: for r in self.selection.ranges() {
+                if r.is_whole_rows() {
+                    continue;
+                }
+                let area = fs_calc::CellArea {
+                    top: r.top,
+                    left: r.left,
+                    bottom: r.bottom,
+                    right: r.right.min(r.left.saturating_add(MAX_COLS_WIDENED)),
+                };
+                let Ok(found) = engine.existing_cells(self.sheet, area) else {
+                    continue;
+                };
+                for (row, col, _) in found {
+                    cells_seen += 1;
+                    if cells_seen > MAX_REFIT_ROWS {
+                        break 'ranges;
+                    }
+                    if custom.binary_search(&col).is_ok()
+                        || engine.value_kind(self.sheet, row, col) != Ok(ValueKind::Number)
+                    {
+                        continue;
+                    }
+                    let Ok(shown) = engine.display(self.sheet, row, col) else {
+                        continue;
+                    };
+                    if shown.hashes {
+                        // Not showable in any width (a negative date).
+                        continue;
+                    }
+                    let look = cells.style(row, col).text;
+                    let text = one_line(shown.text);
+                    let need =
+                        (cells.text_width(&text, &look) + look.indent + 2.0 * CELL_PADDING + 1.0)
+                            .ceil();
+                    if need <= self.layout.cols.size(col) {
+                        continue;
+                    }
+                    let w = widths.entry(col).or_insert(0.0);
+                    *w = w.max(need);
+                }
+            }
+        }
+        let widths: Vec<(u32, f64)> = widths
+            .into_iter()
+            .map(|(c, points)| {
+                (
+                    c,
+                    column_points_to_chars(points).min(MAX_COLUMN_WIDTH_CHARS),
+                )
+            })
+            .collect();
+        if widths.is_empty() {
+            return;
+        }
+        let command = Box::new(SetColumnWidths::new(
+            self.sheet,
+            widths,
+            DEFAULT_COLUMN_WIDTH_CHARS,
+        ));
+        if let Err(err) = self.history.attach(&mut self.workbook, command) {
+            self.message = Some(format!("Column Width failed: {err}"));
+        }
+        self.reload_layout();
     }
 
     /// The format of the active cell, for the toolbar's state.

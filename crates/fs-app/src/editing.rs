@@ -235,6 +235,11 @@ impl GridModel {
         ) {
             self.last_input = Instant::now();
         }
+        if self.editor.is_none() {
+            // The text boxes hold nothing while nothing is edited.
+            self.box_seen.clear();
+            self.box_behind = false;
+        }
         if input.skips_the_queue() || !self.is_busy() {
             self.dispatch(input);
             return;
@@ -282,10 +287,31 @@ impl GridModel {
             Input::Type(text) => self.type_text(&text),
             Input::EditKey(key) => self.edit_key(key),
             Input::EditorText { text } => {
+                let seen = std::mem::replace(&mut self.box_seen, text.clone());
+                let behind = self.box_behind;
+                // The box has caught up once it reports the editor's text or
+                // a change of it; anything else is the box's own old text.
+                self.box_behind = behind
+                    && self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.text() != text && inserted(e.text(), &text).is_none());
                 // A text box echoing the text it was given changes nothing.
                 if let Some(editor) = &mut self.editor
                     && editor.text() != text
                 {
+                    // The box took the keyboard before it was given what
+                    // typing that waited for a recalculation opened the
+                    // editor with: what it reports is its old text plus the
+                    // new typing. Add that typing to the editor's text.
+                    if behind
+                        && inserted(editor.text(), &text).is_none()
+                        && let Some(typed) = inserted(&seen, &text)
+                    {
+                        editor.insert(&typed);
+                        self.push += 1;
+                        return;
+                    }
                     let (anchor, caret) = caret_after_change(editor.text(), &text);
                     editor.text_changed(&text, anchor, caret);
                 }
@@ -443,7 +469,13 @@ impl GridModel {
             let Some(input) = self.queue.pop_front() else {
                 break;
             };
+            let opens = self.editor.is_none() && matches!(input, Input::Type(_));
             self.dispatch(input);
+            if opens && self.editor.is_some() {
+                // Typing that waited opened the editor: its text box gets the
+                // keyboard before it gets this text (see `EditorText`).
+                self.box_behind = true;
+            }
         }
         if self.queue.is_empty() && self.editor.is_none() {
             self.hide_editor = false;
@@ -869,6 +901,22 @@ fn step_of(dir: Direction) -> (i64, i64) {
         Direction::Left => (0, -1),
         Direction::Right => (0, 1),
     }
+}
+
+/// What was typed into `old` to make `new`, if that's all that changed.
+fn inserted(old: &str, new: &str) -> Option<String> {
+    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    if n.len() <= o.len() {
+        return None;
+    }
+    let prefix = o.iter().zip(&n).take_while(|(a, b)| a == b).count();
+    let suffix = o[prefix..]
+        .iter()
+        .rev()
+        .zip(n[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix + suffix == o.len()).then(|| n[prefix..n.len() - suffix].iter().collect())
 }
 
 /// Where the caret most likely is after the text box went from `old` to
@@ -1332,6 +1380,67 @@ mod tests {
         m.undo();
         assert!(!m.active_look().alignment.wrap);
         assert_eq!(m.layout.rows.size(1), one_line);
+    }
+
+    #[test]
+    fn typing_that_waited_is_not_lost_to_a_late_text_box() {
+        // Found on screen: "Hello world" typed right after Enter became
+        // "llo world". The first recalculation is on a worker, so "H" and
+        // "e" wait, then open the editor; the text box got the keyboard
+        // before it got "He", and reported its own "l".
+        let mut m = model(&[]);
+        typed(&mut m, "1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.is_busy());
+        m.input(Input::Type("H".to_owned()));
+        m.input(Input::Type("e".to_owned()));
+        settle(&mut m);
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("He"));
+        m.input(Input::EditorText {
+            text: "l".to_owned(),
+        });
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("Hel"));
+        // Once the box has the text, its reports apply as they are.
+        m.input(Input::EditorText {
+            text: "Hel".to_owned(),
+        });
+        m.input(Input::EditorText {
+            text: "Hell".to_owned(),
+        });
+        m.input(Input::EditorText {
+            text: "ell".to_owned(),
+        });
+        assert_eq!(m.editor.as_ref().map(|e| e.text()), Some("ell"));
+    }
+
+    #[test]
+    fn text_typed_into_bold_cells_stays_left_and_adaptive() {
+        // Found on screen: bold first, then typing.
+        let mut m = model(&[]);
+        m.selection.select_cell(c(1, 1));
+        m.selection.extend_to(c(3, 1));
+        m.input(Input::Format(crate::formatting::FormatAction::Bold));
+        settle(&mut m);
+        m.selection.select_cell(c(1, 1));
+        typed(&mut m, "1234.5");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        typed(&mut m, "Hello world");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        settle(&mut m);
+        let found = m.scene().items.iter().find_map(|i| match i {
+            fs_render::scene::Item::Text {
+                text, align, role, ..
+            } if text.as_str() == "Hello world" => Some((*align, *role)),
+            _ => None,
+        });
+        assert_eq!(
+            found,
+            Some((
+                fs_render::scene::Align::Left,
+                fs_render::scene::Role::CellText
+            ))
+        );
     }
 
     #[test]

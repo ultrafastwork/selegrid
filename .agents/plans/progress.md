@@ -3,9 +3,28 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M4 — Formatting: built (2026-12-19, below). Waiting for the owner before M5, and for the owner's on-screen check of
-M4 (`onscreen-checks.md`, M4 section). Nothing of M4 has been seen on screen yet: the formatting logic is tested in
-code, saved files were checked in the installed Excel, and speed was measured with the scroll bench.
+M4 — Formatting: built (2026-12-19, below) and checked on screen by Claude (next section). Waiting for the owner
+before M5. A few M4 lines are left for the owner (`onscreen-checks.md`, M4 section, unticked).
+
+## On-screen check of M4 by Claude (2026-12-19)
+Dark mode, maximized window, dev-release build. Most of the M4 list works as written. Found and fixed:
+- **Typed characters lost after Enter**: "Hello world" became "llo world" and "-42" became "42". Typing queued
+  during the first (worker) recalculation was replayed into an editor whose text box reported its own late text.
+  `editing.rs` (`box_behind`, `box_seen`) keeps the replayed characters; test
+  `typing_that_waited_is_not_lost_to_a_late_text_box`.
+- **Black text in dark mode**: bold cells carry the default font color explicitly (black) and drew it as is.
+  The default color now counts as automatic (`looks.rs` `auto_color`): light on dark cells, dark on fills.
+- **Borders vanished on fills**: automatic borders are light in dark mode, nearly invisible on yellow; on a fill
+  they now stay black, as text does.
+- **Accounting showed ####** in a default-width column. Excel widens such a column after a number format change;
+  we do too (`GridModel::widen_for_numbers`, part of the same undo step, only columns not sized by hand, measured
+  the way the grid measures numbers).
+- **More Number Formats... had no text field**: NSH 0.10.1's alert dialog draws no input on Windows
+  (`nsh-notes.md`). Replaced by a prompt strip of our own under the toolbar (Enter applies, Escape cancels).
+Left for the owner: Theme Colors ▸, Bottom Double / dashed borders, Ctrl+Shift+& and _, Vertical Text, Alt+Enter,
+the `[Red]` code and a nonsense code, the merged cell's selection by click, double-click painter, a formatted real
+workbook opened and saved. Typing a long text with computer use goes through the clipboard (paste is M5), so these
+checks used short values.
 
 ## M4 — Formatting (2026-12-19)
 - Start: the owner had no answers to give ("use the recommended answer for each"); there were no open questions.
@@ -358,6 +377,12 @@ Build times are single runs on the owner's machine (one at a time, nothing else 
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
 
 ## Decisions made without the owner
+
+- (M4 on-screen check) Automatic text and border colors follow the appearance on plain cells (light in dark mode)
+  but stay dark on a fill, so they read on yellow. A font color equal to the workbook's default counts as automatic.
+- (M4 on-screen check) A number format change widens columns of default width to show the selection's numbers, as
+  Excel does, in the same undo step (at most 256 columns and 10,000 cells looked at, so a whole-column
+  format stays fast). Columns sized by hand keep their width and show ####.
 - Pure-Rust NSH app (no TSX/QuickJS): fits "Rust with an NSH UI", no JS VM at startup.
 - `fs-calc` wraps IronCalc's `Model`, not `UserModel`: our own `Command`s own undo (AGENTS.md rule), and `UserModel`
   recalculates after every edit. Revisit in M2.

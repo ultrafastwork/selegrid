@@ -36,6 +36,9 @@ pub struct Looks {
     faces: Vec<Face>,
     keys: HashMap<Face, u32>,
     css: HashMap<(u32, u64), String>,
+    /// The default format's text color: drawn as automatic text, which
+    /// follows the light or dark appearance.
+    auto_color: Option<u32>,
 }
 
 impl Looks {
@@ -43,7 +46,10 @@ impl Looks {
     /// measuring when its size is the default.
     pub fn new(engine: &dyn Engine) -> Self {
         let font = engine.default_font();
-        let mut looks = Looks::default();
+        let mut looks = Looks {
+            auto_color: engine.style_look(0).font_color,
+            ..Looks::default()
+        };
         looks.face(&font.name, false, false);
         looks
     }
@@ -90,7 +96,7 @@ impl Looks {
         let text = TextLook {
             font,
             size: look.font.size * 4.0 / 3.0,
-            color: look.font_color,
+            color: self.text_color(look),
             underline: match look.font.underline {
                 Underline::None => 0,
                 Underline::Single | Underline::SingleAccounting => 1,
@@ -133,10 +139,11 @@ impl Looks {
                 LineStyle::MediumDashDotDot => LineKind::MediumDashDotDot,
                 LineStyle::SlantDashDot => LineKind::SlantDashDot,
             };
-            // Black follows the appearance, as automatic does.
+            // Black follows the appearance, as automatic does, except on a
+            // fill (light lines vanish on light fills in dark appearance).
             Some(Stroke {
                 kind,
-                rgb: (rgb != 0).then_some(rgb),
+                rgb: (rgb != 0 || look.fill.is_some()).then_some(rgb),
             })
         };
         let e = look.edges;
@@ -148,6 +155,18 @@ impl Looks {
                 .map(|s| (s, look.diagonal_up, look.diagonal_down)),
         };
         CellStyle { text, align, decor }
+    }
+
+    /// A format's text color; `None`: automatic (black, or the default
+    /// format's color, follows the appearance; on a fill it stays dark).
+    fn text_color(&self, look: &CellLook) -> Option<u32> {
+        let color = look
+            .font_color
+            .filter(|&c| c != 0 && Some(c) != self.auto_color);
+        match (color, look.fill) {
+            (None, Some(_)) => Some(self.auto_color.unwrap_or(0)),
+            (color, _) => color,
+        }
     }
 
     /// The CSS font of face `font` at `size` view points.

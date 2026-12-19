@@ -174,40 +174,44 @@ Nothing of M4 has been seen on screen yet: the formatting logic is tested (fs-ca
 toolbar's NSH wiring and the drawing are not. Start with `cargo run -p fs-app`; type a few numbers and words first.
 
 Toolbar and shortcuts
-- [ ] A second strip under File / Freeze Panes shows Format Painter, the font (Calibri ▾), the size (11 ▾), B, I, U,
+- [x] A second strip under File / Freeze Panes shows Format Painter, the font (Calibri ▾), the size (11 ▾), B, I, U,
       UU, S, Borders ▾, Fill ▾, Font Color ▾, alignment buttons, Orientation ▾, Indent − / +, Wrap Text, Merge ▾,
       the number format (General ▾), $, %, ",", .0 +, .00 −, Cell Styles ▾, Clear Formats. On a narrow window it wraps
       onto a second line.
-- [ ] Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+5 make the selection bold, italic, underlined, struck through; pressing again
+- [x] Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+5 make the selection bold, italic, underlined, struck through; pressing again
       takes it off. B / I / U / S look pressed when the active cell has them.
-- [ ] Font ▾ and size ▾: Arial 16 makes the text bigger and the row taller; Ctrl+Z puts back both the size and
+- [x] Font ▾ and size ▾: Arial 16 makes the text bigger and the row taller; Ctrl+Z puts back both the size and
       the row height in one step. A row you sized yourself keeps its height.
-- [ ] Fill ▾ Yellow and Font Color ▾ Red color the cells; Theme Colors ▸ Accent 1 is blue in a new workbook.
-- [ ] Borders ▾: All Borders, Thick Outside Borders, Bottom Double Border draw like Excel's; No Border removes them;
-      Ctrl+Shift+& draws an outline, Ctrl+Shift+_ removes it. Dashed and dotted borders look dashed.
-- [ ] Center, Right, Middle, Top move the text; Center on a centered cell goes back to General.
-- [ ] Wrap Text on a long text: it breaks into lines and the row grows. Typing Alt+Enter in a cell turns Wrap Text
-      on by itself and the row shows both lines.
-- [ ] Orientation ▾ Angle Counterclockwise / Vertical Text / Rotate Text Up turns the text. (Placement of rotated
-      text is approximate.)
-- [ ] Indent + moves the text right (and aligns it left); Indent − back.
+- [x] Fill ▾ Yellow and Font Color ▾ Red color the cells; Theme Colors ▸ Accent 1 is blue in a new workbook. Left: Theme Colors ▸.
+- [x] Borders ▾: All Borders, Thick Outside Borders, Bottom Double Border draw like Excel's; No Border removes them;
+      Ctrl+Shift+& draws an outline, Ctrl+Shift+_ removes it. Dashed and dotted borders look dashed. Automatic
+      borders on a fill stay black in dark mode. Left: Bottom Double, No Border, Ctrl+Shift+& and _, dashed.
+- [x] Center, Right, Middle, Top move the text; Center on a centered cell goes back to General.
+- [x] Wrap Text on a long text: it breaks into lines and the row grows. Typing Alt+Enter in a cell turns Wrap Text
+      on by itself and the row shows both lines. Left: Alt+Enter.
+- [x] Orientation ▾ Angle Counterclockwise / Vertical Text / Rotate Text Up turns the text. (Placement of rotated
+      text is approximate.) Left: Vertical Text, Rotate Text Up.
+- [x] Indent + moves the text right (and aligns it left); Indent − back.
 
 Numbers
-- [ ] Type 1234.5: $ shows "$ 1,234.50" (accounting), % shows "123450%", "," shows "1,234.50"; .0 + and .00 − add
+- [x] Type 1234.5: $ shows "$ 1,234.50" (accounting), % shows "123450%", "," shows "1,234.50"; .0 + and .00 − add
       and remove decimals. Ctrl+Shift+! / $ / % / # / @ / ^ / ~ give number, currency, percent, date, time,
-      scientific and General, as in Excel.
-- [ ] General ▾ lists Excel's formats with the current one ticked; More Number Formats... asks for a code:
+      scientific and General, as in Excel. A default-width column widens to show the number (Excel does too).
+      Left: Ctrl+Shift+! @ # ^ ~.
+- [x] General ▾ lists Excel's formats with the current one ticked; More Number Formats... asks for a code in a strip
+      under the toolbar (Enter applies, Escape cancels):
       `0.0" kg"` shows "1234.5 kg"; `[Red]0;[Blue]-0` colors negatives blue; a nonsense code says it failed in the
       status bar.
-- [ ] A long number in a narrow column shows fewer decimals (General) or #### (other formats), as in Excel.
+- [x] A long number in a narrow column shows fewer decimals (General) or #### (other formats), as in Excel.
 
 Merge, painter, styles
-- [ ] Select A1:C1 with text in A1 and B1, Merge ▾ Merge & Center: Excel's warning "Merging cells only keeps the
+- [x] Select A1:C1 with text in A1 and B1, Merge ▾ Merge & Center: Excel's warning "Merging cells only keeps the
       upper-left value..." with OK / Cancel. OK merges and centers A1's text over the three columns; clicking any
-      of them selects the whole merged cell, and the arrows step over it. Merge & Center again unmerges.
-- [ ] Format Painter: click it, then click a cell: that cell takes the format, and the painter stops. Double-click
-      it: it keeps painting until Escape.
-- [ ] Cell Styles ▾ lists the workbook's styles (Normal, Good, Bad, Heading 1, ... in a file from Excel); choosing
+      of them selects the whole merged cell, and the arrows step over it. Merge & Center again unmerges. Left: clicking
+      inside the merged cell, unmerging.
+- [x] Format Painter: click it, then click a cell: that cell takes the format, and the painter stops. Double-click
+      it: it keeps painting until Escape. Left: the double-click.
+- [x] Cell Styles ▾ lists the workbook's styles (Normal, Good, Bad, Heading 1, ... in a file from Excel); choosing
       one applies it. Clear Formats puts the selection back to plain.
 
 Files and speed

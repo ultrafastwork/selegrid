@@ -4,8 +4,9 @@
 
 use fs_calc::style::{Color, FormatChange, HAlign, Underline, VAlign};
 use fs_core::format::{BorderPreset, MergeKind, codes};
-use nsh_base::{AlertDialogInput, alert_dialog, theme};
+use nsh_base::theme;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::element::input;
 use nsh_core::prelude::*;
 
 use crate::editing::Input;
@@ -152,42 +153,53 @@ fn color_items(grid: Grid, fill: bool) -> Vec<MenuItem> {
     items
 }
 
-/// Asks for a number format code (More Number Formats...).
-fn ask_number_format(grid: Grid, task: Stored<Option<Spawned<()>>>) {
-    let current = grid.read(|m| m.active_look().number_format_code);
-    task.replace(Some(grid.spawn_task(async move {
-        let answer = alert_dialog()
-            .title("Format Cells")
-            .description("Type the number format code, as in Excel's Custom category.")
-            .input(
-                AlertDialogInput::new()
-                    .default_value(current)
-                    .select_text_on_focus(true)
-                    .required(true),
-            )
-            .action("ok", "OK")
-            .cancel("cancel", "Cancel")
-            .close_on_escape(true)
-            .show()
-            .await;
-        match answer {
-            Ok(r) if r.action.as_deref() == Some("ok") => {
-                if let Some(code) = r.value {
-                    send(
-                        grid,
-                        FormatAction::Set(FormatChange::NumberFormat(code.to_string())),
-                    );
-                }
-            }
-            Ok(_) => grid.focus.focus(),
-            Err(err) => log::error!("could not show the number format dialog: {err}"),
+/// The number format prompt (More Number Formats...): a strip under the
+/// toolbar with the code in a text box. NSH 0.10.1's alert dialog draws no
+/// text field on Windows, so this is ours. Enter applies, Escape cancels.
+fn code_prompt(grid: Grid, open: Signal<Option<String>>) -> impl IntoElement {
+    let close = move || {
+        open.set(None);
+        grid.focus.focus();
+    };
+    let accept = move || {
+        let code = open.get_untracked().unwrap_or_default().trim().to_owned();
+        open.set(None);
+        if code.is_empty() {
+            grid.focus.focus();
+        } else {
+            send(grid, FormatAction::Set(FormatChange::NumberFormat(code)));
         }
-    })));
+    };
+    crate::grid::bind("escape", close);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b(px(1.0))
+        .border_color(move || theme().border)
+        .child(text("Number format code (as in Excel's Custom category):").text_sm())
+        .child(
+            input()
+                .w(px(360.0))
+                .px_1()
+                .border(px(1.0))
+                .border_color(move || theme().border)
+                .text_sm()
+                .auto_focus(true)
+                .select_text_on_focus(true)
+                .auto_correct(false)
+                .value(move || open.get().unwrap_or_default())
+                .on_change(move |text: &str| open.set(Some(text.to_owned())))
+                .on_submit(move |_: &str| accept()),
+        )
+        .child(tool(fixed("OK"), || false, accept))
+        .child(tool(fixed("Cancel"), || false, close))
 }
-
 /// The formatting strip.
 pub fn format_bar(grid: Grid) -> impl IntoElement {
-    let task = stored(None::<Spawned<()>>);
+    let prompt = signal(None::<String>);
     let look = move || grid.read(|m| m.active_look());
     let font_items = move || {
         let current = grid.read(|m| m.active_look().font.name);
@@ -262,10 +274,9 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             })
             .collect();
         items.push(MenuItem::separator());
-        items.push(
-            MenuItem::new("More Number Formats...")
-                .on_select(move || ask_number_format(grid, task)),
-        );
+        items.push(MenuItem::new("More Number Formats...").on_select(move || {
+            prompt.set(Some(grid.read(|m| m.active_look().number_format_code)));
+        }));
         items
     };
     let style_items = move || {
@@ -309,7 +320,7 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
         })
         .child(text("Format Painter").text_sm());
     let act = move |a: FormatAction| move || send(grid, a.clone());
-    view()
+    let strip = view()
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -445,5 +456,9 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
             fixed("Clear Formats"),
             || false,
             act(FormatAction::Set(FormatChange::Clear)),
-        ))
+        ));
+    view().flex_col().child(strip).child(when(
+        move || prompt.get().is_some(),
+        move || code_prompt(grid, prompt),
+    ))
 }
