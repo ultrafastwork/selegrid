@@ -448,6 +448,15 @@ pub trait Engine: Send {
         None
     }
 
+    /// How many cells sheet holds (values, formulas or formats): quicker
+    /// than [`Engine::used_extent`] on a big sheet.
+    fn cell_count(&self, sheet: u32) -> u64 {
+        self.used_extent(sheet)
+            .ok()
+            .flatten()
+            .map_or(0, |(r, c)| u64::from(r) * u64::from(c))
+    }
+
     /// A sheet's tab color as 0xRRGGBB, its theme applied.
     fn sheet_color_rgb(&self, _sheet: u32) -> Option<u32> {
         None
@@ -1258,6 +1267,21 @@ impl Engine for IronCalcEngine {
 
     fn sheet_color(&self, sheet: u32) -> Option<SheetColor> {
         IronCalcEngine::sheet_color(self, sheet)
+    }
+
+    fn cell_count(&self, sheet: u32) -> u64 {
+        // About: the rows times the widest of the first rows (counting
+        // every cell would take as long as the used extent).
+        self.model.workbook.worksheet(sheet).map_or(0, |w| {
+            let rows = w.sheet_data.rows();
+            let wide = rows
+                .iter()
+                .take(16)
+                .map(|&r| w.sheet_data.columns_in_row(r).len())
+                .max()
+                .unwrap_or(0);
+            u64::try_from(rows.len().saturating_mul(wide.max(1))).unwrap_or(u64::MAX)
+        })
     }
 
     fn sheet_color_rgb(&self, sheet: u32) -> Option<u32> {

@@ -7,7 +7,7 @@
 
 use fs_calc::{Axis, Engine, SheetColor};
 use fs_core::command::{Batch, Command};
-use fs_core::find::{self, FindOptions, LookIn};
+use fs_core::find::{self, FindOptions, LookIn, Search, Searched};
 use fs_core::structure::{
     AddSheet, DeleteSheet, HideLines, HideSheet, MoveSheet, RenameSheet, SetTabColor, ShiftLines,
     next_visible_sheet,
@@ -90,6 +90,11 @@ pub enum ContextKind {
     Cells,
     Nothing,
 }
+
+/// The most cells a search reads on the UI thread; bigger ones go to the
+/// worker (input waits, as for a recalculation). Reading a cell for Find
+/// takes about 1 µs (`structure_cost`).
+const SEARCH_HERE: u64 = 100_000;
 
 /// The labels of structure commands, whose refusals Excel shows in a
 /// dialog.
@@ -473,7 +478,7 @@ impl GridModel {
         }
         let within = self.find_within();
         match action {
-            FindAction::Next { backwards } => self.find_next(options, within, backwards),
+            FindAction::Next { backwards } => self.find_next(options, within, backwards, None),
             FindAction::Replace(with) => {
                 let options = FindOptions {
                     look_in: LookIn::Formulas,
@@ -495,30 +500,51 @@ impl GridModel {
                         return;
                     }
                 }
-                self.find_next(&options, within, false);
+                self.find_next(&options, within, false, None);
             }
             FindAction::ReplaceAll(with) => {
                 let options = FindOptions {
                     look_in: LookIn::Formulas,
                     ..options.clone()
                 };
-                match find::replace_all(&self.workbook, &options, &with, self.sheet, within) {
-                    Some((command, count)) => {
-                        self.run(command);
-                        self.alerts
-                            .push_back(Alert::Info(find::replaced_message(count)));
-                    }
-                    None => self
-                        .alerts
-                        .push_back(Alert::Info(find::NOT_FOUND.to_owned())),
-                }
+                let sheet = self.sheet;
+                let all = options.clone();
+                let search: Search = Box::new(move |engine| {
+                    Searched::All(find::replace_all(engine, &all, &with, sheet, within))
+                });
+                self.search(search, &options, within);
             }
         }
     }
 
-    fn find_next(&mut self, options: &FindOptions, within: Option<CellRange>, backwards: bool) {
-        let from = self.selection.active();
-        let found = find::find_next(&self.workbook, options, self.sheet, from, within, backwards);
+    /// Find Next: searches (here or on the worker), or shows what a search
+    /// `found`.
+    fn find_next(
+        &mut self,
+        options: &FindOptions,
+        within: Option<CellRange>,
+        backwards: bool,
+        found: Option<Option<(u32, CellRef)>>,
+    ) {
+        let found = match found {
+            Some(found) => found,
+            None => {
+                let (search_options, sheet) = (options.clone(), self.sheet);
+                let from = self.selection.active();
+                let search: Search = Box::new(move |engine| {
+                    Searched::Next(find::find_next(
+                        engine,
+                        &search_options,
+                        sheet,
+                        from,
+                        within,
+                        backwards,
+                    ))
+                });
+                self.search(search, options, within);
+                return;
+            }
+        };
         let Some((sheet, cell)) = found else {
             self.alerts
                 .push_back(Alert::Info(find::NOT_FOUND.to_owned()));
@@ -532,6 +558,58 @@ impl GridModel {
             _ => self.selection.select_cell(cell),
         }
         self.reveal(cell);
+    }
+
+    /// Runs `search` here when it reads few cells, else on the worker
+    /// (`options` tell which sheets it reads).
+    fn search(&mut self, search: Search, options: &FindOptions, within: Option<CellRange>) {
+        let size = match within {
+            Some(r) => r.cell_count(),
+            None => find::search_size(self.workbook.engine(), options, self.sheet),
+        };
+        if size <= SEARCH_HERE {
+            let found = search(self.workbook.engine());
+            self.searched(found, within);
+            return;
+        }
+        self.freeze_view();
+        match self.workbook.start_search(search) {
+            Some(job) => {
+                self.busy_label = Some("Searching...");
+                self.searching = Some(within);
+                self.send_job(job);
+            }
+            None => {
+                self.frozen_scene = None;
+                self.message = Some("The workbook is busy; try again in a moment.".to_owned());
+            }
+        }
+    }
+
+    /// A search came back from the worker.
+    pub(crate) fn searched_on_worker(&mut self, found: Result<Searched, String>) {
+        self.busy_label = None;
+        let within = self.searching.take().flatten();
+        match found {
+            Ok(found) => self.searched(found, within),
+            Err(why) => self.alerts.push_back(Alert::Failed(why)),
+        }
+    }
+
+    fn searched(&mut self, found: Searched, within: Option<CellRange>) {
+        match found {
+            Searched::Next(found) => {
+                self.find_next(&FindOptions::default(), within, false, Some(found));
+            }
+            Searched::All(Some((command, count))) => {
+                self.run(command);
+                self.alerts
+                    .push_back(Alert::Info(find::replaced_message(count)));
+            }
+            Searched::All(None) => self
+                .alerts
+                .push_back(Alert::Info(find::NOT_FOUND.to_owned())),
+        }
     }
 
     /// Go To or the name box: a reference (`B7`, `A1:C5`, `Sheet2!B2`) or
@@ -788,5 +866,123 @@ mod tests {
         assert_eq!(content(&m, 1, 3, 3), "7");
         assert_eq!(content(&m, 0, 1, 1), "");
         assert_eq!(content(&m, 0, 1, 2), "=Sheet2!C3+1");
+    }
+
+    /// What structure edits cost on a 1,000,000-row sheet (4 columns, a
+    /// formula column referring to them, formatted), by part: the UI
+    /// thread hands the edit to the worker, which makes it and
+    /// recalculates. `cargo test -p fs-app --profile dev-release --
+    /// --ignored --nocapture structure_cost`
+    #[test]
+    #[ignore = "measurement"]
+    fn structure_cost() {
+        use std::time::Instant;
+        const ROWS: u32 = 1_000_000;
+        let (mut engine, took) = match crate::bench::filled_engine(ROWS, 4, true) {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        };
+        let t = Instant::now();
+        for row in 1..=ROWS / 10 {
+            let f = format!("=A{row}*2+C{row}");
+            if let Err(err) = engine.set_input(0, row, 5, &f) {
+                panic!("{err}");
+            }
+        }
+        println!(
+            "filled {ROWS} rows x 4 columns (formatted) in {took:?}, {} formulas in {:?}",
+            ROWS / 10,
+            t.elapsed()
+        );
+        let mut wb = Workbook::from_engine(Box::new(engine));
+        wb.recalculate();
+        let mut m = GridModel::new(wb, 0, |_, t| t.chars().count() as f64 * 7.0);
+        m.resize(1200.0, 640.0);
+        let settle = |m: &mut GridModel| {
+            let t = Instant::now();
+            while let Some(job) = m.take_job() {
+                m.finish_recalc(job.run());
+            }
+            t.elapsed()
+        };
+        let step = |m: &mut GridModel, what: &str, input: Input| {
+            let t = Instant::now();
+            m.input(input);
+            let ui = t.elapsed();
+            let worker = settle(m);
+            assert!(m.alerts.is_empty(), "{what}: {:?}", m.alerts);
+            println!("{what}: UI thread {ui:?}, worker {worker:?}");
+        };
+        step(&mut m, "select row 2", Input::NameBox("2:2".to_owned()));
+        step(
+            &mut m,
+            "insert a row at 2",
+            Input::Lines(LineAction::Insert(Axis::Rows)),
+        );
+        assert_eq!(content(&m, 0, 3, 5), "=A3*2+C3");
+        step(
+            &mut m,
+            "undo the insert",
+            Input::Key(crate::model::GridKey::Undo, Default::default()),
+        );
+        step(
+            &mut m,
+            "delete row 2",
+            Input::Lines(LineAction::Delete(Axis::Rows)),
+        );
+        assert_eq!(content(&m, 0, 2, 5), "=A2*2+C2");
+        step(
+            &mut m,
+            "undo the delete",
+            Input::Key(crate::model::GridKey::Undo, Default::default()),
+        );
+        step(&mut m, "select column B", Input::NameBox("B:B".to_owned()));
+        step(
+            &mut m,
+            "insert a column at B",
+            Input::Lines(LineAction::Insert(Axis::Cols)),
+        );
+        step(&mut m, "select row 10", Input::NameBox("10:10".to_owned()));
+        step(
+            &mut m,
+            "hide row 10",
+            Input::Lines(LineAction::Hide(Axis::Rows)),
+        );
+        let options = FindOptions {
+            what: "Item 999999".to_owned(),
+            whole_cell: true,
+            ..FindOptions::default()
+        };
+        m.input(Input::NameBox("A1".to_owned()));
+        step(
+            &mut m,
+            "find a value near the end (formulas)",
+            Input::Find {
+                options,
+                action: FindAction::Next { backwards: false },
+            },
+        );
+        step(
+            &mut m,
+            "add a sheet",
+            Input::Sheet(SheetAction::InsertAfter),
+        );
+        step(
+            &mut m,
+            "back to the big sheet",
+            Input::Sheet(SheetAction::Activate(0)),
+        );
+        step(
+            &mut m,
+            "delete the big sheet",
+            Input::Sheet(SheetAction::Delete(0)),
+        );
+        assert_eq!(m.tabs().len(), 1);
+        step(
+            &mut m,
+            "undo the sheet delete",
+            Input::Key(crate::model::GridKey::Undo, Default::default()),
+        );
+        assert_eq!(m.tabs().len(), 2);
     }
 }

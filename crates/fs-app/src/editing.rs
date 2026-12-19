@@ -513,6 +513,9 @@ impl GridModel {
         if let Some(exported) = outcome.exported.take() {
             self.exported(exported);
         }
+        if let Some(searched) = outcome.searched.take() {
+            self.searched_on_worker(searched);
+        }
         self.recalculated(outcome);
         if let Some((cell, breaks)) = self.pending_fit.take() {
             self.after_typing(cell, breaks);

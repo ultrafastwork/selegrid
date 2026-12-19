@@ -16,10 +16,7 @@ use crate::{MAX_COLS, MAX_ROWS};
 /// reparsing the workbook costs grows with it.
 fn workbook_cells(wb: &Workbook) -> u64 {
     let sheets = u32::try_from(wb.engine().sheet_names().len()).unwrap_or(0);
-    (0..sheets)
-        .filter_map(|s| wb.used_extent(s))
-        .map(|(r, c)| u64::from(r) * u64::from(c))
-        .sum()
+    (0..sheets).map(|s| wb.engine().cell_count(s)).sum()
 }
 
 /// Rows or columns inserted (Ctrl+Plus) or deleted (Ctrl+Minus).

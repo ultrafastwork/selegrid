@@ -361,6 +361,8 @@ pub struct GridModel {
     pub(crate) active_name: String,
     /// What each sheet showed when left, by its name (lowercase).
     pub(crate) views: HashMap<String, SheetView>,
+    /// A search out on the worker, and the selection it stays in.
+    pub(crate) searching: Option<Option<CellRange>>,
     /// The last export took long (AutoRecover waits for a longer pause).
     pub(crate) slow_export: bool,
 }
@@ -379,6 +381,7 @@ impl GridModel {
             tabs,
             active_name,
             views: HashMap::new(),
+            searching: None,
             looks,
             workbook,
             history: History::new(),

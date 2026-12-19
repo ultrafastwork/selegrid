@@ -16,6 +16,7 @@ use fs_calc::{
 };
 
 use crate::command::{Edit, EditDone, EditKind};
+use crate::find::{Search, Searched};
 use crate::navigation::SheetData;
 
 /// A cell on a sheet: (sheet, row, column).
@@ -53,6 +54,8 @@ pub struct RecalcOutcome {
     pub exported: Option<Result<Exported, String>>,
     /// The edit the job made first, for [`crate::History::finish`].
     pub edit: Option<EditDone>,
+    /// What the job's search found (the error is for the user).
+    pub searched: Option<Result<Searched, String>>,
 }
 
 /// A recalculation to run on a worker thread: [`RecalcJob::run`], then
@@ -64,6 +67,7 @@ pub struct RecalcJob {
     export: Option<Exporter>,
     /// An edit to make first.
     edit: Option<Edit>,
+    search: Option<Search>,
 }
 
 /// A finished [`RecalcJob`].
@@ -75,6 +79,7 @@ pub struct RecalcDone {
     panic: Option<String>,
     exported: Option<Result<Exported, String>>,
     edit: Option<EditDone>,
+    searched: Option<Result<Searched, String>>,
 }
 
 impl RecalcJob {
@@ -126,6 +131,15 @@ impl RecalcJob {
                 ))
             })
         });
+        let searched = self.search.take().map(|search| {
+            let engine = self.engine.as_ref();
+            catch_unwind(AssertUnwindSafe(|| search(engine))).map_err(|payload| {
+                format!(
+                    "the search failed: {}",
+                    fs_calc::panic_message(payload.as_ref())
+                )
+            })
+        });
         RecalcDone {
             engine: self.engine,
             circular,
@@ -133,6 +147,7 @@ impl RecalcJob {
             panic,
             exported,
             edit,
+            searched,
         }
     }
 }
@@ -250,6 +265,14 @@ impl Workbook {
         }
     }
 
+    /// Takes the engine out to run `search` on a worker thread (no
+    /// recalculation); `None` when it is already out.
+    pub fn start_search(&mut self, search: Search) -> Option<RecalcJob> {
+        let mut job = self.start_job(false, None)?;
+        job.search = Some(search);
+        Some(job)
+    }
+
     fn start_job(&mut self, evaluate: bool, export: Option<Exporter>) -> Option<RecalcJob> {
         if self.calculating {
             return None;
@@ -264,6 +287,7 @@ impl Workbook {
             evaluate,
             export,
             edit: None,
+            search: None,
         })
     }
 
@@ -281,12 +305,14 @@ impl Workbook {
                 failed: Some(format!("Recalculation failed: {panic}")),
                 exported: done.exported,
                 edit: done.edit,
+                searched: done.searched,
             };
         }
         let Some(circular) = done.circular else {
             return RecalcOutcome {
                 exported: done.exported,
                 edit: done.edit,
+                searched: done.searched,
                 ..RecalcOutcome::default()
             };
         };
@@ -301,6 +327,7 @@ impl Workbook {
             failed: None,
             exported: done.exported,
             edit: done.edit,
+            searched: done.searched,
         }
     }
 

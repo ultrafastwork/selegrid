@@ -6,8 +6,11 @@
 //! in their formulas or in their values as shown. `*` and `?` are
 //! wildcards, `~` takes them literally. Replace works on formulas and is
 //! one undoable edit however many cells it changes.
+//!
+//! The searches read only the engine, so a search through a big workbook
+//! can run on the worker ([`Search`], [`crate::Workbook::start_search`]).
 
-use fs_calc::{CellArea, formula_references};
+use fs_calc::{CellArea, Engine, formula_references};
 
 use crate::command::{Batch, Command, SetCells};
 use crate::selection::CellRange;
@@ -146,8 +149,7 @@ impl Pattern {
 }
 
 /// What a cell holds or shows, as Find reads it.
-fn cell_text(wb: &Workbook, sheet: u32, row: u32, col: u32, look_in: LookIn) -> String {
-    let engine = wb.engine();
+fn cell_text(engine: &dyn Engine, sheet: u32, row: u32, col: u32, look_in: LookIn) -> String {
     match look_in {
         LookIn::Formulas => engine.content(sheet, row, col).unwrap_or_default(),
         LookIn::Values => engine
@@ -160,14 +162,14 @@ fn cell_text(wb: &Workbook, sheet: u32, row: u32, col: u32, look_in: LookIn) -> 
 /// The cells of `sheet` that hold something, in `area` (or all of them),
 /// in search order.
 fn candidates(
-    wb: &Workbook,
+    engine: &dyn Engine,
     sheet: u32,
     area: Option<CellArea>,
     by_columns: bool,
 ) -> Vec<(u32, u32)> {
     let area = match area {
         Some(a) => a,
-        None => match wb.used_extent(sheet) {
+        None => match engine.used_extent(sheet).ok().flatten() {
             Some((r, c)) => CellArea {
                 top: 1,
                 left: 1,
@@ -177,7 +179,7 @@ fn candidates(
             None => return Vec::new(),
         },
     };
-    let mut cells = wb.engine().filled_cells(sheet, area).unwrap_or_default();
+    let mut cells = engine.filled_cells(sheet, area).unwrap_or_default();
     if by_columns {
         cells.sort_unstable_by_key(|&(r, c)| (c, r));
     } else {
@@ -188,14 +190,14 @@ fn candidates(
 
 /// Where Find looks: the sheets in order from `sheet`, and the area of
 /// each (the selection when it is more than one cell, as in Excel).
-fn sheets_in_order(wb: &Workbook, options: &FindOptions, sheet: u32) -> Vec<u32> {
-    let count = u32::try_from(wb.engine().sheet_names().len()).unwrap_or(1);
+fn sheets_in_order(engine: &dyn Engine, options: &FindOptions, sheet: u32) -> Vec<u32> {
+    let count = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     if !options.workbook || count <= 1 {
         return vec![sheet];
     }
     (0..count)
         .map(|i| (sheet + i) % count)
-        .filter(|&s| !wb.engine().sheet_hidden(s))
+        .filter(|&s| !engine.sheet_hidden(s))
         .collect()
 }
 
@@ -203,7 +205,7 @@ fn sheets_in_order(wb: &Workbook, options: &FindOptions, sheet: u32) -> Vec<u32>
 /// that matches, wrapping around. `within`: the selection, when Find
 /// should stay inside it.
 pub fn find_next(
-    wb: &Workbook,
+    engine: &dyn Engine,
     options: &FindOptions,
     sheet: u32,
     from: CellRef,
@@ -219,7 +221,7 @@ pub fn find_next(
         if options.by_columns { (c, r) } else { (r, c) }
     };
     let here = key(from.row, from.col);
-    let mut sheets = sheets_in_order(wb, options, sheet);
+    let mut sheets = sheets_in_order(engine, options, sheet);
     if backwards {
         sheets[1..].reverse();
     }
@@ -229,7 +231,7 @@ pub fn find_next(
     passes.push((sheet, true));
     for (s, wrapped) in passes {
         let mut cells = candidates(
-            wb,
+            engine,
             s,
             if s == sheet { area } else { None },
             options.by_columns,
@@ -248,7 +250,7 @@ pub fn find_next(
                     continue;
                 }
             }
-            let text = cell_text(wb, s, r, c, options.look_in);
+            let text = cell_text(engine, s, r, c, options.look_in);
             if pattern.matches(&text, options.whole_cell) {
                 return Some((s, CellRef { row: r, col: c }));
             }
@@ -268,7 +270,7 @@ pub fn replaced(content: &str, options: &FindOptions, with: &str) -> Option<Stri
 /// Replace All: one edit for every match (by sheet), and how many cells
 /// it changes. `None` when nothing matches.
 pub fn replace_all(
-    wb: &Workbook,
+    engine: &dyn Engine,
     options: &FindOptions,
     with: &str,
     sheet: u32,
@@ -281,11 +283,11 @@ pub fn replace_all(
     let area = within.map(|r| area(&r));
     let mut commands: Vec<Box<dyn Command>> = Vec::new();
     let mut count = 0;
-    for s in sheets_in_order(wb, options, sheet) {
+    for s in sheets_in_order(engine, options, sheet) {
         let mut cells = Vec::new();
         let mut inputs = Vec::new();
-        for (r, c) in candidates(wb, s, if s == sheet { area } else { None }, false) {
-            let content = wb.engine().content(s, r, c).unwrap_or_default();
+        for (r, c) in candidates(engine, s, if s == sheet { area } else { None }, false) {
+            let content = engine.content(s, r, c).unwrap_or_default();
             if let Some(new) = pattern.replace(&content, with, options.whole_cell) {
                 cells.push((r, c));
                 inputs.push(new);
@@ -303,6 +305,39 @@ pub fn replace_all(
     }
 }
 
+/// How many cells a search may read: the used area of the sheets it looks
+/// through (to choose between here and the worker).
+pub fn search_size(engine: &dyn Engine, options: &FindOptions, sheet: u32) -> u64 {
+    sheets_in_order(engine, options, sheet)
+        .into_iter()
+        .map(|s| engine.cell_count(s))
+        .sum()
+}
+
+/// What a search found.
+#[derive(Debug)]
+pub enum Searched {
+    /// Find Next: the sheet and cell.
+    Next(Option<(u32, CellRef)>),
+    /// Replace All: the edit and how many cells it changes.
+    All(Option<(Box<dyn Command>, usize)>),
+}
+
+impl PartialEq for Searched {
+    /// Edits compare by how many cells they change.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Searched::Next(a), Searched::Next(b)) => a == b,
+            (Searched::All(a), Searched::All(b)) => {
+                a.as_ref().map(|x| x.1) == b.as_ref().map(|x| x.1)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A search to run on the worker, reading the engine there.
+pub type Search = Box<dyn FnOnce(&dyn Engine) -> Searched + Send>;
 /// Excel's message after Replace All.
 pub fn replaced_message(count: usize) -> String {
     if count == 1 {
@@ -450,19 +485,19 @@ mod tests {
         let wb = sample();
         let o = opts("apple");
         assert_eq!(
-            find_next(&wb, &o, 0, at(1, 1), None, false),
+            find_next(wb.engine(), &o, 0, at(1, 1), None, false),
             Some((0, at(2, 1)))
         );
         assert_eq!(
-            find_next(&wb, &o, 0, at(2, 1), None, false),
+            find_next(wb.engine(), &o, 0, at(2, 1), None, false),
             Some((0, at(4, 1)))
         );
         assert_eq!(
-            find_next(&wb, &o, 0, at(4, 1), None, false),
+            find_next(wb.engine(), &o, 0, at(4, 1), None, false),
             Some((0, at(1, 1)))
         );
         assert_eq!(
-            find_next(&wb, &o, 0, at(4, 1), None, true),
+            find_next(wb.engine(), &o, 0, at(4, 1), None, true),
             Some((0, at(2, 1)))
         );
         let whole = FindOptions {
@@ -470,7 +505,7 @@ mod tests {
             ..opts("apple")
         };
         assert_eq!(
-            find_next(&wb, &whole, 0, at(1, 1), None, false),
+            find_next(wb.engine(), &whole, 0, at(1, 1), None, false),
             Some((0, at(1, 1)))
         );
         let case = FindOptions {
@@ -478,12 +513,12 @@ mod tests {
             ..opts("Apple")
         };
         assert_eq!(
-            find_next(&wb, &case, 0, at(1, 1), None, false),
+            find_next(wb.engine(), &case, 0, at(1, 1), None, false),
             Some((0, at(1, 1)))
         );
         // Formulas or values.
         assert_eq!(
-            find_next(&wb, &opts("+"), 0, at(1, 1), None, false),
+            find_next(wb.engine(), &opts("+"), 0, at(1, 1), None, false),
             Some((0, at(3, 2)))
         );
         let values = FindOptions {
@@ -491,10 +526,13 @@ mod tests {
             ..opts("2")
         };
         assert_eq!(
-            find_next(&wb, &values, 0, at(1, 1), None, false),
+            find_next(wb.engine(), &values, 0, at(1, 1), None, false),
             Some((0, at(3, 2)))
         );
-        assert_eq!(find_next(&wb, &opts("zzz"), 0, at(1, 1), None, false), None);
+        assert_eq!(
+            find_next(wb.engine(), &opts("zzz"), 0, at(1, 1), None, false),
+            None
+        );
         // Inside the selection only.
         let sel = CellRange {
             top: 3,
@@ -503,7 +541,7 @@ mod tests {
             right: 3,
         };
         assert_eq!(
-            find_next(&wb, &o, 0, at(3, 1), Some(sel), false),
+            find_next(wb.engine(), &o, 0, at(3, 1), Some(sel), false),
             Some((0, at(4, 1)))
         );
     }
@@ -520,14 +558,14 @@ mod tests {
             ..opts("crab")
         };
         assert_eq!(
-            find_next(&wb, &o, 0, at(1, 1), None, false),
+            find_next(wb.engine(), &o, 0, at(1, 1), None, false),
             Some((1, at(2, 2)))
         );
         let o = FindOptions {
             workbook: true,
             ..opts("apple")
         };
-        let Some((cmd, n)) = replace_all(&wb, &o, "pear", 0, None) else {
+        let Some((cmd, n)) = replace_all(wb.engine(), &o, "pear", 0, None) else {
             panic!("nothing replaced");
         };
         assert_eq!(n, 4);
