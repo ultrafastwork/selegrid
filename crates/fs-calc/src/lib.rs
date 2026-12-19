@@ -12,11 +12,13 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
+pub mod clip;
 mod formats;
 pub mod style;
 #[doc(hidden)]
 pub mod xlsx;
 
+pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
 pub use formats::{Shown, is_date_format};
 use style::{CellLook, FormatChange, StyleBook};
 
@@ -282,6 +284,90 @@ pub trait Engine: Send {
         _s: u32,
         _row: u32,
         _pt: Option<f64>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    // Clipboard and fill (M5).
+
+    /// A copy of the cells of `area` (values, formulas, formats, merged
+    /// areas inside it). `for_undo`: to put back with
+    /// [`Engine::restore_block`] (spilled values are left out); else to
+    /// paste (spilled values are copied as values, as Excel copies them).
+    fn copy_block(
+        &self,
+        _sheet: u32,
+        _area: CellArea,
+        _for_undo: bool,
+    ) -> Result<Block, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Takes away every cell of `area`: values, formulas and formats.
+    fn clear_block(&mut self, _sheet: u32, _area: CellArea) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Pastes `block` into `area` as Excel pastes copied cells (formulas'
+    /// relative references shift), its top-left corner at (`top`, `left`)
+    /// and repeated every block size across the area both ways (`top`,
+    /// `left` may lie outside it: filling upwards). Merged areas are the
+    /// caller's.
+    fn paste_block(
+        &mut self,
+        _sheet: u32,
+        _area: CellArea,
+        _top: u32,
+        _left: u32,
+        _block: &Block,
+        _options: PasteOptions,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Writes a cut `block` at (`top`, `left`) (clear where it was first):
+    /// its formulas keep pointing at the same cells, which move with it
+    /// when they are in it.
+    fn move_block(
+        &mut self,
+        _sheet: u32,
+        _top: u32,
+        _left: u32,
+        _block: &Block,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Puts a block taken with `for_undo` back where it came from, as it was.
+    fn restore_block(&mut self, _block: &Block) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The formulas outside `area` that point into it, rewritten for a cut
+    /// that moves it to (`top`, `left`): (sheet, row, column, formula).
+    fn references_into(
+        &self,
+        _sheet: u32,
+        _area: CellArea,
+        _top: u32,
+        _left: u32,
+    ) -> Vec<(u32, u32, u32, String)> {
+        Vec::new()
+    }
+
+    /// What `block` holds, in plain values, for other programs.
+    fn block_data(&self, _block: &Block) -> Result<BlockData, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Sets a cell to a value as it is (no parsing: the text `1/2` stays
+    /// text), keeping its format (a fill series).
+    fn set_value(
+        &mut self,
+        _sheet: u32,
+        _row: u32,
+        _col: u32,
+        _value: &CellValue,
     ) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
     }
@@ -1166,6 +1252,64 @@ impl Engine for IronCalcEngine {
             }
         }
         Ok(())
+    }
+
+    fn copy_block(&self, sheet: u32, area: CellArea, for_undo: bool) -> Result<Block, CalcError> {
+        self.copy_cells(sheet, area, for_undo)
+    }
+
+    fn clear_block(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        self.clear_cells(sheet, area)
+    }
+
+    fn paste_block(
+        &mut self,
+        sheet: u32,
+        area: CellArea,
+        top: u32,
+        left: u32,
+        block: &Block,
+        options: PasteOptions,
+    ) -> Result<(), CalcError> {
+        self.paste_cells(sheet, area, (top, left), block, options)
+    }
+
+    fn move_block(
+        &mut self,
+        sheet: u32,
+        top: u32,
+        left: u32,
+        block: &Block,
+    ) -> Result<(), CalcError> {
+        self.move_cells(sheet, top, left, block)
+    }
+
+    fn restore_block(&mut self, block: &Block) -> Result<(), CalcError> {
+        self.restore_cells(block)
+    }
+
+    fn references_into(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        top: u32,
+        left: u32,
+    ) -> Vec<(u32, u32, u32, String)> {
+        IronCalcEngine::references_into(self, sheet, area, top, left)
+    }
+
+    fn block_data(&self, block: &Block) -> Result<BlockData, CalcError> {
+        Ok(self.block_values(block))
+    }
+
+    fn set_value(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        value: &CellValue,
+    ) -> Result<(), CalcError> {
+        self.put_value(sheet, row, col, value)
     }
 }
 

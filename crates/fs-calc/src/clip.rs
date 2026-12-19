@@ -1,0 +1,1480 @@
+//! Copying and pasting blocks of cells inside the engine (M5).
+//!
+//! IronCalc keeps each sheet's formulas once, in a form relative to the
+//! cell that holds them (`R[-1]C[0]`), and a cell only names its formula.
+//! So a formula cell copied as it is to another cell of the same sheet
+//! reads there exactly as Excel's copy makes it (`=A1` in B2 is `=B2` in
+//! C3, `$A$1` stays, references pushed off the sheet become `#REF!`): a
+//! paste writes cells without parsing anything, which keeps pasting a
+//! million cells quick. Only a cut, whose formulas keep pointing where they
+//! pointed, and a paste into another sheet need formula text.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ironcalc::base::expressions::parser::{Node, stringify::to_english_string};
+use ironcalc::base::expressions::types::{Area, CellReferenceIndex, CellReferenceRC};
+use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue};
+
+use crate::style::CellLook;
+use crate::{
+    CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, coords, formula_references, to_u32,
+};
+
+/// Cells copied from a sheet: what they held when copied, whatever happens
+/// to the sheet afterwards. Opaque: only the engine that made it reads it.
+#[derive(Debug, Clone)]
+pub struct Block {
+    sheet: u32,
+    area: CellArea,
+    /// The cells that existed (values, formulas and formats), row by row;
+    /// positions are offsets from the area's top-left corner.
+    cells: Vec<Copied>,
+    /// The formulas the cells name, by their index on the sheet.
+    formulas: HashMap<i32, Arc<Formula>>,
+    /// Merged areas inside the block, as offsets.
+    merges: Vec<CellArea>,
+}
+
+#[derive(Debug, Clone)]
+struct Copied {
+    row: u32,
+    col: u32,
+    cell: Cell,
+    /// A spilled text copied as a value (the cell is then empty, with the
+    /// format).
+    text: Option<String>,
+    /// Edited since the file was opened (for putting it back on undo).
+    edited: bool,
+}
+
+/// A formula as the sheet held it.
+#[derive(Debug)]
+struct Formula {
+    /// IronCalc's relative text: the formula is still the sheet's formula
+    /// `f` while the sheet's text at `f` is this.
+    rc: String,
+    node: Arc<Node>,
+    /// Its references, read from `rc`; `None` when it has some this module
+    /// can't read (then a cut rewrites it by its text).
+    refs: Option<Vec<RcRef>>,
+}
+
+/// One coordinate of a reference in IronCalc's relative text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coord {
+    /// `R[n]`: n away from the cell.
+    Rel(i64),
+    /// `Rn`.
+    Abs(i64),
+}
+
+impl Coord {
+    fn at(self, base: u32) -> i64 {
+        match self {
+            Coord::Rel(n) => i64::from(base) + n,
+            Coord::Abs(n) => n,
+        }
+    }
+}
+
+/// A reference (`R[1]C2`) or range (`R1C1:R[2]C[0]`) in a formula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RcRef {
+    sheet: Option<String>,
+    first: (Coord, Coord),
+    last: (Coord, Coord),
+}
+
+/// What a paste takes from the copied cells (Paste Special).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteWhat {
+    /// Everything: values, formulas and formats.
+    #[default]
+    All,
+    /// Formulas and values; the cells keep their formats.
+    Formulas,
+    /// What the cells show (formulas' results); the cells keep their formats.
+    Values,
+}
+
+/// How to paste a [`Block`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PasteOptions {
+    pub what: PasteWhat,
+    /// Rows become columns.
+    pub transpose: bool,
+    /// Blank copied cells leave the cell under them as it is.
+    pub skip_blanks: bool,
+}
+
+/// A copied cell's value, for writing it out (the clipboard's text and
+/// HTML).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellValue {
+    Empty,
+    Number(f64),
+    Text(String),
+    Bool(bool),
+    /// Excel's error text (`#DIV/0!`).
+    Error(String),
+}
+
+/// A copied cell as other programs get it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataCell {
+    /// Offsets from the block's top-left corner.
+    pub row: u32,
+    pub col: u32,
+    pub value: CellValue,
+    /// Its format: a key of [`BlockData::looks`].
+    pub style: u32,
+    /// Its formula in Excel's R1C1 notation (`=R[-1]C+1`).
+    pub formula: Option<Arc<str>>,
+}
+
+/// What a [`Block`] holds, in plain values: enough to write it for other
+/// programs on another thread, without the engine.
+#[derive(Debug, Clone)]
+pub struct BlockData {
+    pub rows: u32,
+    pub cols: u32,
+    /// Row by row; cells holding nothing (not even a format) are left out.
+    pub cells: Vec<DataCell>,
+    /// The looks of the formats the cells use.
+    pub looks: HashMap<u32, CellLook>,
+    /// Merged areas, as offsets.
+    pub merges: Vec<CellArea>,
+}
+
+impl Block {
+    /// The sheet it was copied from.
+    pub fn sheet(&self) -> u32 {
+        self.sheet
+    }
+
+    /// Where it was copied from.
+    pub fn area(&self) -> CellArea {
+        self.area
+    }
+
+    pub fn rows(&self) -> u32 {
+        self.area.bottom - self.area.top + 1
+    }
+
+    pub fn cols(&self) -> u32 {
+        self.area.right - self.area.left + 1
+    }
+
+    /// How many cells it holds (values, formulas or formats).
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// Merged areas inside it, as offsets from its top-left corner.
+    pub fn merges(&self) -> &[CellArea] {
+        &self.merges
+    }
+
+    /// The cells holding a value or formula (not only a format), as
+    /// offsets, row by row.
+    pub fn filled(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.cells
+            .iter()
+            .filter(|c| !matches!(c.cell, Cell::EmptyCell { .. }))
+            .map(|c| (c.row, c.col))
+    }
+}
+
+/// The references in IronCalc's relative formula text, or `None` when a
+/// reference can't be read (a whole row, an unusual form).
+fn rc_refs(rc: &str) -> Option<Vec<RcRef>> {
+    let b = rc.as_bytes();
+    let mut refs = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                // A string: skip to its end ("" is a quote inside).
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'"' {
+                        if b.get(i + 1) == Some(&b'"') {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'R' if i == 0 || !is_name_byte(b[i - 1]) || b[i - 1] == b'!' => {
+                let Some((first, end)) = rc_cell(b, i) else {
+                    // `R` starting a name (ROUND...): not a reference.
+                    i = skip_name(b, i);
+                    continue;
+                };
+                let sheet = sheet_before(rc, i);
+                let (last, end) = match b.get(end) {
+                    Some(b':') => rc_cell(b, end + 1)?,
+                    _ => (first, end),
+                };
+                refs.push(RcRef { sheet, first, last });
+                i = end;
+            }
+            c if is_name_byte(c) => i = skip_name(b, i),
+            _ => i += 1,
+        }
+    }
+    Some(refs)
+}
+
+fn is_name_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c >= 0x80
+}
+
+fn skip_name(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_name_byte(b[i]) {
+        i += 1;
+    }
+    i.max(1)
+}
+
+/// `R…C…` at `i`: its coordinates and where it ends.
+fn rc_cell(b: &[u8], i: usize) -> Option<((Coord, Coord), usize)> {
+    if b.get(i) != Some(&b'R') {
+        return None;
+    }
+    let (row, i) = rc_coord(b, i + 1)?;
+    if b.get(i) != Some(&b'C') {
+        return None;
+    }
+    let (col, i) = rc_coord(b, i + 1)?;
+    if b.get(i).is_some_and(|&c| is_name_byte(c)) {
+        return None;
+    }
+    Some(((row, col), i))
+}
+
+fn rc_coord(b: &[u8], i: usize) -> Option<(Coord, usize)> {
+    let number = |from: usize| {
+        let mut j = from;
+        if b.get(j) == Some(&b'-') {
+            j += 1;
+        }
+        while b.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        let text = std::str::from_utf8(b.get(from..j)?).ok()?;
+        Some((text.parse::<i64>().ok()?, j))
+    };
+    if b.get(i) == Some(&b'[') {
+        let (n, j) = number(i + 1)?;
+        if b.get(j) != Some(&b']') {
+            return None;
+        }
+        Some((Coord::Rel(n), j + 1))
+    } else {
+        let (n, j) = number(i)?;
+        Some((Coord::Abs(n), j))
+    }
+}
+
+/// The sheet named before a reference starting at byte `at` (`Sheet2!R1C1`,
+/// `'My sheet'!R1C1`).
+fn sheet_before(rc: &str, at: usize) -> Option<String> {
+    let before = rc.get(..at)?.strip_suffix('!')?;
+    if let Some(quoted) = before.strip_suffix('\'') {
+        // Back to the opening quote ('' is a quote inside).
+        let b = quoted.as_bytes();
+        let mut j = b.len();
+        while j > 0 {
+            j -= 1;
+            if b[j] == b'\'' {
+                if j > 0 && b[j - 1] == b'\'' {
+                    j -= 1;
+                    continue;
+                }
+                return Some(quoted.get(j + 1..)?.replace("''", "'"));
+            }
+        }
+        return None;
+    }
+    let b = before.as_bytes();
+    let start = b
+        .iter()
+        .rposition(|&c| !is_name_byte(c))
+        .map_or(0, |p| p + 1);
+    Some(before.get(start..)?.to_owned())
+}
+
+/// Excel's R1C1 notation from IronCalc's relative text: `R[0]` is `R`,
+/// `C[0]` is `C`.
+fn excel_r1c1(rc: &str) -> String {
+    let mut out = String::with_capacity(rc.len() + 1);
+    out.push('=');
+    let mut in_string = false;
+    let mut rest = rc;
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            in_string = !in_string;
+        }
+        if !in_string
+            && let Some(after) = rest
+                .strip_prefix("R[0]")
+                .or_else(|| rest.strip_prefix("C[0]"))
+        {
+            out.push(c);
+            rest = after;
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The value a formula or spill cell shows, as a plain cell (Paste Values).
+fn value_cell(
+    cell: &Cell,
+    style: i32,
+    strings: &mut Vec<String>,
+    added: &mut HashMap<String, i32>,
+) -> Option<Cell> {
+    let mut text = |t: &str| {
+        let si = match added.get(t) {
+            Some(&si) => si,
+            None => {
+                let si = i32::try_from(strings.len()).unwrap_or(i32::MAX);
+                strings.push(t.to_owned());
+                added.insert(t.to_owned(), si);
+                si
+            }
+        };
+        Cell::SharedString { si, s: style }
+    };
+    Some(match cell {
+        Cell::EmptyCell { .. } => return None,
+        Cell::BooleanCell { v, .. } => Cell::BooleanCell { v: *v, s: style },
+        Cell::NumberCell { v, .. } => Cell::NumberCell { v: *v, s: style },
+        Cell::ErrorCell { ei, .. } => Cell::ErrorCell {
+            ei: ei.clone(),
+            s: style,
+        },
+        Cell::SharedString { si, .. } => Cell::SharedString { si: *si, s: style },
+        Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. } => match v {
+            FormulaValue::Unevaluated => return None,
+            FormulaValue::Boolean(b) => Cell::BooleanCell { v: *b, s: style },
+            FormulaValue::Number(n) => Cell::NumberCell { v: *n, s: style },
+            FormulaValue::Text(t) => text(t),
+            FormulaValue::Error { ei, .. } => {
+                if *ei == ironcalc::base::expressions::token::Error::CIRC {
+                    // Excel keeps a circular formula's last value: 0.
+                    Cell::NumberCell { v: 0.0, s: style }
+                } else {
+                    Cell::ErrorCell {
+                        ei: ei.clone(),
+                        s: style,
+                    }
+                }
+            }
+        },
+        Cell::SpillCell { v, .. } => match v {
+            SpillValue::Boolean(b) => Cell::BooleanCell { v: *b, s: style },
+            SpillValue::Number(n) => Cell::NumberCell { v: *n, s: style },
+            SpillValue::Text(t) => text(t),
+            SpillValue::Error(ei) => Cell::ErrorCell {
+                ei: ei.clone(),
+                s: style,
+            },
+        },
+    })
+}
+
+/// Shifts the A1 reference text `token` (`$A$1`, `Sheet1!B2:C3`, `D:D`,
+/// `4:5`) by `rows` and `cols`, `$` included (a cut moves what it points
+/// at). `None` when it isn't a plain reference or leaves the sheet.
+pub(crate) fn shift_reference_text(token: &str, rows: i64, cols: i64) -> Option<String> {
+    let (prefix, refs) = match token.rfind('!') {
+        Some(at) => token.split_at(at + 1),
+        None => ("", token),
+    };
+    let mut out = String::from(prefix);
+    for (i, part) in refs.split(':').enumerate() {
+        if i > 0 {
+            out.push(':');
+        }
+        let b = part.as_bytes();
+        let mut j = 0;
+        let mut col_abs = b.get(j) == Some(&b'$');
+        if col_abs {
+            j += 1;
+        }
+        let letters = b[j..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
+        let col_text = part.get(j..j + letters)?;
+        j += letters;
+        let mut row_abs = b.get(j) == Some(&b'$');
+        if row_abs {
+            j += 1;
+        }
+        if letters == 0 && col_abs {
+            // `$5`: the `$` belongs to the row.
+            (col_abs, row_abs) = (false, true);
+        }
+        let row_text = part.get(j..)?;
+        if letters == 0 && row_text.is_empty() {
+            return None;
+        }
+        if !row_text.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if letters > 0 {
+            let col = column_number(col_text)?;
+            let col = i64::from(col) + cols;
+            if col < 1 || col > i64::from(MAX_COLS) {
+                return None;
+            }
+            if col_abs {
+                out.push('$');
+            }
+            out.push_str(&column_letters(u32::try_from(col).ok()?));
+        }
+        if !row_text.is_empty() {
+            let row: i64 = row_text.parse().ok()?;
+            let row = row + rows;
+            if row < 1 || row > i64::from(MAX_ROWS) {
+                return None;
+            }
+            if row_abs {
+                out.push('$');
+            }
+            out.push_str(&row.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// `A` → 1, `XFD` → 16384 (any case); `None` past the sheet.
+fn column_number(letters: &str) -> Option<u32> {
+    let mut n: u32 = 0;
+    for c in letters.bytes() {
+        if !c.is_ascii_alphabetic() {
+            return None;
+        }
+        n = n
+            .checked_mul(26)?
+            .checked_add(u32::from(c.to_ascii_uppercase() - b'A') + 1)?;
+    }
+    (1..=MAX_COLS).contains(&n).then_some(n)
+}
+
+/// 1 → `A`, 28 → `AB`.
+fn column_letters(mut n: u32) -> String {
+    let mut out = Vec::new();
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        out.push(b'A' + u8::try_from(rem).unwrap_or(0));
+        n = (n - 1) / 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn inside(area: &CellArea, row: i64, col: i64) -> bool {
+    row >= i64::from(area.top)
+        && row <= i64::from(area.bottom)
+        && col >= i64::from(area.left)
+        && col <= i64::from(area.right)
+}
+
+impl IronCalcEngine {
+    /// The formula `f` of `sheet` as it stands.
+    fn formula_facts(&self, sheet: u32, f: i32) -> Option<Arc<Formula>> {
+        let ws = self.model.workbook.worksheet(sheet).ok()?;
+        let i = usize::try_from(f).ok()?;
+        let rc = ws.shared_formulas.get(i)?.clone();
+        let node = self
+            .model
+            .parsed_formulas
+            .get(sheet as usize)?
+            .get(i)?
+            .0
+            .clone();
+        let refs = rc_refs(&rc);
+        Some(Arc::new(Formula { rc, node, refs }))
+    }
+
+    /// Whether `formula` is still the sheet's formula `f`.
+    fn still_formula(&self, sheet: u32, f: i32, formula: &Formula) -> bool {
+        self.model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|ws| ws.shared_formulas.get(usize::try_from(f).ok()?))
+            .is_some_and(|rc| *rc == formula.rc)
+    }
+
+    /// The cells of `area`. `for_undo`: to put back later, where spilled
+    /// values are left out (their formula spills them again); otherwise
+    /// they are copied as values, as Excel copies them, unless their
+    /// formula comes along.
+    pub(crate) fn copy_cells(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        for_undo: bool,
+    ) -> Result<Block, CalcError> {
+        let (top, left) = coords(area.top, area.left)?;
+        let (bottom, right) = coords(area.bottom, area.right)?;
+        let ws = self.model.workbook.worksheet(sheet)?;
+        let data = &ws.sheet_data;
+        let mut rows = data.rows();
+        rows.retain(|r| (top..=bottom).contains(r));
+        rows.sort_unstable();
+        let mut cells = Vec::new();
+        let mut formulas: HashMap<i32, Arc<Formula>> = HashMap::new();
+        for row in rows {
+            for (col, cell) in data.cells_in_row_between(row, left, right) {
+                let mut text = None;
+                let cell = match &*cell {
+                    Cell::SpillCell { a, s, v } => {
+                        let anchor_in =
+                            (top..=bottom).contains(&a.0) && (left..=right).contains(&a.1);
+                        if for_undo {
+                            continue;
+                        }
+                        if anchor_in {
+                            Cell::EmptyCell { s: *s }
+                        } else if let SpillValue::Text(t) = v {
+                            text = Some(t.clone());
+                            Cell::EmptyCell { s: *s }
+                        } else {
+                            let mut strings = Vec::new();
+                            let mut added = HashMap::new();
+                            value_cell(&cell, *s, &mut strings, &mut added)
+                                .unwrap_or(Cell::EmptyCell { s: *s })
+                        }
+                    }
+                    other => other.clone(),
+                };
+                if let Some(f) = cell.get_formula()
+                    && f >= 0
+                    && !formulas.contains_key(&f)
+                    && let Some(facts) = self.formula_facts(sheet, f)
+                {
+                    formulas.insert(f, facts);
+                }
+                cells.push(Copied {
+                    row: to_u32(row - top),
+                    col: to_u32(col - left),
+                    cell,
+                    text,
+                    edited: self.is_edited(sheet, row, col),
+                });
+            }
+        }
+        let merges = self
+            .merges(sheet)
+            .into_iter()
+            .filter(|m| {
+                m.top >= area.top
+                    && m.bottom <= area.bottom
+                    && m.left >= area.left
+                    && m.right <= area.right
+            })
+            .map(|m| CellArea {
+                top: m.top - area.top,
+                left: m.left - area.left,
+                bottom: m.bottom - area.top,
+                right: m.right - area.left,
+            })
+            .collect();
+        Ok(Block {
+            sheet,
+            area,
+            cells,
+            formulas,
+            merges,
+        })
+    }
+
+    /// The cells of `area` (row, column, the cell's format, whether it
+    /// holds something besides a format).
+    fn cells_of(
+        &self,
+        sheet: u32,
+        area: CellArea,
+    ) -> Result<Vec<(i32, i32, i32, bool)>, CalcError> {
+        let (top, left) = coords(area.top, area.left)?;
+        let (bottom, right) = coords(area.bottom, area.right)?;
+        let ws = self.model.workbook.worksheet(sheet)?;
+        let mut rows = ws.sheet_data.rows();
+        rows.retain(|r| (top..=bottom).contains(r));
+        let mut out = Vec::new();
+        for row in rows {
+            for (col, cell) in ws.sheet_data.cells_in_row_between(row, left, right) {
+                let filled = !matches!(*cell, Cell::EmptyCell { .. });
+                out.push((row, col, cell.get_style(), filled));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Takes away the cells at `at`, and what dynamic formulas among them
+    /// spilled.
+    fn remove_cells(
+        &mut self,
+        sheet: u32,
+        at: impl Iterator<Item = (i32, i32)>,
+    ) -> Result<(), CalcError> {
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        let mut gone = Vec::new();
+        for (row, col) in at {
+            if let Some(Cell::ArrayFormula {
+                kind: ArrayKind::Dynamic,
+                r: (width, height),
+                ..
+            }) = ws.sheet_data.remove_cell(row, col)
+            {
+                for r in row..row.saturating_add(height) {
+                    for c in col..col.saturating_add(width) {
+                        let spilled = matches!(
+                            ws.cell(r, c).as_deref(),
+                            Some(Cell::SpillCell { a, .. }) if *a == (row, col)
+                        );
+                        if spilled {
+                            ws.sheet_data.remove_cell(r, c);
+                        }
+                    }
+                }
+            }
+            gone.push((row, col));
+        }
+        if self.tracks_edits(sheet) {
+            for (row, col) in gone {
+                self.set_edited(sheet, row, col, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes away every cell of `area` (values, formulas and formats), and
+    /// what dynamic formulas in it spilled.
+    pub(crate) fn clear_cells(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        let cells = self.cells_of(sheet, area)?;
+        self.remove_cells(sheet, cells.into_iter().map(|(r, c, _, _)| (r, c)))
+    }
+
+    /// Empties the cells of `area`, keeping their formats.
+    fn clear_contents(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        let filled: Vec<(i32, i32, i32)> = self
+            .cells_of(sheet, area)?
+            .into_iter()
+            .filter(|c| c.3)
+            .map(|(r, c, s, _)| (r, c, s))
+            .collect();
+        self.remove_cells(sheet, filled.iter().map(|&(r, c, _)| (r, c)))?;
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        for (row, col, s) in filled {
+            if s != 0 {
+                ws.sheet_data.set_cell(row, col, Cell::EmptyCell { s });
+            }
+        }
+        Ok(())
+    }
+
+    /// The cell to write for a copied formula cell at `to`: the same formula
+    /// when the sheet still holds it (`reuse`), else (another sheet, a
+    /// formula changed since) its text there, `Err` with that text.
+    fn formula_at(
+        &self,
+        sheet: u32,
+        block: &Block,
+        copied: &Copied,
+        to: (i32, i32),
+        reuse: &mut HashMap<i32, bool>,
+    ) -> Result<Cell, String> {
+        let Some(f) = copied.cell.get_formula() else {
+            return Ok(copied.cell.clone());
+        };
+        let Some(formula) = block.formulas.get(&f) else {
+            return Ok(copied.cell.clone());
+        };
+        let same = *reuse
+            .entry(f)
+            .or_insert_with(|| sheet == block.sheet && self.still_formula(sheet, f, formula));
+        if same {
+            return Ok(copied.cell.clone());
+        }
+        let name = self
+            .model
+            .workbook
+            .worksheet(sheet)
+            .map(|ws| ws.get_name())
+            .unwrap_or_default();
+        let context = CellReferenceRC {
+            sheet: name,
+            row: to.0,
+            column: to.1,
+        };
+        Err(format!("={}", to_english_string(&formula.node, &context)))
+    }
+
+    /// Pastes `block` into `area`, its top-left corner at `anchor` and
+    /// repeated every block size in both directions (so `anchor` may lie
+    /// outside `area`: a fill upwards).
+    pub(crate) fn paste_cells(
+        &mut self,
+        sheet: u32,
+        area: CellArea,
+        anchor: (u32, u32),
+        block: &Block,
+        options: PasteOptions,
+    ) -> Result<(), CalcError> {
+        coords(area.top, area.left)?;
+        coords(area.bottom, area.right)?;
+        let (h, w) = if options.transpose {
+            (i64::from(block.cols()), i64::from(block.rows()))
+        } else {
+            (i64::from(block.rows()), i64::from(block.cols()))
+        };
+        // The first position at or after `from` that is `start` plus a
+        // multiple of `step`.
+        let first = |start: i64, from: i64, step: i64| from + (start - from).rem_euclid(step);
+        match (options.what, options.skip_blanks) {
+            (PasteWhat::All, false) => self.clear_cells(sheet, area)?,
+            (_, true) => {}
+            (_, false) => self.clear_contents(sheet, area)?,
+        }
+        let mut texts: Vec<((i32, i32), String, i32)> = Vec::new();
+        let mut added = HashMap::new();
+        let mut reuse = HashMap::new();
+        for copied in &block.cells {
+            let blank = matches!(copied.cell, Cell::EmptyCell { .. }) && copied.text.is_none();
+            if blank && (options.what != PasteWhat::All || options.skip_blanks) {
+                continue;
+            }
+            let (dr, dc) = if options.transpose {
+                (copied.col, copied.row)
+            } else {
+                (copied.row, copied.col)
+            };
+            let r0 = i64::from(anchor.0) + i64::from(dr);
+            let c0 = i64::from(anchor.1) + i64::from(dc);
+            let mut row = first(r0, i64::from(area.top), h);
+            while row <= i64::from(area.bottom) {
+                let mut col = first(c0, i64::from(area.left), w);
+                while col <= i64::from(area.right) {
+                    let (r, c) = (
+                        i32::try_from(row).unwrap_or(0),
+                        i32::try_from(col).unwrap_or(0),
+                    );
+                    self.paste_one(
+                        sheet,
+                        block,
+                        copied,
+                        (r, c),
+                        options,
+                        &mut texts,
+                        &mut added,
+                        &mut reuse,
+                    )?;
+                    col += w;
+                }
+                row += h;
+            }
+        }
+        self.put_texts(sheet, texts)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paste_one(
+        &mut self,
+        sheet: u32,
+        block: &Block,
+        copied: &Copied,
+        (r, c): (i32, i32),
+        options: PasteOptions,
+        texts: &mut Vec<((i32, i32), String, i32)>,
+        added: &mut HashMap<String, i32>,
+        reuse: &mut HashMap<i32, bool>,
+    ) -> Result<(), CalcError> {
+        let style = match options.what {
+            PasteWhat::All => copied.cell.get_style(),
+            _ => i32::try_from(self.style_at(sheet, r, c)).unwrap_or(0),
+        };
+        let cell = if options.what == PasteWhat::Values || copied.text.is_some() {
+            let spilled;
+            let source = match &copied.text {
+                Some(t) => {
+                    spilled = Cell::SpillCell {
+                        s: style,
+                        a: (0, 0),
+                        v: SpillValue::Text(t.clone()),
+                    };
+                    &spilled
+                }
+                None => &copied.cell,
+            };
+            let strings = &mut self.model.workbook.shared_strings;
+            match value_cell(source, style, strings, added) {
+                Some(cell) => cell,
+                None => return Ok(()),
+            }
+        } else {
+            match self.formula_at(sheet, block, copied, (r, c), reuse) {
+                Ok(mut cell) => {
+                    cell.set_style(style);
+                    cell
+                }
+                Err(text) => {
+                    texts.push(((r, c), text, style));
+                    return Ok(());
+                }
+            }
+        };
+        if options.skip_blanks || options.what != PasteWhat::All {
+            // Nothing was cleared under it.
+            self.remove_cells(sheet, std::iter::once((r, c)))?;
+        }
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        ws.sheet_data.set_cell(r, c, cell);
+        self.set_edited(sheet, r, c, true);
+        Ok(())
+    }
+
+    /// Writes cells by their text (formulas pasted into another sheet,
+    /// moved formulas), then gives each its format.
+    fn put_texts(
+        &mut self,
+        sheet: u32,
+        texts: Vec<((i32, i32), String, i32)>,
+    ) -> Result<(), CalcError> {
+        for ((r, c), text, style) in texts {
+            self.model
+                .set_user_input(sheet, r, c, text)
+                .map_err(CalcError)?;
+            let ws = self.model.workbook.worksheet_mut(sheet)?;
+            if let Some(cell) = ws.sheet_data.cell_mut(r, c) {
+                cell.set_style(style);
+            }
+            self.set_edited(sheet, r, c, true);
+        }
+        Ok(())
+    }
+    /// Puts a block back where it was copied from, as it was (undo).
+    pub(crate) fn restore_cells(&mut self, block: &Block) -> Result<(), CalcError> {
+        let sheet = block.sheet;
+        self.clear_cells(sheet, block.area)?;
+        let mut texts = Vec::new();
+        let mut reuse = HashMap::new();
+        for copied in &block.cells {
+            let (row, col) = (block.area.top + copied.row, block.area.left + copied.col);
+            let (r, c) = coords(row, col)?;
+            match self.formula_at(sheet, block, copied, (r, c), &mut reuse) {
+                Ok(cell) => {
+                    let ws = self.model.workbook.worksheet_mut(sheet)?;
+                    ws.sheet_data.set_cell(r, c, cell);
+                    self.set_edited(sheet, r, c, copied.edited);
+                }
+                Err(text) => texts.push(((r, c), text, copied.cell.get_style())),
+            }
+        }
+        self.put_texts(sheet, texts)
+    }
+
+    /// Writes a cut block at (`top`, `left`): its formulas keep pointing at
+    /// the cells they pointed at, which move along when they are in the
+    /// block, as Excel's cut and paste does. The block's cells must be
+    /// cleared first.
+    pub(crate) fn move_cells(
+        &mut self,
+        sheet: u32,
+        top: u32,
+        left: u32,
+        block: &Block,
+    ) -> Result<(), CalcError> {
+        let target = CellArea {
+            top,
+            left,
+            bottom: top + block.rows() - 1,
+            right: left + block.cols() - 1,
+        };
+        coords(target.bottom, target.right)?;
+        let source = block.area;
+        let dr = i64::from(top) - i64::from(source.top);
+        let dc = i64::from(left) - i64::from(source.left);
+        let names: Vec<String> = self.sheet_names_list();
+        let source_name = names.get(block.sheet as usize).cloned().unwrap_or_default();
+        self.clear_cells(sheet, target)?;
+        let mut texts = Vec::new();
+        for copied in &block.cells {
+            let (row, col) = (top + copied.row, left + copied.col);
+            let (r, c) = coords(row, col)?;
+            let from = (source.top + copied.row, source.left + copied.col);
+            if let Some(t) = &copied.text {
+                let style = copied.cell.get_style();
+                let spilled = Cell::SpillCell {
+                    s: style,
+                    a: (0, 0),
+                    v: SpillValue::Text(t.clone()),
+                };
+                let mut added = HashMap::new();
+                let strings = &mut self.model.workbook.shared_strings;
+                if let Some(cell) = value_cell(&spilled, style, strings, &mut added) {
+                    let ws = self.model.workbook.worksheet_mut(sheet)?;
+                    ws.sheet_data.set_cell(r, c, cell);
+                    self.set_edited(sheet, r, c, true);
+                }
+                continue;
+            }
+            let keep = match copied.cell.get_formula() {
+                None => true,
+                Some(f) => match block.formulas.get(&f) {
+                    None => true,
+                    Some(formula) => {
+                        sheet == block.sheet
+                            && self.still_formula(sheet, f, formula)
+                            && formula.refs.as_ref().is_some_and(|refs| {
+                                refs.iter()
+                                    .all(|r| move_keeps(r, from, &source, &source_name, dr, dc))
+                            })
+                    }
+                },
+            };
+            if keep {
+                let ws = self.model.workbook.worksheet_mut(sheet)?;
+                ws.sheet_data.set_cell(r, c, copied.cell.clone());
+                self.set_edited(sheet, r, c, true);
+                continue;
+            }
+            let Some(formula) = copied
+                .cell
+                .get_formula()
+                .and_then(|f| block.formulas.get(&f))
+            else {
+                continue;
+            };
+            let (fr, fc) = coords(from.0, from.1)?;
+            let context = CellReferenceRC {
+                sheet: source_name.clone(),
+                row: fr,
+                column: fc,
+            };
+            let text = format!("={}", to_english_string(&formula.node, &context));
+            let moved = self
+                .model
+                .move_cell_value_to_area(
+                    &text,
+                    &CellReferenceIndex {
+                        sheet: block.sheet,
+                        row: fr,
+                        column: fc,
+                    },
+                    &CellReferenceIndex {
+                        sheet,
+                        row: r,
+                        column: c,
+                    },
+                    &Area {
+                        sheet: block.sheet,
+                        row: i32::try_from(source.top).unwrap_or(1),
+                        column: i32::try_from(source.left).unwrap_or(1),
+                        width: i32::try_from(block.cols()).unwrap_or(1),
+                        height: i32::try_from(block.rows()).unwrap_or(1),
+                    },
+                )
+                .map_err(CalcError)?;
+            texts.push(((r, c), moved, copied.cell.get_style()));
+        }
+        self.put_texts(sheet, texts)
+    }
+
+    fn sheet_names_list(&self) -> Vec<String> {
+        self.model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|s| s.get_name())
+            .collect()
+    }
+
+    /// The formulas outside `area` of `sheet` that point into it, rewritten
+    /// to point where a cut moves it ((`top`, `left`) on the same sheet):
+    /// (sheet, row, column, new formula). As in Excel, a range moves only
+    /// when it lies wholly inside the area.
+    pub(crate) fn references_into(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        top: u32,
+        left: u32,
+    ) -> Vec<(u32, u32, u32, String)> {
+        let dr = i64::from(top) - i64::from(area.top);
+        let dc = i64::from(left) - i64::from(area.left);
+        if dr == 0 && dc == 0 {
+            return Vec::new();
+        }
+        let names = self.sheet_names_list();
+        let mut out = Vec::new();
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            let here = u32::try_from(index).unwrap_or(u32::MAX);
+            let mut facts: HashMap<i32, Option<Arc<Formula>>> = HashMap::new();
+            for (row, col, cell) in ws.sheet_data.cells() {
+                let Some(f) = cell.get_formula() else {
+                    continue;
+                };
+                let (r, c) = (to_u32(row), to_u32(col));
+                if here == sheet && inside(&area, i64::from(r), i64::from(c)) {
+                    continue;
+                }
+                let formula = facts
+                    .entry(f)
+                    .or_insert_with(|| self.formula_facts(here, f))
+                    .clone();
+                // Only formulas that may point into the area are read as text.
+                let maybe = match formula.as_ref().and_then(|f| f.refs.as_ref()) {
+                    None => true,
+                    Some(refs) => refs.iter().any(|rr| {
+                        let on = rr.sheet.as_ref().map_or(here == sheet, |n| {
+                            names
+                                .get(sheet as usize)
+                                .is_some_and(|s| s.eq_ignore_ascii_case(n))
+                        });
+                        on && inside(&area, rr.first.0.at(r), rr.first.1.at(c))
+                            && inside(&area, rr.last.0.at(r), rr.last.1.at(c))
+                    }),
+                };
+                if !maybe {
+                    continue;
+                }
+                let Ok(text) = self.model.get_localized_cell_content(here, row, col) else {
+                    continue;
+                };
+                if let Some(new) = moved_text(&text, here, sheet, &names, &area, dr, dc)
+                    && new != text
+                {
+                    out.push((here, r, c, new));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn put_value(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        value: &CellValue,
+    ) -> Result<(), CalcError> {
+        use ironcalc::base::expressions::token::Error;
+        let (r, c) = coords(row, col)?;
+        let s = i32::try_from(self.style_at(sheet, r, c)).unwrap_or(0);
+        let cell = match value {
+            CellValue::Empty => Cell::EmptyCell { s },
+            CellValue::Number(v) => Cell::NumberCell { v: *v, s },
+            CellValue::Bool(v) => Cell::BooleanCell { v: *v, s },
+            CellValue::Error(e) => Cell::ErrorCell {
+                ei: ironcalc::base::expressions::token::get_error_by_english_name(e)
+                    .unwrap_or(Error::NA),
+                s,
+            },
+            CellValue::Text(t) => {
+                let strings = &mut self.model.workbook.shared_strings;
+                let si = i32::try_from(strings.len()).unwrap_or(i32::MAX);
+                strings.push(t.clone());
+                Cell::SharedString { si, s }
+            }
+        };
+        self.remove_cells(sheet, std::iter::once((r, c)))?;
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        ws.sheet_data.set_cell(r, c, cell);
+        self.set_edited(sheet, r, c, true);
+        Ok(())
+    }
+
+    pub(crate) fn block_values(&self, block: &Block) -> BlockData {
+        let mut looks = HashMap::new();
+        let mut excel: HashMap<i32, Arc<str>> = HashMap::new();
+        let mut cells = Vec::with_capacity(block.cells.len());
+        let strings = &self.model.workbook.shared_strings;
+        let error = |ei: &ironcalc::base::expressions::token::Error| ei.to_string();
+        for copied in &block.cells {
+            let style = to_u32(copied.cell.get_style());
+            looks
+                .entry(style)
+                .or_insert_with(|| self.styles.look(style));
+            let value = match &copied.cell {
+                Cell::EmptyCell { .. } => CellValue::Empty,
+                Cell::BooleanCell { v, .. } => CellValue::Bool(*v),
+                Cell::NumberCell { v, .. } => CellValue::Number(*v),
+                Cell::ErrorCell { ei, .. } => CellValue::Error(error(ei)),
+                Cell::SharedString { si, .. } => CellValue::Text(
+                    usize::try_from(*si)
+                        .ok()
+                        .and_then(|i| strings.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. } => match v {
+                    FormulaValue::Unevaluated => CellValue::Empty,
+                    FormulaValue::Boolean(b) => CellValue::Bool(*b),
+                    FormulaValue::Number(n) => CellValue::Number(*n),
+                    FormulaValue::Text(t) => CellValue::Text(t.clone()),
+                    FormulaValue::Error { ei, .. } => {
+                        if *ei == ironcalc::base::expressions::token::Error::CIRC {
+                            CellValue::Number(0.0)
+                        } else {
+                            CellValue::Error(error(ei))
+                        }
+                    }
+                },
+                Cell::SpillCell { v, .. } => match v {
+                    SpillValue::Boolean(b) => CellValue::Bool(*b),
+                    SpillValue::Number(n) => CellValue::Number(*n),
+                    SpillValue::Text(t) => CellValue::Text(t.clone()),
+                    SpillValue::Error(ei) => CellValue::Error(error(ei)),
+                },
+            };
+            let formula = copied.cell.get_formula().filter(|f| *f >= 0).and_then(|f| {
+                if let Some(text) = excel.get(&f) {
+                    return Some(text.clone());
+                }
+                let text: Arc<str> = Arc::from(excel_r1c1(&block.formulas.get(&f)?.rc));
+                excel.insert(f, text.clone());
+                Some(text)
+            });
+            cells.push(DataCell {
+                row: copied.row,
+                col: copied.col,
+                value,
+                style,
+                formula,
+            });
+        }
+        BlockData {
+            rows: block.rows(),
+            cols: block.cols(),
+            cells,
+            looks,
+            merges: block.merges.clone(),
+        }
+    }
+}
+
+/// Whether a moved cell's reference `r` reads right when the cell is
+/// written as it is (no new text): references into the moved block must
+/// follow it (relative coordinates do), others must stay (absolute ones do).
+fn move_keeps(
+    r: &RcRef,
+    from: (u32, u32),
+    source: &CellArea,
+    source_name: &str,
+    dr: i64,
+    dc: i64,
+) -> bool {
+    if r.sheet
+        .as_ref()
+        .is_some_and(|n| !n.eq_ignore_ascii_case(source_name))
+    {
+        // Another sheet: its absolute parts stay, relative ones must not move.
+        let fixed = |c: Coord, d: i64| matches!(c, Coord::Abs(_)) || d == 0;
+        return fixed(r.first.0, dr)
+            && fixed(r.last.0, dr)
+            && fixed(r.first.1, dc)
+            && fixed(r.last.1, dc);
+    }
+    let into = inside(source, r.first.0.at(from.0), r.first.1.at(from.1))
+        && inside(source, r.last.0.at(from.0), r.last.1.at(from.1));
+    let ok = |c: Coord, d: i64| match c {
+        Coord::Rel(_) => into || d == 0,
+        Coord::Abs(_) => !into || d == 0,
+    };
+    ok(r.first.0, dr) && ok(r.last.0, dr) && ok(r.first.1, dc) && ok(r.last.1, dc)
+}
+
+/// `text`, a formula in sheet `here`, with the references wholly inside
+/// `area` of sheet `sheet` moved by (`dr`, `dc`).
+fn moved_text(
+    text: &str,
+    here: u32,
+    sheet: u32,
+    names: &[String],
+    area: &CellArea,
+    dr: i64,
+    dc: i64,
+) -> Option<String> {
+    let refs = formula_references(text);
+    if refs.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for r in refs {
+        let on = match &r.sheet {
+            None => here == sheet,
+            Some(n) => names
+                .get(sheet as usize)
+                .is_some_and(|s| s.eq_ignore_ascii_case(n)),
+        };
+        let whole = r.area.top >= area.top
+            && r.area.bottom <= area.bottom
+            && r.area.left >= area.left
+            && r.area.right <= area.right;
+        if !on || !whole || r.start < at || r.end > chars.len() {
+            continue;
+        }
+        let token: String = chars[r.start..r.end].iter().collect();
+        let Some(shifted) = shift_reference_text(&token, dr, dc) else {
+            continue;
+        };
+        out.extend(&chars[at..r.start]);
+        out.push_str(&shifted);
+        at = r.end;
+    }
+    out.extend(&chars[at.min(chars.len())..]);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Engine;
+    use crate::style::FormatChange;
+
+    fn engine() -> IronCalcEngine {
+        match IronCalcEngine::new_empty() {
+            Ok(e) => e,
+            Err(err) => panic!("{err}"),
+        }
+    }
+
+    fn set(e: &mut IronCalcEngine, row: u32, col: u32, input: &str) {
+        if let Err(err) = e.set_input(0, row, col, input) {
+            panic!("{err}");
+        }
+    }
+
+    fn content(e: &IronCalcEngine, row: u32, col: u32) -> String {
+        e.content(0, row, col).unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn shown(e: &IronCalcEngine, row: u32, col: u32) -> String {
+        e.display_value(0, row, col)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn area(top: u32, left: u32, bottom: u32, right: u32) -> CellArea {
+        CellArea {
+            top,
+            left,
+            bottom,
+            right,
+        }
+    }
+
+    fn ok<T>(r: Result<T, CalcError>) -> T {
+        r.unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    #[test]
+    fn pasting_shifts_relative_references_like_excel() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "3");
+        set(&mut e, 2, 2, "=A1*2+$A$1");
+        set(&mut e, 2, 3, "hello");
+        let block = ok(e.copy_block(0, area(2, 2, 2, 3), false));
+        assert_eq!((block.rows(), block.cols(), block.len()), (1, 2, 2));
+        ok(e.paste_block(0, area(5, 3, 5, 4), 5, 3, &block, PasteOptions::default()));
+        assert_eq!(content(&e, 5, 3), "=B4*2+$A$1");
+        assert_eq!(content(&e, 5, 4), "hello");
+        // Transposed: the second cell goes below.
+        let options = PasteOptions {
+            transpose: true,
+            ..PasteOptions::default()
+        };
+        ok(e.paste_block(0, area(10, 1, 11, 1), 10, 1, &block, options));
+        assert_eq!(content(&e, 10, 1), "=#REF!*2+$A$1");
+        assert_eq!(content(&e, 11, 1), "hello");
+        e.evaluate();
+        assert_eq!(shown(&e, 2, 2), "9");
+    }
+
+    #[test]
+    fn paste_values_and_formulas_keep_the_destinations_format() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "4");
+        set(&mut e, 1, 2, "=A1/8");
+        e.evaluate();
+        let percent = ok(e.style_with(0, &FormatChange::NumberFormat("0%".to_owned())));
+        ok(e.set_style_index(0, 5, 2, percent));
+        let block = ok(e.copy_block(0, area(1, 2, 1, 2), false));
+        let values = PasteOptions {
+            what: PasteWhat::Values,
+            ..PasteOptions::default()
+        };
+        ok(e.paste_block(0, area(5, 2, 5, 2), 5, 2, &block, values));
+        assert_eq!(content(&e, 5, 2), "0.5");
+        assert_eq!(shown(&e, 5, 2), "50%");
+        let formulas = PasteOptions {
+            what: PasteWhat::Formulas,
+            ..PasteOptions::default()
+        };
+        ok(e.paste_block(0, area(5, 2, 5, 2), 5, 2, &block, formulas));
+        assert_eq!(content(&e, 5, 2), "=A5/8");
+        assert_eq!(e.style_index(0, 5, 2), percent);
+        // Pasting everything brings the copied (General) format.
+        ok(e.paste_block(0, area(5, 2, 5, 2), 5, 2, &block, PasteOptions::default()));
+        assert_eq!(e.style_index(0, 5, 2), 0);
+    }
+
+    #[test]
+    fn blank_cells_clear_unless_skipped() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "x");
+        set(&mut e, 5, 1, "old");
+        set(&mut e, 6, 1, "old");
+        let block = ok(e.copy_block(0, area(1, 1, 2, 1), false));
+        let skip = PasteOptions {
+            skip_blanks: true,
+            ..PasteOptions::default()
+        };
+        ok(e.paste_block(0, area(5, 1, 6, 1), 5, 1, &block, skip));
+        assert_eq!(
+            (content(&e, 5, 1), content(&e, 6, 1)),
+            ("x".into(), "old".into())
+        );
+        ok(e.paste_block(0, area(5, 1, 6, 1), 5, 1, &block, PasteOptions::default()));
+        assert_eq!(content(&e, 6, 1), "");
+    }
+
+    #[test]
+    fn restoring_puts_cells_back() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "1");
+        set(&mut e, 2, 1, "=A1+1");
+        let before = ok(e.copy_block(0, area(1, 1, 3, 1), true));
+        let source = ok(e.copy_block(0, area(1, 1, 1, 1), false));
+        ok(e.paste_block(0, area(2, 1, 2, 1), 2, 1, &source, PasteOptions::default()));
+        set(&mut e, 3, 1, "new");
+        ok(e.restore_block(&before));
+        assert_eq!(content(&e, 2, 1), "=A1+1");
+        assert_eq!(content(&e, 3, 1), "");
+    }
+
+    #[test]
+    fn cutting_moves_cells_and_what_points_at_them() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "5");
+        set(&mut e, 1, 2, "=A1*2+Z1");
+        set(&mut e, 1, 3, "=$A$1+B1+SUM(A1:B1)+SUM(A1:A2)");
+        let cut = area(1, 1, 1, 2);
+        let block = ok(e.copy_block(0, cut, false));
+        let refs = e.references_into(0, cut, 5, 1);
+        ok(e.clear_block(0, cut));
+        ok(e.move_block(0, 5, 1, &block));
+        for (s, r, c, text) in refs {
+            ok(e.set_input(s, r, c, &text));
+        }
+        assert_eq!(content(&e, 5, 2), "=A5*2+Z1", "Z1 stays, A1 follows");
+        assert_eq!(content(&e, 1, 3), "=$A$5+B5+SUM(A5:B5)+SUM(A1:A2)");
+        assert_eq!(content(&e, 1, 1), "");
+        e.evaluate();
+        assert_eq!(shown(&e, 5, 2), "10");
+        assert_eq!(shown(&e, 1, 3), "30");
+    }
+
+    #[test]
+    fn moving_relative_blocks_needs_no_text() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "2");
+        set(&mut e, 2, 1, "=A1*2");
+        let cut = area(1, 1, 2, 1);
+        let block = ok(e.copy_block(0, cut, false));
+        ok(e.clear_block(0, cut));
+        ok(e.move_block(0, 1, 3, &block));
+        assert_eq!(content(&e, 2, 3), "=C1*2");
+    }
+
+    #[test]
+    fn block_data_has_values_and_excels_formulas() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "2");
+        set(&mut e, 2, 1, "=A1*2");
+        set(&mut e, 2, 2, "text");
+        set(&mut e, 3, 1, "=1/0");
+        e.evaluate();
+        let block = ok(e.copy_block(0, area(1, 1, 3, 2), false));
+        let data = ok(e.block_data(&block));
+        assert_eq!((data.rows, data.cols), (3, 2));
+        let cell = |r, c| {
+            data.cells
+                .iter()
+                .find(|d| d.row == r && d.col == c)
+                .cloned()
+        };
+        assert_eq!(cell(1, 0).map(|d| d.value), Some(CellValue::Number(4.0)));
+        assert_eq!(
+            cell(1, 0).and_then(|d| d.formula).as_deref(),
+            Some("=R[-1]C*2")
+        );
+        assert_eq!(
+            cell(1, 1).map(|d| d.value),
+            Some(CellValue::Text("text".into()))
+        );
+        assert_eq!(
+            cell(2, 0).map(|d| d.value),
+            Some(CellValue::Error("#DIV/0!".into()))
+        );
+        assert!(data.looks.contains_key(&0));
+    }
+
+    #[test]
+    fn reads_relative_formula_references() {
+        let refs =
+            rc_refs("R[-1]C[-1]+R3C3+SUM(R[-1]C[-1]:R[0]C[0])+ROUND(R1C[-1]:R1048576C[-1],2)")
+                .unwrap_or_default();
+        assert_eq!(refs.len(), 4);
+        assert_eq!(refs[0].first, (Coord::Rel(-1), Coord::Rel(-1)));
+        assert_eq!(refs[1].first, (Coord::Abs(3), Coord::Abs(3)));
+        assert_eq!(refs[2].last, (Coord::Rel(0), Coord::Rel(0)));
+        assert_eq!(refs[3].last, (Coord::Abs(1_048_576), Coord::Rel(-1)));
+        let refs = rc_refs("'My ''x'' sheet'!R1C1&\"R1C1\"&Data!R[2]C").unwrap_or_default();
+        // `R[2]C` without a column number is not IronCalc's form: skipped as
+        // a name, the quoted text isn't a reference.
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].sheet.as_deref(), Some("My 'x' sheet"));
+    }
+
+    #[test]
+    fn writes_excels_r1c1() {
+        assert_eq!(
+            excel_r1c1("R[0]C[-1]+R1C1*R[2]C[0]&\"R[0]C[0]\""),
+            "=RC[-1]+R1C1*R[2]C&\"R[0]C[0]\""
+        );
+    }
+
+    #[test]
+    fn shifts_reference_texts() {
+        assert_eq!(shift_reference_text("A1", 2, 1).as_deref(), Some("B3"));
+        assert_eq!(shift_reference_text("$A$1", 2, 1).as_deref(), Some("$B$3"));
+        assert_eq!(
+            shift_reference_text("Sheet1!$A1:B$2", 1, 1).as_deref(),
+            Some("Sheet1!$B2:C$3")
+        );
+        assert_eq!(shift_reference_text("D:D", 5, 2).as_deref(), Some("F:F"));
+        assert_eq!(shift_reference_text("4:$5", 1, 9).as_deref(), Some("5:$6"));
+        assert_eq!(shift_reference_text("A1", -1, 0), None);
+        assert_eq!(shift_reference_text("Total", 1, 1), None);
+    }
+}

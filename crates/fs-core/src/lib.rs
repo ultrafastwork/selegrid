@@ -5,8 +5,10 @@
 //! No UI dependencies: everything here is tested with `cargo test`.
 
 pub mod address;
+pub mod clipboard;
 pub mod command;
 pub mod edit;
+pub mod fill;
 pub mod format;
 pub mod navigation;
 pub mod selection;
