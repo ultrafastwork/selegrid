@@ -265,6 +265,26 @@ pub(crate) fn bind(keystroke: &str, handler: impl Fn() + 'static) {
     );
 }
 
+/// A text box that takes the keyboard as it appears, with `text` (what it
+/// starts with) selected, so typing replaces it. `select_text_on_focus`
+/// alone leaves the text unselected when the box opens from a menu.
+pub(crate) fn open_selected(
+    field: nsh_core::element::Input,
+    text: &str,
+) -> nsh_core::element::Input {
+    let field_ref = element_ref();
+    let end = utf16_of(text, text.chars().count());
+    let task = stored(None::<Spawned<()>>);
+    task.replace(Some(request_animation_frame(move |_| {
+        field_ref.focus();
+        field_ref.set_selection(0, end);
+    })));
+    field
+        .element_ref(&field_ref)
+        .auto_focus(true)
+        .select_text_on_focus(true)
+}
+
 /// Lets file writes take turns in the order they were asked for.
 static WRITES: Turns = Turns::new();
 

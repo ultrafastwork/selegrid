@@ -263,6 +263,11 @@ pub trait Engine: Send {
         Vec::new()
     }
 
+    /// 0xRRGGBB of `color` in the workbook's theme; `None` for automatic.
+    fn color_rgb(&self, _color: style::Color) -> Option<u32> {
+        None
+    }
+
     /// The cell style `name` as a [`FormatChange::NamedStyle`], added to
     /// the workbook from Excel's built-in ones if needed.
     fn named_style(&mut self, _name: &str) -> Option<FormatChange> {
@@ -1422,6 +1427,10 @@ impl Engine for IronCalcEngine {
 
     fn cell_style_names(&self) -> Vec<String> {
         self.styles.style_names()
+    }
+
+    fn color_rgb(&self, color: style::Color) -> Option<u32> {
+        self.styles.resolve(color)
     }
 
     fn named_style(&mut self, name: &str) -> Option<FormatChange> {

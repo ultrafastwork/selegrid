@@ -154,14 +154,13 @@ pub fn sheet_tabs(grid: Grid, renaming: Signal<Option<(u32, String)>>) -> impl I
                 renaming.set(None);
                 grid.focus.focus();
             });
-            input()
+            let name = renaming.get_untracked().map(|(_, n)| n).unwrap_or_default();
+            crate::grid::open_selected(input(), &name)
                 .w(px(120.0))
                 .px_1()
                 .text_sm()
                 .border(px(1.0))
                 .border_color(move || theme().ring)
-                .auto_focus(true)
-                .select_text_on_focus(true)
                 .auto_correct(false)
                 .value(move || renaming.get().map(|(_, n)| n).unwrap_or_default())
                 .on_change(move |text: &str| {

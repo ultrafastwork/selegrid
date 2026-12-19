@@ -120,8 +120,7 @@ fn find_strip(
         .border_color(move || theme().border)
         .child(text("Find what:").text_sm())
         .child(
-            field(200.0)
-                .auto_focus(true)
+            crate::grid::open_selected(field(200.0), &options.get_untracked().what)
                 .value(move || options.get().what)
                 .on_change(move |t: &str| options.update(|o| o.what = t.to_owned()))
                 .on_submit(move |_: &str| act(FindAction::Next { backwards: false })),
@@ -246,8 +245,7 @@ fn go_to_strip(grid: Grid, open: Signal<Option<Panel>>) -> impl IntoElement {
         .border_color(move || theme().border)
         .child(text("Go to Reference:").text_sm())
         .child(
-            field(240.0)
-                .auto_focus(true)
+            crate::grid::open_selected(field(240.0), &typed.get_untracked())
                 .value(move || typed.get())
                 .on_change(move |t: &str| typed.set(t.to_owned()))
                 .on_submit(move |t: &str| go(t.to_owned())),

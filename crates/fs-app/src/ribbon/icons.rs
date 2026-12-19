@@ -4,6 +4,7 @@
 //! they stay sharp at any scale.
 
 use fs_core::format::BorderPreset;
+use nsh_core::element::ImageSrc;
 
 /// Accents that read on white and on near-black.
 const BLUE: &str = "#2F86D9";
@@ -107,6 +108,25 @@ fn svg(body: &str) -> String {
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
     )
+}
+
+/// A square of `rgb` with a gray edge, for color menus. Pixels, as
+/// Windows' menus draw SVG icons in the text's color.
+pub fn swatch(rgb: u32) -> ImageSrc {
+    const SIDE: usize = 16;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let edge = x == 0 || y == 0 || x == SIDE - 1 || y == SIDE - 1;
+            pixels.extend(if edge {
+                [0x80, 0x80, 0x80, 0xFF]
+            } else {
+                [r, g, b, 0xFF]
+            });
+        }
+    }
+    ImageSrc::rgba(SIDE as u32, SIDE as u32, pixels)
 }
 
 /// The small ▾ beside a button that opens a menu.

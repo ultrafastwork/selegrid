@@ -344,7 +344,8 @@ pub fn title_row(ribbon: Ribbon) -> impl IntoElement {
                 .child(
                     text(move || SharedString::from(name.get()))
                         .text_size(px(TEXT))
-                        .whitespace_nowrap(),
+                        .flex_shrink(1.0)
+                        .truncate(),
                 ),
         )
 }
@@ -561,28 +562,33 @@ fn flyout_box(ribbon: Ribbon, flyout: &Flyout) -> impl IntoElement {
     let mut rows = view().flex_col().gap_1();
     let mut widest = 0.0_f32;
     let many = flyout.rows.len() > 1;
+    // What fits in the window beside the padding, border and group name;
+    // buttons past it go on another line.
+    let names = if many { 84.0 } else { 0.0 };
+    let room = (ribbon.width.get_untracked() - 26.0 - names).max(100.0);
     for (g, controls) in &flyout.rows {
         let group = &specs[*g];
         let mut row = view().flex_row().items_center();
         let mut width = 0.0;
+        let mut buttons = view().flex_row().flex_wrap().items_center();
         if many {
             row = row.child(
-                view().w(px(84.0)).child(
+                view().w(px(names)).flex_shrink_0().child(
                     text(group.name)
                         .text_size(px(11.0))
                         .text_color(move || theme().muted_foreground),
                 ),
             );
-            width += 84.0;
         }
         for &c in controls {
             let control = &group.controls[c];
             let w = control_width(control, control.labelled);
             width += w;
-            row = row.child(control_view(ribbon, level, control, w, control.labelled));
+            buttons = buttons.child(control_view(ribbon, level, control, w, control.labelled));
         }
-        widest = widest.max(width);
-        rows = rows.child(row);
+        let width = width.min(room);
+        widest = widest.max(names + width);
+        rows = rows.child(row.child(buttons.w(px(width))));
     }
     // Inside the window, with its padding and border.
     let x = flyout
@@ -659,7 +665,8 @@ pub fn ribbon_view(ribbon: Ribbon) -> impl IntoElement {
 /// The strip that asks for a value: Enter applies, Escape cancels. (NSH
 /// 0.10.1's dialogs draw no text field on Windows.)
 fn prompt_strip(ribbon: Ribbon) -> impl IntoElement {
-    let what = ribbon.prompt.get_untracked().map(|(p, _)| p);
+    let (what, start) = ribbon.prompt.get_untracked().unzip();
+    let start = start.unwrap_or_default();
     let (label, width) = match what {
         Some(Prompt::FontName) => ("Font name:", 220.0),
         Some(Prompt::FontSize) => ("Font size (1 to 409 points):", 80.0),
@@ -683,6 +690,7 @@ fn prompt_strip(ribbon: Ribbon) -> impl IntoElement {
     };
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .px_2()
@@ -691,14 +699,12 @@ fn prompt_strip(ribbon: Ribbon) -> impl IntoElement {
         .border_color(move || theme().border)
         .child(text(label).text_sm())
         .child(
-            input()
+            crate::grid::open_selected(input(), &start)
                 .w(px(width))
                 .px_1()
                 .border(px(1.0))
                 .border_color(move || theme().border)
                 .text_sm()
-                .auto_focus(true)
-                .select_text_on_focus(true)
                 .auto_correct(false)
                 .value(move || ribbon.prompt.get().map(|(_, t)| t).unwrap_or_default())
                 .on_change(move |t: &str| {

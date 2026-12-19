@@ -212,6 +212,8 @@ pub struct Entry {
     pub shortcut: Option<&'static str>,
     pub checked: bool,
     pub disabled: bool,
+    /// The color it stands for (0xRRGGBB), drawn beside it.
+    pub swatch: Option<u32>,
     pub does: Does,
 }
 
@@ -223,6 +225,7 @@ impl Entry {
             shortcut: None,
             checked: false,
             disabled: false,
+            swatch: None,
             does: Does::Run(cmd),
         }
     }
@@ -256,6 +259,11 @@ impl Entry {
         self.disabled = on;
         self
     }
+
+    fn swatch(mut self, rgb: Option<u32>) -> Self {
+        self.swatch = rgb;
+        self
+    }
 }
 
 /// What the menus show of the workbook.
@@ -266,6 +274,8 @@ pub struct MenuContext {
     pub tabs: Vec<SheetTab>,
     pub sheet: u32,
     pub names: Vec<String>,
+    /// The workbook's theme colors (0xRRGGBB), by theme index.
+    pub theme: Vec<u32>,
 }
 
 impl Menu {
@@ -360,8 +370,8 @@ impl Menu {
                 }
                 items
             }
-            Menu::Fill => color_entries("No Fill", 'N', Cmd::Fill),
-            Menu::FontColor => color_entries("Automatic", 'A', Cmd::FontColor),
+            Menu::Fill => color_entries(cx, "No Fill", 'N', Cmd::Fill),
+            Menu::FontColor => color_entries(cx, "Automatic", 'A', Cmd::FontColor),
             Menu::Orientation => ORIENTATIONS
                 .iter()
                 .map(|&(label, k, r)| {
@@ -539,10 +549,18 @@ fn function_entries(category: Category) -> Vec<Entry> {
 }
 
 /// "No Fill"/"Automatic", the theme colors, the standard colors.
-fn color_entries(none: &str, none_key: char, cmd: fn(Option<Color>) -> Cmd) -> Vec<Entry> {
+fn color_entries(
+    cx: &MenuContext,
+    none: &str,
+    none_key: char,
+    cmd: fn(Option<Color>) -> Cmd,
+) -> Vec<Entry> {
     let theme = THEME_COLORS
         .iter()
-        .map(|&(name, index)| Entry::new(name, None, cmd(Some(Color::Theme { index, tint: 0.0 }))))
+        .map(|&(name, index)| {
+            Entry::new(name, None, cmd(Some(Color::Theme { index, tint: 0.0 })))
+                .swatch(cx.theme.get(index as usize).copied())
+        })
         .collect();
     let mut items = vec![
         Entry::new(none, none_key, cmd(None)),
@@ -550,9 +568,9 @@ fn color_entries(none: &str, none_key: char, cmd: fn(Option<Color>) -> Cmd) -> V
         Entry::sub("Theme Colors", 'T', theme),
     ];
     items.extend(
-        STANDARD_COLORS
-            .iter()
-            .map(|&(name, rgb)| Entry::new(name, None, cmd(Some(Color::rgb(rgb))))),
+        STANDARD_COLORS.iter().map(|&(name, rgb)| {
+            Entry::new(name, None, cmd(Some(Color::rgb(rgb)))).swatch(Some(rgb))
+        }),
     );
     items
 }
@@ -588,18 +606,19 @@ fn format_entries(cx: &MenuContext) -> Vec<Entry> {
     let color = |c: Option<SheetColor>| sheet_cmd(SheetAction::Color(sheet, c));
     let theme = TAB_THEME_COLORS
         .iter()
-        .map(|&(name, i)| Entry::new(name, None, color(Some(SheetColor::Theme(i, 0.0)))))
+        .map(|&(name, i)| {
+            Entry::new(name, None, color(Some(SheetColor::Theme(i, 0.0))))
+                .swatch(cx.theme.get(i as usize).copied())
+        })
         .collect();
     let mut colors = vec![
         Entry::new("No Color", 'N', color(None)),
         Entry::separator(),
         Entry::sub("Theme Colors", 'T', theme),
     ];
-    colors.extend(
-        STANDARD_COLORS
-            .iter()
-            .map(|&(name, rgb)| Entry::new(name, None, color(Some(rgb_tab_color(rgb))))),
-    );
+    colors.extend(STANDARD_COLORS.iter().map(|&(name, rgb)| {
+        Entry::new(name, None, color(Some(rgb_tab_color(rgb)))).swatch(Some(rgb))
+    }));
     vec![
         Entry::new("Row Height...", 'H', Cmd::Prompt(Prompt::RowHeight)),
         Entry::new("AutoFit Row Height", 'A', act(Action::AutofitRows)),

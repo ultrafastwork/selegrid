@@ -152,6 +152,12 @@ pub fn App() -> impl IntoElement {
         grid::measure,
     ));
     let files = Files::new(grid);
+    // For checking both looks without changing Windows' setting.
+    match std::env::var("FS_APPEARANCE").as_deref() {
+        Ok("light") => set_color_scheme(Appearance::Light),
+        Ok("dark") => set_color_scheme(Appearance::Dark),
+        _ => {}
+    }
     let benchmarking = STARTUP_BENCH.get().is_some() || SCROLL_BENCH.get().is_some();
 
     // Excel's file shortcuts.

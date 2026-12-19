@@ -147,13 +147,11 @@ impl Ribbon {
             Cmd::Painter => self.painter(1),
             Cmd::Fill(color) => {
                 format(FormatChange::Fill(color));
-                let rgb = grid.model.with(|m| m.active_look().fill);
-                self.fill.set((color, color.and(rgb)));
+                self.fill.set((color, self.rgb(color)));
             }
             Cmd::FontColor(color) => {
                 format(FormatChange::FontColor(color.unwrap_or(Color::Auto)));
-                let rgb = grid.model.with(|m| m.active_look().font_color);
-                self.font_color.set((color, color.and(rgb)));
+                self.font_color.set((color, self.rgb(color)));
             }
             Cmd::LastFill => format(FormatChange::Fill(self.fill.get_untracked().0)),
             Cmd::LastFontColor => format(FormatChange::FontColor(
@@ -179,6 +177,11 @@ impl Ribbon {
             }
         }
         grid.refocus();
+    }
+
+    fn rgb(self, color: Option<Color>) -> Option<u32> {
+        let grid = self.grid;
+        color.and_then(|c| grid.model.with(|m| m.workbook.engine().color_rgb(c)))
     }
 
     /// The format painter's button: once paints once, twice keeps painting,
@@ -262,6 +265,12 @@ impl Ribbon {
                 Menu::Names => m.defined_names(),
                 _ => Vec::new(),
             },
+            theme: (0..10)
+                .map(|index| {
+                    let color = Color::Theme { index, tint: 0.0 };
+                    m.workbook.engine().color_rgb(color).unwrap_or(0)
+                })
+                .collect(),
         });
         menu.entries(&context)
     }
@@ -298,7 +307,11 @@ impl Ribbon {
                 entries.iter().map(|e| self.item(e)).collect::<Vec<_>>(),
             ),
         };
-        item.checked(entry.checked).disabled(entry.disabled)
+        let item = item.checked(entry.checked).disabled(entry.disabled);
+        match entry.swatch {
+            Some(rgb) => item.icon(icons::swatch(rgb)),
+            None => item,
+        }
     }
 
     /// Where a menu opened by keys goes: under its button.
