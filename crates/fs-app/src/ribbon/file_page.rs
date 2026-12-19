@@ -23,8 +23,18 @@ pub const COMMANDS: [(&str, Icon, &str, FileCmd); 5] = [
 /// Its shortcuts, as shown at the right of each command.
 const SHORTCUTS: [&str; 5] = ["Ctrl+N", "Ctrl+O", "Ctrl+S", "F12", "Alt+F4"];
 
+/// The background of row `index`, when the arrows are on it.
+fn marked(ribbon: Ribbon, index: usize) -> AdaptiveColor {
+    if ribbon.file_row.get() == Some(index) {
+        view::hover()
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
 fn row(
     ribbon: Ribbon,
+    index: usize,
     icon: Icon,
     label: &'static str,
     hint: &'static str,
@@ -38,6 +48,7 @@ fn row(
         .h(px(38.0))
         .px_3()
         .rounded(px(4.0))
+        .bg(move || marked(ribbon, index))
         .hover(|s| s.bg(view::hover()))
         .child(svg(view::source(icon)).w(px(18.0)).h(px(18.0)))
         .child(view().flex_1().child(text(label).text_sm()))
@@ -66,12 +77,14 @@ pub fn file_page(ribbon: Ribbon) -> impl IntoElement {
                 .border_r(px(1.0))
                 .border_color(move || theme().border)
                 .child(
-                    row(ribbon, Icon::Back, "Back", "Esc", "")
+                    row(ribbon, 0, Icon::Back, "Back", "Esc", "")
                         .on_press(move || ribbon.close_file_page()),
                 );
-            for ((label, icon, key, cmd), hint) in COMMANDS.into_iter().zip(SHORTCUTS) {
+            for (i, ((label, icon, key, cmd), hint)) in
+                COMMANDS.into_iter().zip(SHORTCUTS).enumerate()
+            {
                 side = side.child(
-                    row(ribbon, icon, label, hint, key)
+                    row(ribbon, i + 1, icon, label, hint, key)
                         .on_press(move || ribbon.run(Cmd::File(cmd))),
                 );
             }
@@ -97,6 +110,7 @@ pub fn file_page(ribbon: Ribbon) -> impl IntoElement {
                         .px_3()
                         .py_2()
                         .rounded(px(4.0))
+                        .bg(move || marked(ribbon, 1 + COMMANDS.len() + i))
                         .hover(|s| s.bg(view::hover()))
                         .on_press(move || ribbon.run(Cmd::File(FileCmd::Recent(i))))
                         .child(text(display_name(&path)).text_sm())

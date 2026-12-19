@@ -68,6 +68,9 @@ pub struct Ribbon {
     pub peek: Signal<bool>,
     pub flyout: Signal<Option<Flyout>>,
     pub file_page: Signal<bool>,
+    /// The File page's row the arrows are on: Back, the commands, then
+    /// the recent files.
+    pub file_row: Signal<Option<usize>>,
     pub tips: Signal<Option<KeyTips>>,
     pub prompt: Signal<Option<(Prompt, String)>>,
     /// The window's width, and the active tab laid out in it.
@@ -102,6 +105,7 @@ impl Ribbon {
             peek: signal(false),
             flyout: signal(None),
             file_page: signal(false),
+            file_row: signal(None),
             tips: signal(None),
             prompt: signal(None),
             width,
@@ -366,6 +370,7 @@ impl Ribbon {
     pub fn open_file_page(self, tips: bool) {
         self.dismiss();
         self.grid.focus.focus();
+        self.file_row.set(None);
         self.file_page.set(true);
         self.set_tips(tips.then(KeyTips::default));
     }
@@ -578,6 +583,23 @@ impl Ribbon {
         if e.key.as_ref() == "Escape" {
             return self.close_file_page();
         }
+        let count = 1 + file_page::COMMANDS.len() + self.files.recent_paths().len();
+        let at = self.file_row.get_untracked();
+        match e.key.as_ref() {
+            "ArrowDown" => return self.file_row.set(Some(next_row(at, count, true))),
+            "ArrowUp" => return self.file_row.set(Some(next_row(at, count, false))),
+            "Enter" => {
+                return match at {
+                    None => {}
+                    Some(0) => self.close_file_page(),
+                    Some(i) => self.run(Cmd::File(match file_page::COMMANDS.get(i - 1) {
+                        Some((_, _, _, cmd)) => *cmd,
+                        None => FileCmd::Recent(i - 1 - file_page::COMMANDS.len()),
+                    })),
+                };
+            }
+            _ => {}
+        }
         let Some(c) = letter else { return };
         if let Some((_, _, _, cmd)) = file_page::COMMANDS
             .iter()
@@ -591,6 +613,17 @@ impl Ribbon {
         {
             self.run(Cmd::File(FileCmd::Recent(n as usize - 1)));
         }
+    }
+}
+
+/// The File page's row after `at` (or before it), around its ends.
+fn next_row(at: Option<usize>, count: usize, down: bool) -> usize {
+    match (at, down) {
+        // Past Back, to the first command.
+        (None, true) => 1,
+        (None, false) | (Some(0), false) => count - 1,
+        (Some(i), true) => (i + 1) % count,
+        (Some(i), false) => i - 1,
     }
 }
 
@@ -670,6 +703,15 @@ fn native_label(entry: &Entry, mark: Option<char>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_walk_the_file_page() {
+        assert_eq!(next_row(None, 7, true), 1);
+        assert_eq!(next_row(None, 7, false), 6);
+        assert_eq!(next_row(Some(6), 7, true), 0);
+        assert_eq!(next_row(Some(0), 7, false), 6);
+        assert_eq!(next_row(Some(3), 7, false), 2);
+    }
 
     #[test]
     fn every_menu_key_is_a_letter_of_its_label() {
