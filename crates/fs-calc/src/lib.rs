@@ -128,6 +128,27 @@ pub trait Engine: Send {
         from: (u32, u32),
         to: (u32, u32),
     ) -> Result<String, CalcError>;
+
+    /// The sheets' names, in tab order.
+    fn sheet_names(&self) -> Vec<String>;
+
+    /// Renames a sheet. Excel's rules apply (at most 31 characters, none
+    /// of `[]:*?/\`, unique).
+    fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError>;
+
+    /// The workbook as an .xlsx file. Every formula must have a value:
+    /// call [`Engine::evaluate`] first after edits. A panic in the exporter
+    /// comes back as an error.
+    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError>;
+}
+
+/// The message of a caught panic.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".to_owned())
 }
 
 /// A rectangle of cells, 1-based and inclusive.
@@ -275,6 +296,41 @@ impl IronCalcEngine {
         // needs them at creation. "en" matches Excel's en-US defaults.
         let model = ironcalc::base::Model::new_empty("Book1", "en", "UTC", "en")?;
         Ok(Self { model })
+    }
+
+    /// Reads the bytes of an .xlsx file; `name` is the workbook's name (the
+    /// file name without its extension). Formulas keep the values saved in
+    /// the file until the next [`Engine::evaluate`]. A panic in IronCalc's
+    /// importer comes back as an error.
+    pub fn from_xlsx(bytes: &[u8], name: &str) -> Result<Self, CalcError> {
+        use ironcalc::error::XlsxError;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let loaded = catch_unwind(AssertUnwindSafe(|| {
+            let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, "en", "UTC")
+                .map_err(|err| match err {
+                    XlsxError::Zip(why) => format!(
+                        "The file isn't an Excel workbook (.xlsx), or it is damaged. ({why})"
+                    ),
+                    XlsxError::Xml(why) => {
+                        format!("The workbook's contents couldn't be read: {why}")
+                    }
+                    XlsxError::NotImplemented(what) => {
+                        format!(
+                            "The workbook uses something FastSpreadsheet can't open yet: {what}"
+                        )
+                    }
+                    other => other.to_string(),
+                })?;
+            ironcalc::base::Model::from_workbook(workbook, "en")
+        }));
+        match loaded {
+            Ok(Ok(model)) => Ok(Self { model }),
+            Ok(Err(why)) => Err(CalcError(why)),
+            Err(payload) => Err(CalcError(format!(
+                "The workbook couldn't be read (the engine failed: {}).",
+                panic_message(payload.as_ref())
+            ))),
+        }
     }
 
     /// Whether the cell is a formula IronCalc evaluated to `#CIRC!` (part
@@ -593,6 +649,36 @@ impl Engine for IronCalcEngine {
         let (row, column) = coords(to.0, to.1)?;
         let target = CellReferenceIndex { sheet, row, column };
         Ok(self.model.extend_copied_value(input, &source, &target)?)
+    }
+
+    fn sheet_names(&self) -> Vec<String> {
+        self.model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|s| s.get_name())
+            .collect()
+    }
+
+    fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError> {
+        Ok(self.model.rename_sheet_by_index(sheet, name)?)
+    }
+
+    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let saved = catch_unwind(AssertUnwindSafe(|| {
+            ironcalc::export::save_xlsx_to_writer(&self.model, std::io::Cursor::new(Vec::new()))
+        }));
+        match saved {
+            Ok(Ok(cursor)) => Ok(cursor.into_inner()),
+            Ok(Err(err)) => Err(CalcError(format!(
+                "The workbook couldn't be written: {err}"
+            ))),
+            Err(payload) => Err(CalcError(format!(
+                "The workbook couldn't be written (the engine failed: {}).",
+                panic_message(payload.as_ref())
+            ))),
+        }
     }
 }
 
@@ -966,6 +1052,58 @@ mod tests {
         }
         e.evaluate();
         time(&mut e, "100,000 direct dependents");
+    }
+
+    #[test]
+    fn xlsx_round_trip() {
+        let mut e = engine();
+        set(&mut e, 1, 1, "2");
+        set(&mut e, 2, 1, "=A1*21");
+        set(&mut e, 3, 2, "text");
+        assert_eq!(e.set_column_width(0, 2, 20.0), Ok(()));
+        assert_eq!(e.set_frozen_panes(0, 1, 0), Ok(()));
+        assert_eq!(e.rename_sheet(0, "Data"), Ok(()));
+        e.evaluate();
+        let bytes = match e.to_xlsx() {
+            Ok(bytes) => bytes,
+            Err(err) => panic!("{err}"),
+        };
+        let back = match IronCalcEngine::from_xlsx(&bytes, "Book") {
+            Ok(back) => back,
+            Err(err) => panic!("{err}"),
+        };
+        assert_eq!(back.sheet_names(), vec!["Data".to_owned()]);
+        assert_eq!(
+            shown(&back, 2, 1),
+            "42",
+            "the saved value, before evaluating"
+        );
+        assert_eq!(back.content(0, 2, 1), Ok("=A1*21".to_owned()));
+        assert_eq!(shown(&back, 3, 2), "text");
+        assert_eq!(back.frozen_panes(0), Ok((1, 0)));
+        assert_eq!(back.custom_column_widths(0), Ok(vec![(2, 20.0)]));
+    }
+
+    #[test]
+    fn bad_files_and_unevaluated_formulas_are_errors() {
+        for bytes in [&b""[..], b"not a zip", b"PK\x03\x04garbage"] {
+            assert!(IronCalcEngine::from_xlsx(bytes, "x").is_err());
+        }
+        let mut e = engine();
+        set(&mut e, 1, 1, "=1+1");
+        // IronCalc's exporter panics on a formula without a value.
+        assert!(e.to_xlsx().is_err());
+        e.evaluate();
+        assert!(e.to_xlsx().is_ok());
+    }
+
+    #[test]
+    fn renames_sheets_by_excel_rules() {
+        let mut e = engine();
+        assert_eq!(e.sheet_names(), vec!["Sheet1".to_owned()]);
+        assert!(e.rename_sheet(0, "a/b").is_err());
+        assert_eq!(e.rename_sheet(0, "Sales 2026"), Ok(()));
+        assert_eq!(e.sheet_names(), vec!["Sales 2026".to_owned()]);
     }
 
     #[test]

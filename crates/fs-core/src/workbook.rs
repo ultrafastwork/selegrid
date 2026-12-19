@@ -31,7 +31,14 @@ pub struct Workbook {
     circular: Vec<SheetCell>,
     /// How long the last recalculation took.
     last_recalc: Duration,
+    /// The engine has evaluated since the workbook was read from a file
+    /// (until then formulas show the values saved in it).
+    evaluated: bool,
 }
+
+/// Turns the workbook into a file's bytes, on the worker thread, after the
+/// recalculation the save needed. The error is for the user.
+pub type Exporter = Box<dyn FnOnce(&dyn Engine) -> Result<Vec<u8>, String> + Send>;
 
 /// What a recalculation found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,48 +48,64 @@ pub struct RecalcOutcome {
     pub new_circular: Option<SheetCell>,
     /// The engine failed (it panicked); the message is for the user.
     pub failed: Option<String>,
+    /// What the job's [`Exporter`] made, if it had one.
+    pub exported: Option<Result<Vec<u8>, String>>,
 }
 
 /// A recalculation to run on a worker thread: [`RecalcJob::run`], then
 /// give the result to [`Workbook::finish_recalc`].
 pub struct RecalcJob {
     engine: Box<dyn Engine>,
+    /// Recalculate (a save of an unchanged workbook doesn't need to).
+    evaluate: bool,
+    export: Option<Exporter>,
 }
 
 /// A finished [`RecalcJob`].
 pub struct RecalcDone {
     engine: Box<dyn Engine>,
-    circular: Vec<SheetCell>,
+    /// `None` when the job didn't recalculate.
+    circular: Option<Vec<SheetCell>>,
     took: Duration,
     panic: Option<String>,
+    exported: Option<Result<Vec<u8>, String>>,
 }
 
 impl RecalcJob {
-    /// Recalculates. A panic in the engine is caught, so the workbook
-    /// always comes back.
+    /// Recalculates, then exports if asked. A panic in the engine or the
+    /// exporter is caught, so the workbook always comes back.
     pub fn run(mut self) -> RecalcDone {
         let started = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            self.engine.evaluate();
-            self.engine.circular_cells()
-        }));
-        let took = started.elapsed();
-        let (circular, panic) = match result {
-            Ok(circular) => (circular, None),
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown error".to_owned());
-                (Vec::new(), Some(message))
+        let mut circular = None;
+        let mut panic = None;
+        if self.evaluate {
+            match catch_unwind(AssertUnwindSafe(|| {
+                self.engine.evaluate();
+                self.engine.circular_cells()
+            })) {
+                Ok(cells) => circular = Some(cells),
+                Err(payload) => panic = Some(fs_calc::panic_message(payload.as_ref())),
             }
-        };
+        }
+        let took = started.elapsed();
+        let exported = self.export.take().map(|export| {
+            if let Some(why) = &panic {
+                return Err(format!("the workbook couldn't be recalculated: {why}"));
+            }
+            let engine = self.engine.as_ref();
+            catch_unwind(AssertUnwindSafe(|| export(engine))).unwrap_or_else(|payload| {
+                Err(format!(
+                    "the file couldn't be written (it failed: {})",
+                    fs_calc::panic_message(payload.as_ref())
+                ))
+            })
+        });
         RecalcDone {
             engine: self.engine,
             circular,
             took,
             panic,
+            exported,
         }
     }
 }
@@ -101,6 +124,16 @@ impl Workbook {
             calculating: false,
             circular: Vec::new(),
             last_recalc: Duration::ZERO,
+            evaluated: true,
+        }
+    }
+
+    /// A workbook read from a file: its formulas show the values saved
+    /// in it until the first recalculation.
+    pub fn loaded(engine: Box<dyn Engine>) -> Self {
+        Self {
+            evaluated: false,
+            ..Self::from_engine(engine)
         }
     }
 
@@ -172,13 +205,32 @@ impl Workbook {
     /// Takes the engine out to recalculate elsewhere; `None` when it is
     /// already out.
     pub fn start_recalc(&mut self) -> Option<RecalcJob> {
+        self.start_job(true, None)
+    }
+
+    /// Takes the engine out to write it into a file with `export`
+    /// (recalculating first if something changed, or if the workbook was
+    /// never recalculated since it was read: every formula needs a value);
+    /// `None` when it is already out.
+    pub fn start_export(&mut self, export: Exporter) -> Option<RecalcJob> {
+        let evaluate = self.dirty || !self.evaluated;
+        self.start_job(evaluate, Some(export))
+    }
+
+    fn start_job(&mut self, evaluate: bool, export: Option<Exporter>) -> Option<RecalcJob> {
         if self.calculating {
             return None;
         }
         self.calculating = true;
-        self.dirty = false;
+        if evaluate {
+            self.dirty = false;
+        }
         let engine = std::mem::replace(&mut self.engine, Box::new(Calculating));
-        Some(RecalcJob { engine })
+        Some(RecalcJob {
+            engine,
+            evaluate,
+            export,
+        })
     }
 
     /// Puts the engine back after a [`RecalcJob`].
@@ -186,7 +238,6 @@ impl Workbook {
         self.engine = done.engine;
         self.calculating = false;
         self.extents.get_mut().clear();
-        self.last_recalc = done.took;
         if let Some(panic) = done.panic {
             log::error!("recalculation failed: {panic}");
             // Values may be stale: try again on the next change.
@@ -194,17 +245,26 @@ impl Workbook {
             return RecalcOutcome {
                 new_circular: None,
                 failed: Some(format!("Recalculation failed: {panic}")),
+                exported: done.exported,
             };
         }
-        let new_circular = done
-            .circular
+        let Some(circular) = done.circular else {
+            return RecalcOutcome {
+                exported: done.exported,
+                ..RecalcOutcome::default()
+            };
+        };
+        self.last_recalc = done.took;
+        self.evaluated = true;
+        let new_circular = circular
             .iter()
             .find(|cell| !self.circular.contains(cell))
             .copied();
-        self.circular = done.circular;
+        self.circular = circular;
         RecalcOutcome {
             new_circular,
             failed: None,
+            exported: done.exported,
         }
     }
 
@@ -325,6 +385,15 @@ impl Engine for Calculating {
         _: (u32, u32),
         _: (u32, u32),
     ) -> Result<String, CalcError> {
+        busy()
+    }
+    fn sheet_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn rename_sheet(&mut self, _: u32, _: &str) -> Result<(), CalcError> {
+        busy()
+    }
+    fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
         busy()
     }
 }
@@ -463,6 +532,71 @@ mod tests {
         ) -> Result<String, CalcError> {
             self.0.shift_input(s, i, a, b)
         }
+        fn sheet_names(&self) -> Vec<String> {
+            self.0.sheet_names()
+        }
+        fn rename_sheet(&mut self, s: u32, n: &str) -> Result<(), CalcError> {
+            self.0.rename_sheet(s, n)
+        }
+        fn to_xlsx(&self) -> Result<Vec<u8>, CalcError> {
+            self.0.to_xlsx()
+        }
+    }
+
+    #[test]
+    fn exports_on_the_worker_after_recalculating() {
+        let mut wb = wb();
+        assert_eq!(wb.set_input(0, 1, 1, "=6*7"), Ok(()));
+        let job = match wb.start_export(Box::new(|e: &dyn Engine| {
+            e.display_value(0, 1, 1)
+                .map(String::into_bytes)
+                .map_err(|e| e.to_string())
+        })) {
+            Some(job) => job,
+            None => panic!("not calculating yet"),
+        };
+        let outcome = wb.finish_recalc(job.run());
+        assert_eq!(outcome.exported, Some(Ok(b"42".to_vec())));
+        assert!(!wb.needs_recalc());
+        // Nothing changed since: the next export doesn't recalculate.
+        let job = wb.start_export(Box::new(|_: &dyn Engine| Err("full".to_owned())));
+        let done = job.map(RecalcJob::run);
+        assert!(done.as_ref().is_some_and(|d| d.circular.is_none()));
+        let outcome = done.map(|d| wb.finish_recalc(d));
+        assert_eq!(
+            outcome.and_then(|o| o.exported),
+            Some(Err("full".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_panicking_exporter_is_an_error() {
+        let mut wb = wb();
+        let job = wb.start_export(Box::new(|_: &dyn Engine| panic!("disk on fire")));
+        let outcome = job.map(|j| wb.finish_recalc(j.run()));
+        assert_eq!(
+            outcome.and_then(|o| o.exported),
+            Some(Err(
+                "the file couldn't be written (it failed: disk on fire)".to_owned()
+            ))
+        );
+        assert!(!wb.is_calculating());
+    }
+
+    #[test]
+    fn a_loaded_workbook_recalculates_before_its_first_export() {
+        let engine = match IronCalcEngine::new_empty() {
+            Ok(engine) => engine,
+            Err(err) => panic!("{err}"),
+        };
+        let mut wb = Workbook::loaded(Box::new(engine));
+        let job = wb.start_export(Box::new(|_: &dyn Engine| Ok(Vec::new())));
+        assert!(job.as_ref().is_some_and(|j| j.evaluate));
+        if let Some(job) = job {
+            wb.finish_recalc(job.run());
+        }
+        let job = wb.start_export(Box::new(|_: &dyn Engine| Ok(Vec::new())));
+        assert!(job.as_ref().is_some_and(|j| !j.evaluate));
     }
 
     #[test]

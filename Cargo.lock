@@ -681,6 +681,13 @@ dependencies = [
 [[package]]
 name = "fs-io"
 version = "0.1.0"
+dependencies = [
+ "fs-calc",
+ "log",
+ "quick-xml",
+ "rust_xlsxwriter",
+ "zip",
+]
 
 [[package]]
 name = "fs-render"
@@ -1923,6 +1930,15 @@ dependencies = [
  "siphasher",
  "toml",
  "triomphe",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.106.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaa3476bc9f6fa85789163b4f7ee65b25c984aa1d5f5db19a48371c8fa72174f"
+dependencies = [
+ "zip",
 ]
 
 [[package]]

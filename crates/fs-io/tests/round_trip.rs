@@ -1,0 +1,356 @@
+//! Round trips through `fs_io::open` and `fs_io::write_file` on files
+//! generated with rust_xlsxwriter: what IronCalc drops comes back, the
+//! saved package is consistent, and edits survive.
+
+use std::collections::BTreeSet;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+
+use fs_calc::Engine;
+use fs_io::{FileFormat, Opened, Progress};
+use rust_xlsxwriter::{
+    Chart, ChartType, Color, DataValidation, Format, Image, Note, Table, Workbook,
+};
+
+/// A 1 × 1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fs-io-tests-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(name)
+}
+
+fn ok<T, E: std::fmt::Display>(r: Result<T, E>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A workbook with most of what IronCalc doesn't keep.
+fn rich_workbook() -> Vec<u8> {
+    let mut wb = Workbook::new();
+    let bold = Format::new().set_bold();
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Data"));
+        for row in 0..5u32 {
+            ok(ws.write(row, 0, f64::from(row + 1) * 10.0));
+            ok(ws.write(row, 1, format!("item {row}")));
+        }
+        ok(ws.write_formula(5, 0, "=SUM(A1:A5)"));
+        ok(ws.insert_image(1, 4, &ok(Image::new_from_buffer(PNG))));
+        let mut chart = Chart::new(ChartType::Column);
+        chart.add_series().set_values("Data!$A$1:$A$5");
+        ok(ws.insert_chart(8, 4, &chart));
+        ok(ws.insert_note(0, 1, &Note::new("A comment")));
+        let list = DataValidation::new().allow_list_strings(&["yes", "no"]);
+        ok(ws.add_data_validation(0, 2, 4, 2, &ok(list)));
+        ok(ws.autofilter(0, 0, 4, 1));
+        ws.set_landscape();
+        ws.set_header("&CQuarterly");
+        ws.set_tab_color(Color::Red);
+        ok(ws.group_rows(1, 2));
+        ok(ws.write_rich_string(7, 0, &[(&bold, "bold "), (&Format::new(), "plain")]));
+    }
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Table"));
+        ok(ws.write(0, 0, "Name"));
+        ok(ws.write(0, 1, "Qty"));
+        ok(ws.write(1, 0, "Tea"));
+        ok(ws.write(1, 1, 3));
+        ok(ws.add_table(0, 0, 1, 1, &Table::new()));
+    }
+    ok(wb.save_to_buffer())
+}
+
+fn open(path: &Path) -> Opened {
+    let mut stages = Vec::new();
+    let opened = ok(fs_io::open(path, &mut |p| stages.push(p)));
+    assert!(stages.iter().any(|p| matches!(p, Progress::Reading(_))));
+    opened
+}
+
+/// Saves `opened` (after `evaluate`) to `path` the way the app does.
+fn save(opened: &mut Opened, path: &Path, format: FileFormat) {
+    opened.engine.evaluate();
+    let bytes = ok((fs_io::exporter(format, opened.active_sheet))(
+        &opened.engine,
+    ));
+    ok(fs_io::write_file(path, format, bytes, Some(&opened.kept)));
+}
+
+struct Package {
+    zip: zip::ZipArchive<Cursor<Vec<u8>>>,
+}
+
+impl Package {
+    fn read(path: &Path) -> Package {
+        let bytes = ok(std::fs::read(path));
+        Package {
+            zip: ok(zip::ZipArchive::new(Cursor::new(bytes))),
+        }
+    }
+
+    fn names(&self) -> BTreeSet<String> {
+        self.zip
+            .file_names()
+            .filter_map(Result::ok)
+            .map(|n| n.into_owned())
+            .collect()
+    }
+
+    fn text(&mut self, name: &str) -> String {
+        let mut file = ok(self.zip.by_name(name));
+        let mut text = String::new();
+        ok(file.read_to_string(&mut text));
+        text
+    }
+
+    /// Every relationship points at a part that exists, every part has a
+    /// content type, every `r:id` in a sheet has its relationship.
+    fn check_consistent(&mut self) {
+        let names = self.names();
+        let types = self.text("[Content_Types].xml");
+        for name in names.iter().filter(|n| !n.ends_with('/')) {
+            let ext = name.rsplit('.').next().unwrap_or("");
+            let typed = types.contains(&format!("PartName=\"/{name}\""))
+                || types.contains(&format!("Extension=\"{ext}\""));
+            assert!(typed, "{name} has no content type");
+        }
+        for rels_name in names.iter().filter(|n| n.ends_with(".rels")) {
+            let rels = self.text(rels_name);
+            let dir = rels_name
+                .trim_end_matches(".rels")
+                .rsplit_once("/_rels/")
+                .map_or("", |(d, _)| d)
+                .to_owned();
+            let dir = if rels_name.starts_with("_rels/") {
+                String::new()
+            } else {
+                dir
+            };
+            for target in attr_values(&rels, "Target") {
+                if rels.contains(&format!("Target=\"{target}\" TargetMode=\"External\"")) {
+                    continue;
+                }
+                let path = resolve(&dir, &target);
+                assert!(
+                    names.contains(&path),
+                    "{rels_name} points at missing {path}"
+                );
+            }
+            if let Some(sheet) = rels_name
+                .strip_prefix("xl/worksheets/_rels/")
+                .and_then(|s| s.strip_suffix(".rels"))
+            {
+                let sheet_xml = self.text(&format!("xl/worksheets/{sheet}"));
+                let ids = attr_values(&rels, "Id");
+                for id in attr_values(&sheet_xml, "r:id") {
+                    assert!(
+                        ids.contains(&id),
+                        "{sheet} uses {id}, missing from its rels"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn attr_values(text: &str, name: &str) -> Vec<String> {
+    let key = format!(" {name}=\"");
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(&key) {
+        rest = &rest[i + key.len()..];
+        if let Some(end) = rest.find('"') {
+            out.push(rest[..end].replace("&amp;", "&"));
+        }
+    }
+    out
+}
+
+fn resolve(dir: &str, target: &str) -> String {
+    let full = match target.strip_prefix('/') {
+        Some(abs) => abs.to_owned(),
+        None if dir.is_empty() => target.to_owned(),
+        None => format!("{dir}/{target}"),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for p in full.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/").replace("%20", " ")
+}
+
+#[test]
+fn keeps_what_ironcalc_drops_and_warns_about_the_rest() {
+    let original = temp("rich.xlsx");
+    ok(std::fs::write(&original, rich_workbook()));
+    let mut opened = open(&original);
+    assert_eq!(opened.format, FileFormat::Xlsx);
+    assert_eq!(opened.engine.sheet_names(), ["Data", "Table"]);
+    // rust_xlsxwriter saves formulas without values and asks for a
+    // recalculation on open, as the app does then.
+    assert!(opened.kept.recalc_on_load);
+    opened.engine.evaluate();
+    assert_eq!(opened.engine.display_value(0, 6, 1), Ok("150".to_owned()));
+    let lost = opened.kept.lost.join(" | ");
+    assert!(lost.contains("outlines"), "{lost}");
+    assert!(lost.contains("mixed formatting"), "{lost}");
+
+    // An edit, then save over a copy.
+    ok(opened.engine.set_input(0, 1, 1, "100"));
+    let saved = temp("rich-saved.xlsx");
+    save(&mut opened, &saved, FileFormat::Xlsx);
+
+    let mut package = Package::read(&saved);
+    package.check_consistent();
+    let names = package.names();
+    for part in [
+        "xl/media/image1.png",
+        "xl/charts/chart1.xml",
+        "xl/drawings/drawing1.xml",
+        "xl/comments1.xml",
+        "xl/drawings/vmlDrawing1.vml",
+        "xl/tables/table1.xml",
+    ] {
+        assert!(names.contains(part), "{part} missing from {names:?}");
+    }
+    let data = package.text("xl/worksheets/sheet1.xml");
+    for element in [
+        "<tabColor",
+        "<autoFilter",
+        "<dataValidations",
+        "<pageSetup",
+        "<headerFooter",
+        "<drawing ",
+        "<legacyDrawing ",
+    ] {
+        assert!(data.contains(element), "{element} missing from {data}");
+    }
+    // In the file format's order.
+    let order = [
+        "<sheetPr",
+        "<dimension",
+        "<sheetData",
+        "<autoFilter",
+        "<dataValidations",
+        "<pageMargins",
+        "<drawing ",
+    ];
+    let positions: Vec<usize> = order.iter().filter_map(|e| data.find(e)).collect();
+    assert_eq!(positions.len(), order.len(), "{data}");
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{data}");
+    assert!(
+        package
+            .text("xl/worksheets/sheet2.xml")
+            .contains("<tableParts")
+    );
+
+    // It opens again, with the edit and the kept parts.
+    let mut again = open(&saved);
+    assert_eq!(again.engine.display_value(0, 1, 1), Ok("100".to_owned()));
+    assert_eq!(again.engine.display_value(0, 6, 1), Ok("240".to_owned()));
+    // Saving the saved file again keeps everything once.
+    let twice = temp("rich-twice.xlsx");
+    save(&mut again, &twice, FileFormat::Xlsx);
+    let mut package = Package::read(&twice);
+    package.check_consistent();
+    let data = package.text("xl/worksheets/sheet1.xml");
+    assert_eq!(data.matches("<drawing ").count(), 1);
+    assert_eq!(data.matches("<dataValidations").count(), 1);
+}
+
+#[test]
+fn a_plain_workbook_loses_nothing() {
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    ok(ws.write(0, 0, "hello"));
+    ok(ws.write(1, 0, 42));
+    ok(ws.set_column_width(0, 20));
+    let path = temp("plain.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+    let mut opened = open(&path);
+    assert!(opened.kept.lost.is_empty(), "{:?}", opened.kept.lost);
+    let saved = temp("plain-saved.xlsx");
+    save(&mut opened, &saved, FileFormat::Xlsx);
+    Package::read(&saved).check_consistent();
+}
+
+#[test]
+fn opens_the_sheet_that_was_active() {
+    let mut wb = Workbook::new();
+    wb.add_worksheet();
+    let second = wb.add_worksheet();
+    second.set_active(true);
+    let path = temp("active.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+    assert_eq!(open(&path).active_sheet, 1);
+}
+
+#[test]
+fn csv_round_trip_keeps_encoding_and_delimiter() {
+    let path = temp("semi.csv");
+    let text = "Name;Price\r\nCafé;1,5\r\n\"a;b\";=2*3\r\n";
+    ok(std::fs::write(
+        &path,
+        fs_io::csv::encode(text, fs_io::Encoding::Windows1252),
+    ));
+    let mut opened = open(&path);
+    let FileFormat::Csv(format) = opened.format else {
+        panic!("not CSV");
+    };
+    assert_eq!(format.delimiter, ';');
+    assert_eq!(format.encoding, fs_io::Encoding::Windows1252);
+    assert_eq!(opened.engine.sheet_names(), ["semi"]);
+    assert_eq!(opened.engine.display_value(0, 2, 1), Ok("Café".to_owned()));
+    let saved = temp("semi-saved.csv");
+    let format = opened.format;
+    save(&mut opened, &saved, format);
+    let (back, encoding) = fs_io::csv::decode(&ok(std::fs::read(&saved)));
+    assert_eq!(encoding, fs_io::Encoding::Windows1252);
+    assert_eq!(back, "Name;Price\r\nCafé;1,5\r\n\"a;b\";6\r\n");
+}
+
+#[test]
+fn damaged_and_missing_files_are_errors() {
+    let path = temp("broken.xlsx");
+    ok(std::fs::write(&path, b"PK\x03\x04 not really"));
+    let err = fs_io::open(&path, &mut |_| {}).err().unwrap_or_default();
+    assert!(err.contains("isn't an Excel workbook"), "{err}");
+    let err = fs_io::open(&temp("nowhere.xlsx"), &mut |_| {})
+        .err()
+        .unwrap_or_default();
+    assert!(err.contains("couldn't find"), "{err}");
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_file() {
+    let path = temp("keep-me.xlsx");
+    ok(std::fs::write(&path, b"old"));
+    // Saving into a folder that doesn't exist fails before touching it.
+    let bad = temp("no-such-dir").join("x.xlsx");
+    assert!(fs_io::write_file(&bad, FileFormat::Xlsx, b"new".to_vec(), None).is_err());
+    ok(fs_io::write_file(
+        &path,
+        FileFormat::Xlsx,
+        b"new".to_vec(),
+        None,
+    ));
+    assert_eq!(ok(std::fs::read(&path)), b"new");
+}

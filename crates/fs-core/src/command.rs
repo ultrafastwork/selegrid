@@ -26,6 +26,9 @@ pub struct History {
     undo: Vec<Box<dyn Command>>,
     redo: Vec<Box<dyn Command>>,
     limit: usize,
+    /// Bumped by every run, undo and redo: whether the workbook changed
+    /// since a moment (a save) is whether this did.
+    changes: u64,
 }
 
 impl Default for History {
@@ -47,7 +50,15 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: limit.max(1),
+            changes: 0,
         }
+    }
+
+    /// How many edits, undos and redos there have been. Compare it with
+    /// the count at the last save to know whether there are unsaved
+    /// changes (undoing back to the saved state still counts, as in Excel).
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Applies `command` and keeps it for undo. A command that fails is
@@ -58,6 +69,7 @@ impl History {
         mut command: Box<dyn Command>,
     ) -> Result<(), CalcError> {
         command.apply(wb)?;
+        self.changes += 1;
         self.redo.clear();
         self.undo.push(command);
         if self.undo.len() > self.limit {
@@ -73,6 +85,7 @@ impl History {
         };
         match command.revert(wb) {
             Ok(()) => {
+                self.changes += 1;
                 self.redo.push(command);
                 Ok(true)
             }
@@ -90,6 +103,7 @@ impl History {
         };
         match command.apply(wb) {
             Ok(()) => {
+                self.changes += 1;
                 self.undo.push(command);
                 Ok(true)
             }

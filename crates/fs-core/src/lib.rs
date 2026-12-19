@@ -16,4 +16,4 @@ pub use command::{Command, History, SetCells};
 pub use edit::{CellEditor, EditMode};
 pub use fs_calc::{MAX_COLS, MAX_ROWS};
 pub use selection::{Advance, CellRange, Selection};
-pub use workbook::{RecalcDone, RecalcJob, RecalcOutcome, Workbook};
+pub use workbook::{Exporter, RecalcDone, RecalcJob, RecalcOutcome, Workbook};
