@@ -696,8 +696,8 @@ pub struct LinesUndo {
     comments: Vec<Comment>,
     names: Vec<DefinedName>,
     tables: HashMap<String, Table>,
-    /// The sheet's formula texts from the file, as they were.
-    texts: Option<SheetFormulas>,
+    /// Every sheet's formula texts from the file, as they were.
+    texts: Arc<Vec<SheetFormulas>>,
     /// The model was parsed again (names or tables changed).
     rebuilt: bool,
 }
@@ -992,7 +992,15 @@ impl IronCalcEngine {
                 let Some(f) = ws.cell(to.0, to.1).and_then(|c| c.get_formula()) else {
                     return Ok(());
                 };
-                lookup.insert((sheet, rc.to_owned()), f);
+                // Other cells may share it only if IronCalc kept the text
+                // as relative as ours (a sheet's `#REF!` it keeps as typed,
+                // A1 for this cell).
+                let stored = usize::try_from(f)
+                    .ok()
+                    .and_then(|i| ws.shared_formulas.get(i));
+                if stored.is_some_and(|t| t == rc) {
+                    lookup.insert((sheet, rc.to_owned()), f);
+                }
                 f
             }
         };
@@ -1040,11 +1048,12 @@ impl IronCalcEngine {
             comments: ws.comments.clone(),
             names: self.model.workbook.defined_names.clone(),
             tables: self.model.workbook.tables.clone(),
-            texts: self.formulas.get(sheet as usize).cloned(),
+            texts: Arc::clone(&self.formulas),
             rebuilt: false,
         };
         self.reset_spills(sheet)?;
         self.move_lines(sheet, &shift)?;
+
         let mut lookup = HashMap::new();
         for p in &plan {
             self.give_formula(p.sheet, p.to, &p.rc, &mut lookup)?;
@@ -1058,10 +1067,9 @@ impl IronCalcEngine {
         if shift.insert {
             self.copy_formats_into(sheet, &shift)?;
         }
-        self.shift_edits(sheet, &shift, &target_name);
-        for p in &plan {
-            self.set_edited(p.sheet, p.to.0, p.to.1, true);
-        }
+        // The texts kept from the file move too: moved formulas aren't edits.
+        self.shift_edits(sheet, &shift, &names);
+
         self.changes.push(SheetChange::Lines {
             sheet_id,
             name: target_name,
@@ -1123,22 +1131,14 @@ impl IronCalcEngine {
         if let Some(block) = &deleted {
             self.restore_cells(block)?;
         }
-        let name = self
-            .sheet_names_list()
-            .get(sheet as usize)
-            .cloned()
-            .unwrap_or_default();
-        self.shift_edits(sheet, &back, &name);
+        let names = self.sheet_names_list();
+        self.shift_edits(sheet, &back, &names);
         for (here, row, col, cell, edited) in rewritten {
             let ws = self.model.workbook.worksheet_mut(here)?;
             ws.sheet_data.set_cell(row, col, cell);
             self.set_edited(here, row, col, edited);
         }
-        if let Some(texts) = texts
-            && let Some(slot) = Arc::make_mut(&mut self.formulas).get_mut(sheet as usize)
-        {
-            *slot = texts;
-        }
+        self.formulas = texts;
         // The change is no longer made: what the file keeps stays put.
         if let Some(pos) = self
             .changes
@@ -1195,9 +1195,12 @@ impl IronCalcEngine {
                 ws.cols = cols
                     .into_iter()
                     .filter_map(|mut c| {
+                        let to_the_end = c.max >= MAX_COLS as i32;
                         let (min, max) = span(c.min, c.max)?;
                         c.min = min;
-                        c.max = max;
+                        // A format reaching the sheet's last column still
+                        // does after a deletion, as in Excel.
+                        c.max = if to_the_end { MAX_COLS as i32 } else { max };
                         Some(c)
                     })
                     .collect();
@@ -1412,8 +1415,12 @@ impl IronCalcEngine {
     }
 
     /// Moves the sheet's record of edited cells and its formula texts from
-    /// the file with its lines.
-    fn shift_edits(&mut self, sheet: u32, shift: &LineShift, name: &str) {
+    /// the file with its lines; the texts of other sheets' formulas follow
+    /// the lines they point at (`names`: every sheet's name). A kept text
+    /// stays as the file wrote it (Excel's parentheses, …), so a moved
+    /// formula needn't count as edited.
+    fn shift_edits(&mut self, sheet: u32, shift: &LineShift, names: &[String]) {
+        let name = names.get(sheet as usize).map_or("", String::as_str);
         let place = |(r, c): (i32, i32)| -> Option<(i32, i32)> {
             let p = |v: i32| i32::try_from(shift.line(u32::try_from(v).ok()?)?).ok();
             match shift.axis {
@@ -1427,43 +1434,80 @@ impl IronCalcEngine {
             let old = std::mem::take(cells);
             *cells = old.into_iter().filter_map(place).collect();
         }
-        if !self.tracks_edits(sheet) {
+        if !self
+            .formulas
+            .iter()
+            .any(|f| !f.texts.is_empty() || !f.groups.is_empty())
+        {
             return;
         }
-        let Some(texts) = Arc::make_mut(&mut self.formulas).get_mut(sheet as usize) else {
-            return;
-        };
-        let old = std::mem::take(&mut texts.texts);
-        texts.texts = old
-            .into_iter()
-            .filter_map(|(at, text)| {
-                Some((place(at)?, shift_formula_text(&text, name, name, shift)))
-            })
-            .collect();
-        let groups = std::mem::take(&mut texts.groups);
-        texts.groups = groups
-            .into_iter()
-            .filter_map(|mut g| {
-                g.anchor = place(g.anchor)?;
-                let (r1, c1, r2, c2) = g.range;
-                let span = |a: i32, b: i32| -> Option<(i32, i32)> {
-                    let (f, l) = shift.span(u32::try_from(a).ok()?, u32::try_from(b).ok()?)?;
-                    Some((i32::try_from(f).ok()?, i32::try_from(l).ok()?))
-                };
-                g.range = match shift.axis {
-                    Axis::Rows => {
-                        let (f, l) = span(r1, r2)?;
-                        (f, c1, l, c2)
+        let all = Arc::make_mut(&mut self.formulas);
+        for (index, kept) in all.iter_mut().enumerate() {
+            let here = names.get(index).map_or("", String::as_str);
+            if index == sheet as usize {
+                let old = std::mem::take(&mut kept.texts);
+                kept.texts = old
+                    .into_iter()
+                    .filter_map(|(at, text)| {
+                        Some((place(at)?, shift_formula_text(&text, name, name, shift)))
+                    })
+                    .collect();
+                let groups = std::mem::take(&mut kept.groups);
+                kept.groups = groups
+                    .into_iter()
+                    .filter_map(|mut g| {
+                        g.anchor = place(g.anchor)?;
+                        let (r1, c1, r2, c2) = g.range;
+                        let span = |a: i32, b: i32| -> Option<(i32, i32)> {
+                            let (f, l) =
+                                shift.span(u32::try_from(a).ok()?, u32::try_from(b).ok()?)?;
+                            Some((i32::try_from(f).ok()?, i32::try_from(l).ok()?))
+                        };
+                        g.range = match shift.axis {
+                            Axis::Rows => {
+                                let (f, l) = span(r1, r2)?;
+                                (f, c1, l, c2)
+                            }
+                            Axis::Cols => {
+                                let (f, l) = span(c1, c2)?;
+                                (r1, f, r2, l)
+                            }
+                        };
+                        g.text = shift_formula_text(&g.text, name, name, shift);
+                        Some(g)
+                    })
+                    .collect();
+            } else {
+                // Only a reference to another sheet can point at it.
+                for text in kept.texts.values_mut() {
+                    if text.contains('!') {
+                        *text = shift_formula_text(text, here, name, shift);
                     }
-                    Axis::Cols => {
-                        let (f, l) = span(c1, c2)?;
-                        (r1, f, r2, l)
+                }
+                for g in &mut kept.groups {
+                    if g.text.contains('!') {
+                        g.text = shift_formula_text(&g.text, here, name, shift);
                     }
-                };
-                g.text = shift_formula_text(&g.text, name, name, shift);
-                Some(g)
-            })
-            .collect();
+                }
+            }
+            // The cells sharing a formula hold it as its anchor now does
+            // (the writer shares it only with the cells that still match).
+            let Some(ws) = self.model.workbook.worksheets.get(index) else {
+                continue;
+            };
+            for g in &mut kept.groups {
+                let rc = ws
+                    .cell(g.anchor.0, g.anchor.1)
+                    .and_then(|c| c.get_formula())
+                    .and_then(|f| usize::try_from(f).ok())
+                    .and_then(|f| ws.shared_formulas.get(f));
+                if let Some(rc) = rc
+                    && *rc != g.rc
+                {
+                    g.rc = rc.clone();
+                }
+            }
+        }
     }
 
     /// Hides or shows lines; returns the ones that changed (for undo).
@@ -2053,6 +2097,44 @@ mod engine_tests {
 
     fn ok<T>(r: Result<T, CalcError>) -> T {
         r.unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    #[test]
+    fn formulas_sharing_a_deleted_reference_keep_their_own_cells() {
+        // Found against Excel on a real workbook: two cells sharing one
+        // formula, both losing a reference to another sheet's deleted rows.
+        let mut e = engine();
+        ok(e.add_sheet(1, "Map M2"));
+        let other = "'Map M2'";
+        for row in 5..=8 {
+            set(&mut e, 0, row, 2, &row.to_string());
+            set(&mut e, 0, row, 3, &format!("=B{row}*{other}!C{}", row + 24));
+        }
+        ok(e.shift_lines(1, LineShift::delete(Axis::Rows, 30, 2)));
+        assert_eq!(content(&e, 0, 5, 3), format!("=B5*{other}!C29"));
+        assert_eq!(content(&e, 0, 6, 3), format!("=B6*{other}!#REF!"));
+        assert_eq!(content(&e, 0, 7, 3), format!("=B7*{other}!#REF!"));
+        assert_eq!(content(&e, 0, 8, 3), format!("=B8*{other}!C30"));
+    }
+
+    #[test]
+    fn a_format_to_the_last_column_stays_there() {
+        let mut e = engine();
+        let ws = &mut e.model.workbook.worksheets[0];
+        ws.cols.push(Col {
+            min: 3,
+            max: MAX_COLS as i32,
+            width: 12.0,
+            custom_width: false,
+            hidden: false,
+            style: Some(1),
+        });
+        let undo = ok(e.shift_lines(0, LineShift::delete(Axis::Cols, 2, 1)));
+        let cols = &e.model.workbook.worksheets[0].cols;
+        assert_eq!((cols[0].min, cols[0].max), (2, MAX_COLS as i32));
+        ok(e.unshift_lines(undo));
+        let cols = &e.model.workbook.worksheets[0].cols;
+        assert_eq!((cols[0].min, cols[0].max), (3, MAX_COLS as i32));
     }
 
     /// Every cell's content of the first `rows` × `cols` of every sheet.

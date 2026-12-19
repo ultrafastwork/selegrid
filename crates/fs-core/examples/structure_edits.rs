@@ -1,0 +1,119 @@
+//! Opens a workbook, makes structure edits through the same commands the
+//! app runs, and saves it: `scripts/excel-structure.ps1` makes the same
+//! edits in Excel and compares the two files.
+//!
+//! Usage: `structure_edits <in.xlsx> <out.xlsx> <edit>...`, each edit one
+//! of (sheet names as they are at that point; `|` separates):
+//! `insert-rows|Sheet|at|count`, `delete-rows|Sheet|at|count`,
+//! `insert-cols|Sheet|at|count`, `delete-cols|Sheet|at|count`,
+//! `hide-rows|Sheet|first|last`, `hide-cols|Sheet|first|last`,
+//! `add-sheet|before-index`, `delete-sheet|Sheet`, `rename|Sheet|New`,
+//! `move|Sheet|to-index`.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use fs_calc::Axis;
+use fs_core::structure::{AddSheet, DeleteSheet, HideLines, MoveSheet, RenameSheet, ShiftLines};
+use fs_core::{Command, History, Workbook};
+
+fn sheet_index(wb: &Workbook, name: &str) -> Result<u32, String> {
+    wb.engine()
+        .sheet_names()
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .and_then(|i| u32::try_from(i).ok())
+        .ok_or_else(|| format!("no sheet named {name}"))
+}
+
+fn number(text: Option<&&str>) -> Result<u32, String> {
+    let text = text.ok_or("a number is missing")?;
+    text.parse().map_err(|_| format!("{text} is no number"))
+}
+
+fn command(wb: &Workbook, edit: &str) -> Result<Box<dyn Command>, String> {
+    let parts: Vec<&str> = edit.split('|').collect();
+    let sheet = || sheet_index(wb, parts.get(1).copied().unwrap_or_default());
+    let axis = |what: &str| {
+        if what.ends_with("rows") {
+            Axis::Rows
+        } else {
+            Axis::Cols
+        }
+    };
+    let kind = parts.first().copied().unwrap_or_default();
+    Ok(match kind {
+        "insert-rows" | "insert-cols" => Box::new(ShiftLines::insert(
+            wb,
+            sheet()?,
+            axis(kind),
+            number(parts.get(2))?,
+            number(parts.get(3))?,
+        )),
+        "delete-rows" | "delete-cols" => Box::new(ShiftLines::delete(
+            wb,
+            sheet()?,
+            axis(kind),
+            number(parts.get(2))?,
+            number(parts.get(3))?,
+        )),
+        "hide-rows" | "hide-cols" => Box::new(HideLines::new(
+            sheet()?,
+            axis(kind),
+            vec![(number(parts.get(2))?, number(parts.get(3))?)],
+            true,
+        )),
+        "add-sheet" => Box::new(AddSheet::new(wb, number(parts.get(1))?)),
+        "delete-sheet" => Box::new(DeleteSheet::new(wb, sheet()?)),
+        "rename" => Box::new(RenameSheet::new(
+            wb,
+            sheet()?,
+            parts.get(2).ok_or("the new name is missing")?.to_string(),
+        )),
+        "move" => Box::new(MoveSheet::new(wb, sheet()?, number(parts.get(2))?)),
+        other => return Err(format!("unknown edit {other}")),
+    })
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, output, edits @ ..] = args.as_slice() else {
+        return Err("usage: structure_edits <in.xlsx> <out.xlsx> <edit>...".to_owned());
+    };
+    let (input, output) = (PathBuf::from(input), PathBuf::from(output));
+    let opened = fs_io::open_with(&input, fs_io::KeepParts::InMemory, &mut |_| {})?;
+    for note in &opened.notes {
+        println!("note: {note}");
+    }
+    let mut wb = Workbook::from_engine(Box::new(opened.engine));
+    let mut history = History::new();
+    for edit in edits {
+        let command = command(&wb, edit)?;
+        history
+            .run(&mut wb, command)
+            .map_err(|e| format!("{edit}: {e}"))?;
+        println!("{edit}: done");
+    }
+    wb.recalculate();
+    let export = fs_io::exporter(fs_io::FileFormat::Xlsx, 0);
+    let exported = export(wb.engine())?;
+    fs_io::write_file(
+        &output,
+        fs_io::FileFormat::Xlsx,
+        exported,
+        Some(&opened.kept),
+        None,
+    )?;
+    println!("saved {}", output.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}

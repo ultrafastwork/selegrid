@@ -52,6 +52,13 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   <folder>` then `excel-clipboard.ps1 paste <folder> -AsIs`; and Excel's copy read by our reader,
   `./scripts/excel-clipboard.ps1 dump <folder> -Run "& '<target>\debug\examples\clipboard_live.exe' get <folder>"`
   (build the example first).
+- Sheets and structure (M6): what inserting and deleting rows and columns, hiding, adding and deleting sheets, their
+  undo, and a worst-case Find cost on a 1,000,000-row sheet, by part (UI thread vs worker):
+  `cargo test -p fs-app --profile dev-release -- --ignored --nocapture structure_cost`.
+  Against Excel: `./scripts/excel-structure.ps1 original.xlsx <out-folder> 'insert-rows|Sheet1|5|2' 'delete-cols|Data|3|1'
+  'add-sheet|1' 'delete-sheet|Old' 'rename|A|B' 'move|Data|0' 'hide-rows|Sheet1|4|6'` makes the same edits in Excel
+  (COM) and in ours (`cargo run -p fs-core --example structure_edits`), checks ours opens without repairs and compares
+  every cell. Excel refuses edits through a PivotTable, and COM silently doesn't move a hidden sheet.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

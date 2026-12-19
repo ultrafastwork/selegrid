@@ -276,3 +276,38 @@ fn a_deleted_sheet_takes_its_parts() {
     assert!(table_sheet.contains("<f>SUM(#REF!)</f>"), "{table_sheet}");
     assert!(table_sheet.contains("<tableParts"), "{table_sheet}");
 }
+
+/// Formulas moved by an insertion keep the text the file gave them (Excel's
+/// parentheses), on their own sheet and on others pointing at it, as Excel
+/// writes them.
+#[test]
+fn moved_formulas_keep_their_text() {
+    let mut wb = Workbook::new();
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Data"));
+        for row in 1..5u32 {
+            ok(ws.write(row, 1, f64::from(row)));
+            ok(ws.write_formula(row, 5, format!("=(7*14)+B{}", row + 1).as_str()));
+        }
+    }
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Other"));
+        ok(ws.write_formula(0, 0, "=(2*3)+Data!F3"));
+    }
+    let dir = out_dir();
+    let path = dir.join("moved-formulas.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+    let mut opened = open(&path);
+    ok(opened
+        .engine
+        .shift_lines(0, LineShift::insert(Axis::Cols, 3, 2)));
+    let saved = dir.join("moved-formulas.saved.xlsx");
+    save(&mut opened, &saved);
+    let mut package = Package::read(&saved);
+    let data = package.text("xl/worksheets/sheet1.xml");
+    assert!(data.contains("<f>(7*14)+B3</f>"), "{data}");
+    let other = package.text("xl/worksheets/sheet2.xml");
+    assert!(other.contains("<f>(2*3)+Data!H3</f>"), "{other}");
+}
