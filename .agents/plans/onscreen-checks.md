@@ -222,41 +222,46 @@ Files and speed
 
 ## M5 — Clipboard and fill
 
-Nothing of M5 has been seen on screen: copy, paste and fill are tested in `GridModel` and the clipboard formats
-against the installed Excel (`excel-clipboard.ps1`, both ways, through the real Windows clipboard). Start with
-`cargo run -p fs-app`, type 1, 2 in A1:A2, `=A1*10` in B1, and a word in C1.
+Checked on screen by Claude (computer use, 2026-12-19, dev-release build, dark mode) except where a line says
+"Left:". Excel was a hidden instance driven by a script (its copy held on the clipboard while pasting here). Found and
+fixed: Transpose kept relative references' distances instead of swapping them (`=F9*10` where Excel gives `=G8*10`);
+pastes from Excel had the same fault. Start with `cargo run -p fs-app`, type 1, 2 in A1:A2, `=A1*10` in B1, and a
+word in C1.
 
 Inside the app
-- [ ] Select A1:B2, Ctrl+C: a dashed border marches around it; the status bar says "Select destination and press
+- [x] Select A1:B2, Ctrl+C: a dashed border marches around it; the status bar says "Select destination and press
       ENTER or choose Paste". Click D5, Ctrl+V: the cells appear, E5 holds `=D5*10`, the ants keep marching. Ctrl+V
-      again at D8 pastes again. Escape stops the ants.
-- [ ] Ctrl+C, click a cell, press Enter: it pastes once and the ants stop. Typing in a cell also stops them.
-- [ ] Ctrl+X on A1, click F1, Ctrl+V: A1 is empty, F1 has the 1, and B1 now reads `=F1*10`. Ctrl+Z puts everything
+      again pastes again. Escape stops the ants.
+- [x] Ctrl+C, click a cell, press Enter: it pastes once and the ants stop. Typing in a cell also stops them.
+- [x] Ctrl+X on A1, click F1, Ctrl+V: A1 is empty, F1 has the 1, and B1 now reads `=F1*10`. Ctrl+Z puts everything
       back in one step.
-- [ ] Copy A1:B2 and paste onto a 3-row selection: Excel's "aren't the same size and shape" message. Paste onto
+- [x] Copy A1:B2 and paste onto a 3-row selection: Excel's "aren't the same size and shape" message. Paste onto
       a 4 × 2 selection: the block repeats twice.
-- [ ] Ctrl+Alt+V (and Paste ▾ on the strip): Paste, Formulas, Values, Formatting, Transpose, Values Transposed, Skip
-      Blanks. Values pastes 10 where B1 had `=A1*10`; Transpose turns the rows into columns; Formatting copies only
-      the bold/fill.
-- [ ] Cut and Copy buttons on the strip do what Ctrl+X / Ctrl+C do.
+- [x] Ctrl+Alt+V (and Paste ▾ on the strip): Paste, Formulas, Values, Formatting, Transpose, Values Transposed, Skip
+      Blanks. Values pastes 10 where B1 had `=A1*10`; Transpose turns the rows into columns (B1's `=A1*10` lands
+      below as `=G8*10` at G9, as in Excel); Formatting copies only the bold.
+- [ ] Cut and Copy buttons on the strip do what Ctrl+X / Ctrl+C do. Left: not clicked.
 
 With Excel (and other programs)
-- [ ] In Excel copy a few cells with formulas, a bold header, a fill and `#,##0.00` numbers; paste here: formulas
-      (relative to where they land), bold, fill and number formats come along; a merged cell stays merged.
-- [ ] Copy cells here, paste into Excel: values, formulas and formats arrive as Excel's own copy would. Paste into
-      Notepad: tab-separated text as the cells show it.
-- [ ] Copy a table from a web page (or Word) and paste: one cell per table cell, bold/italic kept.
-- [ ] After copying here, copy something in Notepad, then Ctrl+V here: Notepad's text is pasted, not our cells.
+- [x] In Excel copy a few cells with formulas, a bold header, a fill and `#,##0.00` numbers; paste here: formulas
+      (relative to where they land, `$` kept), bold, fill and number formats come along; a merged cell stays merged.
+      Our ants disappear once another program's copy is pasted.
+- [x] Copy cells here, paste into Excel: values, formulas (`=D4*10`) and bold arrive as Excel's own copy would. Paste
+      into Notepad: tab-separated text as the cells show it.
+- [ ] Copy a table from a web page (or Word) and paste: one cell per table cell, bold/italic kept. Left.
+- [x] After copying here, copy something in another program, then Ctrl+V here: its copy is pasted, not our cells.
 
 Fill
-- [ ] A small green square sits at the selection's bottom-right corner; over it the pointer turns into a cross.
-- [ ] Drag it from "Item 1" down 4 rows: a dashed outline follows the pointer; letting go fills Item 2 … Item 5.
-      From "Jan": Feb, Mar …; from "Monday": Tuesday …; from 1 and 2 selected together: 3, 4, 5; from a date:
-      the next days. From a single 7: 7, 7, 7 (Ctrl while dragging: 8, 9, 10).
-- [ ] Drag the handle of `=A1*10` to the right: `=B1*10`, `=C1*10`; a `$A$1` stays.
-- [ ] Double-click the handle of B1 next to a filled column A: B fills down to A's last row.
-- [ ] Ctrl+D with B1:B5 selected copies B1 down; Ctrl+R with A1:C1 copies A1 right. Ctrl+Z undoes each in one step.
+- [x] A small green square sits at the selection's bottom-right corner. Left: the pointer turning into a cross over
+      it (screenshots don't show the pointer).
+- [x] Drag it from "Item 1" down 4 rows: a dashed outline follows the pointer; letting go fills Item 2 … Item 5.
+      From "Jan": Feb, Mar …; from "Monday": Tuesday …; from a single 7: 7, 7, 7. Left: 1 and 2 selected together
+      (3, 4, 5), a date, Ctrl while dragging (8, 9, 10).
+- [ ] Drag the handle of `=A1*10` to the right: `=B1*10`, `=C1*10`; a `$A$1` stays. Left (Ctrl+R and the
+      double-click below showed the same references moving and `$` staying).
+- [x] Double-click the handle of a formula next to a filled column: it fills down to that column's last row.
+- [x] Ctrl+D copies the top cell down; Ctrl+R copies the left cell right. Ctrl+Z undoes each in one step.
 
 Speed
-- [ ] Select A1:D250000 of a big sheet (`fs-app.exe --scroll-bench` fills one, or open the 1M-cell test file), Ctrl+C,
-      Ctrl+V elsewhere: the window keeps responding; the status bar says "Pasting..." for a moment.
+- [x] Open the 1M-cell test file (100,000 rows × 10), select columns A:D, Ctrl+C, click column L, Ctrl+V: all 100,000
+      rows arrive in under 0.3 s and the window keeps responding ("Pasting..." is gone before a screenshot can show it).

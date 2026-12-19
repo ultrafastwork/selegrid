@@ -20,7 +20,7 @@ pub mod style;
 pub mod xlsx;
 
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
-pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1};
+pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format};
 use style::{CellLook, FormatChange, StyleBook};
 

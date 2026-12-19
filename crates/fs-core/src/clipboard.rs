@@ -11,7 +11,7 @@ use std::sync::Arc;
 use fs_calc::style::FormatChange;
 use fs_calc::{
     Block, CalcError, CellArea, CellSnapshot, ForeignBlock, ForeignInput, PasteOptions, PasteWhat,
-    r1c1_to_a1,
+    r1c1_to_a1, r1c1_to_a1_transposed,
 };
 
 use crate::command::Command;
@@ -395,7 +395,12 @@ impl PasteForeign {
                                 wb.set_input(sheet, r, c, value)?;
                             }
                             ForeignInput::Formula { r1c1, .. } => {
-                                wb.set_input(sheet, r, c, &r1c1_to_a1(r1c1, r, c))?;
+                                let a1 = if opts.transpose {
+                                    r1c1_to_a1_transposed(r1c1, r, c)
+                                } else {
+                                    r1c1_to_a1(r1c1, r, c)
+                                };
+                                wb.set_input(sheet, r, c, &a1)?;
                             }
                         }
                     }

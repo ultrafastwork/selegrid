@@ -173,6 +173,17 @@ fn col_text(p: Part, base: u32) -> Option<String> {
 /// at `row`, `col` (1-based): `=SUM($B$2:B3)` in D3. References that fall
 /// off the sheet become `#REF!`, as in Excel.
 pub fn r1c1_to_a1(formula: &str, row: u32, col: u32) -> String {
+    to_a1(formula, row, col, false)
+}
+
+/// [`r1c1_to_a1`] for a cell of a transposed paste: as in Excel, a
+/// reference relative in both row and column swaps its distances
+/// (`R[-1]C[2]` becomes `R[2]C[-1]`); the others are kept.
+pub fn r1c1_to_a1_transposed(formula: &str, row: u32, col: u32) -> String {
+    to_a1(formula, row, col, true)
+}
+
+fn to_a1(formula: &str, row: u32, col: u32, transpose: bool) -> String {
     let b = formula.as_bytes();
     let mut out = String::with_capacity(formula.len() + 8);
     let mut i = 0;
@@ -221,6 +232,12 @@ pub fn r1c1_to_a1(formula: &str, row: u32, col: u32) -> String {
         flush(&mut out, copied, i);
         let mut end = end;
         let text = match (r, cc) {
+            (Some(Part::Rel(dr)), Some(Part::Rel(dc))) if transpose => {
+                match (col_text(Part::Rel(dr), col), row_text(Part::Rel(dc), row)) {
+                    (Some(a), Some(n)) => Some(format!("{a}{n}")),
+                    _ => None,
+                }
+            }
             (Some(r), Some(cc)) => match (col_text(cc, col), row_text(r, row)) {
                 (Some(a), Some(n)) => Some(format!("{a}{n}")),
                 _ => None,
@@ -284,5 +301,10 @@ mod tests {
         assert_eq!(r1c1_to_a1("='R1C1 data'!R1C1", 9, 9), "='R1C1 data'!$A$1");
         assert_eq!(r1c1_to_a1("=Sheet2!RC", 2, 2), "=Sheet2!B2");
         assert_eq!(r1c1_to_a1("=1.5E+3+R1C1", 1, 1), "=1.5E+3+$A$1");
+        // Transposed (Excel: B3 seen from C3 is K9 seen from K10).
+        assert_eq!(
+            r1c1_to_a1_transposed("=RC[-1]+R[2]C[1]+R1C1+SUM(R[-1]C[-1]:R[1]C[-1])", 10, 11),
+            "=K9+M11+$A$1+SUM(J9:L9)"
+        );
     }
 }

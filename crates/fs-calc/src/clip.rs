@@ -462,6 +462,64 @@ pub(crate) fn shift_reference_text(token: &str, rows: i64, cols: i64) -> Option<
     Some(out)
 }
 
+/// Formula `text` of the cell at `from`, rewritten for the cell at `to` of a
+/// transposed paste, as Excel does: a reference with a relative row and
+/// column keeps its distance with rows and columns swapped (`B3` in C3 is
+/// `K9` in K10); a reference with a `$` (and whole rows or columns) points
+/// where it pointed.
+fn transposed_text(text: &str, from: (i64, i64), to: (i64, i64)) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for r in formula_references(text) {
+        if r.start < at || r.end > chars.len() {
+            continue;
+        }
+        let token: String = chars[r.start..r.end].iter().collect();
+        let (prefix, parts) = match token.rfind('!') {
+            Some(i) => token.split_at(i + 1),
+            None => ("", token.as_str()),
+        };
+        let mut new = String::from(prefix);
+        for (i, part) in parts.split(':').enumerate() {
+            if i > 0 {
+                new.push(':');
+            }
+            let relative = relative_corner(part);
+            let moved = match relative {
+                Some((row, col)) => {
+                    let (dr, dc) = (row - from.0, col - from.1);
+                    shift_reference_text(part, to.0 + dc - row, to.1 + dr - col)
+                }
+                None => Some(part.to_owned()),
+            };
+            match moved {
+                Some(m) => new.push_str(&m),
+                None => {
+                    new = "#REF!".to_owned();
+                    break;
+                }
+            }
+        }
+        out.extend(&chars[at..r.start]);
+        out.push_str(&new);
+        at = r.end;
+    }
+    out.extend(&chars[at.min(chars.len())..]);
+    out
+}
+
+/// The row and column of a cell reference without `$` (`B3`), else `None`.
+fn relative_corner(part: &str) -> Option<(i64, i64)> {
+    let letters = part.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let digits = part.get(letters..)?;
+    if letters == 0 || digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let col = column_number(part.get(..letters)?)?;
+    Some((digits.parse().ok()?, i64::from(col)))
+}
+
 /// `A` → 1, `XFD` → 16384 (any case); `None` past the sheet.
 fn column_number(letters: &str) -> Option<u32> {
     let mut n: u32 = 0;
@@ -728,6 +786,33 @@ impl IronCalcEngine {
         Err(format!("={}", to_english_string(&formula.node, &context)))
     }
 
+    /// A copied formula's text for cell `to` of a transposed paste, or
+    /// `None` when the cell holds no formula.
+    fn transposed_formula(&self, block: &Block, copied: &Copied, to: (i32, i32)) -> Option<String> {
+        let formula = block.formulas.get(&copied.cell.get_formula()?)?;
+        let name = self
+            .model
+            .workbook
+            .worksheet(block.sheet)
+            .map(|ws| ws.get_name())
+            .unwrap_or_default();
+        let from = (
+            i64::from(block.area.top + copied.row),
+            i64::from(block.area.left + copied.col),
+        );
+        let context = CellReferenceRC {
+            sheet: name,
+            row: i32::try_from(from.0).ok()?,
+            column: i32::try_from(from.1).ok()?,
+        };
+        let text = format!("={}", to_english_string(&formula.node, &context));
+        Some(transposed_text(
+            &text,
+            from,
+            (i64::from(to.0), i64::from(to.1)),
+        ))
+    }
+
     /// Pastes `block` into `area`, its top-left corner at `anchor` and
     /// repeated every block size in both directions (so `anchor` may lie
     /// outside `area`: a fill upwards).
@@ -829,6 +914,11 @@ impl IronCalcEngine {
                 Some(cell) => cell,
                 None => return Ok(()),
             }
+        } else if options.transpose
+            && let Some(text) = self.transposed_formula(block, copied, (r, c))
+        {
+            texts.push(((r, c), text, style));
+            return Ok(());
         } else {
             match self.formula_at(sheet, block, copied, (r, c), reuse) {
                 Ok(mut cell) => {
@@ -1304,10 +1394,27 @@ mod tests {
             ..PasteOptions::default()
         };
         ok(e.paste_block(0, area(10, 1, 11, 1), 10, 1, &block, options));
+        // A1 seen from B2 is one up and left: still so from A10.
         assert_eq!(content(&e, 10, 1), "=#REF!*2+$A$1");
         assert_eq!(content(&e, 11, 1), "hello");
         e.evaluate();
         assert_eq!(shown(&e, 2, 2), "9");
+    }
+
+    #[test]
+    fn transposing_swaps_relative_references_like_excel() {
+        // Excel's answers (Paste Special > Transpose of C3:C4 at K10).
+        let mut e = engine();
+        set(&mut e, 3, 3, "=B3+$B3+B$3+$B$3+SUM(B2:B4)+D5");
+        set(&mut e, 4, 3, "=SUM(B2:D2)");
+        let block = ok(e.copy_block(0, area(3, 3, 4, 3), false));
+        let options = PasteOptions {
+            transpose: true,
+            ..PasteOptions::default()
+        };
+        ok(e.paste_block(0, area(10, 11, 10, 12), 10, 11, &block, options));
+        assert_eq!(content(&e, 10, 11), "=K9+$B3+B$3+$B$3+SUM(J9:L9)+M11");
+        assert_eq!(content(&e, 10, 12), "=SUM(J9:J11)");
     }
 
     #[test]

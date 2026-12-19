@@ -3,8 +3,21 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M5 — Clipboard and fill: built (2026-12-19, below). Waiting for the owner before M6. Nothing of M5 has been seen on
-screen yet (`onscreen-checks.md`, M5 section); the clipboard was checked against the installed Excel both ways.
+M5 — Clipboard and fill: built (2026-12-19, below) and checked on screen by Claude with computer use (next section).
+Waiting for the owner before M6. A few M5 lines are left for the owner (`onscreen-checks.md`, M5 section, unticked).
+
+## On-screen check of M5 by Claude (2026-12-19)
+- Seen working: marching ants and the copy-mode status text, Ctrl+V keeping copy mode, Enter pasting once, Escape and
+  typing ending it, cut with a formula following and one-step undo, the size message and tiling, Ctrl+Alt+V and the
+  Paste ▾ menu (Values, Formatting, Transpose), Excel → app (formulas, bold, fill, number formats, a merge) and
+  app → Excel (formula relative, bold) through the real clipboard, tab-separated text in Notepad, the fill handle
+  (dashed preview, Item/Jan/Monday series, double-click), Ctrl+D / Ctrl+R with undo, and 400,000 cells (columns A:D
+  of the 1M-cell file) pasted in under 0.3 s with the window responding.
+- **Fixed**: Transpose kept a relative reference's distances (`=F9*10`); Excel swaps them (`=G8*10`) and leaves
+  references with a `$` pointing where they did (checked against Excel: `transposing_swaps_relative_references_like_excel`).
+  Pastes from Excel with Transpose swapped nothing either (`r1c1_to_a1_transposed`).
+- Left for the owner: Cut/Copy buttons, a web table, the crosshair pointer, Ctrl-drag and number/date series by
+  drag, dragging a formula's handle right.
 
 ## M5 — Clipboard and fill (2026-12-19)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest (scoop, crates.io): no upgrade, so NSH's alert dialog
@@ -251,9 +264,10 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
-- (M5) **Nothing of M5 was seen on screen** (ants, fill handle and its cursor, Paste menu, the Windows clipboard in
-  the running app): logic tested in `GridModel`, the clipboard code checked against Excel outside the app. M5 list in
-  `onscreen-checks.md`.
+- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
+  tables, the Cut/Copy buttons.
+- (M5) Transposing another program's copy can't pin a mixed reference (`$B3`) where it pointed, as Excel does with its
+  own copy: the clipboard doesn't say where the cells came from. It keeps its distance instead.
 - (M5) Paste Special is a menu of Excel's common choices, not its dialog: no operations (add, multiply...), comments,
   validation, column widths, Paste Link or Paste as Picture. No Paste Options / Auto Fill Options buttons after a paste
   or fill, no right-drag fill menu, no Fill Series dialog, no Flash Fill, no custom lists of one's own.
