@@ -1,0 +1,2 @@
+# Clipboard captures from Excel: keep their bytes (CRLF, offsets).
+crates/fs-io/tests/clipboard/** -text

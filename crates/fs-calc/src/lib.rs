@@ -13,12 +13,14 @@ use std::io;
 use std::sync::Arc;
 
 pub mod clip;
+pub mod foreign;
 mod formats;
 pub mod style;
 #[doc(hidden)]
 pub mod xlsx;
 
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
+pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1};
 pub use formats::{Shown, is_date_format};
 use style::{CellLook, FormatChange, StyleBook};
 
@@ -305,6 +307,11 @@ pub trait Engine: Send {
 
     /// Takes away every cell of `area`: values, formulas and formats.
     fn clear_block(&mut self, _sheet: u32, _area: CellArea) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Empties every cell of `area`, keeping the formats.
+    fn clear_values(&mut self, _sheet: u32, _area: CellArea) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
@@ -1260,6 +1267,10 @@ impl Engine for IronCalcEngine {
 
     fn clear_block(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
         self.clear_cells(sheet, area)
+    }
+
+    fn clear_values(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+        self.clear_contents(sheet, area)
     }
 
     fn paste_block(

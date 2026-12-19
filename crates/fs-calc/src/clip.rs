@@ -674,7 +674,7 @@ impl IronCalcEngine {
     }
 
     /// Empties the cells of `area`, keeping their formats.
-    fn clear_contents(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
+    pub(crate) fn clear_contents(&mut self, sheet: u32, area: CellArea) -> Result<(), CalcError> {
         let filled: Vec<(i32, i32, i32)> = self
             .cells_of(sheet, area)?
             .into_iter()

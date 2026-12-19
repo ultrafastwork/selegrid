@@ -5,6 +5,7 @@
 //! Everything here is blocking: the app calls it from a worker thread.
 //! Panics in the engine or here become errors, never a crash.
 
+pub mod clipboard;
 pub mod csv;
 pub mod keep;
 pub mod recent;

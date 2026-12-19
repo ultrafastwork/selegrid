@@ -5,9 +5,14 @@
 //! big), repeated when the target is a multiple of it, as Excel does. A cut
 //! moves cells ([`MoveCells`]): formulas that pointed at them follow.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use fs_calc::{Block, CalcError, CellArea, CellSnapshot, PasteOptions, PasteWhat};
+use fs_calc::style::FormatChange;
+use fs_calc::{
+    Block, CalcError, CellArea, CellSnapshot, ForeignBlock, ForeignInput, PasteOptions, PasteWhat,
+    r1c1_to_a1,
+};
 
 use crate::command::Command;
 use crate::selection::CellRange;
@@ -285,6 +290,187 @@ impl Command for PasteCells {
     }
 }
 
+/// Pastes cells from another program (Excel, a web page, text): typed in
+/// as a person would type them, with their formats. One undo step.
+#[derive(Debug)]
+pub struct PasteForeign {
+    sheet: u32,
+    block: Arc<ForeignBlock>,
+    target: CellArea,
+    options: PasteOptions,
+    /// Paste Special › Formats: only the formats.
+    formats_only: bool,
+    before: Option<Before>,
+}
+
+impl PasteForeign {
+    /// Pastes `block` over `target` (from [`paste_area`] with the block's
+    /// size, swapped when transposing).
+    pub fn new(
+        sheet: u32,
+        block: Arc<ForeignBlock>,
+        target: CellRange,
+        options: PasteOptions,
+        formats_only: bool,
+    ) -> Self {
+        Self {
+            sheet,
+            block,
+            target: area(&target),
+            options,
+            formats_only,
+            before: None,
+        }
+    }
+
+    /// Where it pastes.
+    pub fn target(&self) -> CellRange {
+        range(&self.target)
+    }
+
+    fn write(&self, wb: &mut Workbook) -> Result<(), CalcError> {
+        let sheet = self.sheet;
+        let t = self.target;
+        let opts = self.options;
+        let all = !self.formats_only && opts.what == PasteWhat::All;
+        let formats = all || self.formats_only;
+        if formats && !opts.skip_blanks {
+            wb.engine_mut().unmerge(sheet, t)?;
+        }
+        if !opts.skip_blanks {
+            if all {
+                wb.engine_mut().clear_block(sheet, t)?;
+            } else if self.formats_only {
+                for (r, c, s) in wb.engine().existing_cells(sheet, t)? {
+                    let plain = wb.engine_mut().style_with(s, &FormatChange::Clear)?;
+                    if plain != s {
+                        wb.engine_mut().set_style_index(sheet, r, c, plain)?;
+                    }
+                }
+            } else {
+                wb.engine_mut().clear_values(sheet, t)?;
+            }
+        }
+        let b = &self.block;
+        let (h, w) = if opts.transpose {
+            (b.cols, b.rows)
+        } else {
+            (b.rows, b.cols)
+        };
+        let (h, w) = (h.max(1), w.max(1));
+        let mut styles: HashMap<(u32, usize), u32> = HashMap::new();
+        let mut top = t.top;
+        while top <= t.bottom {
+            let mut left = t.left;
+            while left <= t.right {
+                for cell in &b.cells {
+                    let (dr, dc) = if opts.transpose {
+                        (cell.col, cell.row)
+                    } else {
+                        (cell.row, cell.col)
+                    };
+                    let (r, c) = (top + dr, left + dc);
+                    if r > t.bottom || c > t.right {
+                        continue;
+                    }
+                    if opts.skip_blanks && cell.input == ForeignInput::None {
+                        continue;
+                    }
+                    if !self.formats_only {
+                        match &cell.input {
+                            ForeignInput::None => {}
+                            ForeignInput::Typed(text) => wb.set_input(sheet, r, c, text)?,
+                            ForeignInput::Formula { value, .. }
+                                if opts.what == PasteWhat::Values =>
+                            {
+                                wb.set_input(sheet, r, c, value)?;
+                            }
+                            ForeignInput::Formula { r1c1, .. } => {
+                                wb.set_input(sheet, r, c, &r1c1_to_a1(r1c1, r, c))?;
+                            }
+                        }
+                    }
+                    let Some(look) = cell.look.filter(|_| formats) else {
+                        continue;
+                    };
+                    let base = wb.engine().style_index(sheet, r, c);
+                    let style = match styles.get(&(base, look)) {
+                        Some(&s) => s,
+                        None => {
+                            let mut s = base;
+                            for change in b.looks.get(look).into_iter().flatten() {
+                                s = wb.engine_mut().style_with(s, change)?;
+                            }
+                            styles.insert((base, look), s);
+                            s
+                        }
+                    };
+                    if style != base {
+                        wb.engine_mut().set_style_index(sheet, r, c, style)?;
+                    }
+                }
+                if formats {
+                    for m in &b.merges {
+                        let (mt, ml, mb, mr) = if opts.transpose {
+                            (m.left, m.top, m.right, m.bottom)
+                        } else {
+                            (m.top, m.left, m.bottom, m.right)
+                        };
+                        let at = CellArea {
+                            top: top + mt,
+                            left: left + ml,
+                            bottom: top + mb,
+                            right: left + mr,
+                        };
+                        if at.bottom <= t.bottom && at.right <= t.right {
+                            wb.engine_mut().merge(sheet, at)?;
+                        }
+                    }
+                }
+                left = match left.checked_add(w) {
+                    Some(l) => l,
+                    None => break,
+                };
+            }
+            top = match top.checked_add(h) {
+                Some(t) => t,
+                None => break,
+            };
+        }
+        wb.mark_dirty();
+        Ok(())
+    }
+}
+
+impl Command for PasteForeign {
+    fn label(&self) -> &'static str {
+        if self.formats_only || self.options != PasteOptions::default() {
+            "Paste Special"
+        } else {
+            "Paste"
+        }
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        let before = Before::take(wb, self.sheet, &[self.target])?;
+        if let Err(err) = self.write(wb) {
+            if let Err(back) = before.put_back(wb, self.sheet) {
+                log::error!("could not take back a failed paste: {back}");
+            }
+            return Err(err);
+        }
+        self.before = Some(before);
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        match &self.before {
+            Some(before) => before.put_back(wb, self.sheet),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Moves cut cells (Ctrl+X, then Ctrl+V): the cells go to the target and
 /// formulas pointing at them follow; the cells cut are left empty.
 #[derive(Debug)]
@@ -522,6 +708,97 @@ mod tests {
         assert_eq!(history.undo(&mut wb), Ok(true));
         assert!(!wb.merges(0).contains(&r((4, 2), (4, 4))));
         assert!(wb.merges(0).contains(&r((1, 1), (1, 3))));
+    }
+
+    fn code(wb: &Workbook, row: u32, col: u32) -> String {
+        let s = wb.engine().style_index(0, row, col);
+        wb.engine().style_look(s).number_format_code
+    }
+
+    fn paste_foreign(
+        wb: &mut Workbook,
+        history: &mut History,
+        block: ForeignBlock,
+        at: (u32, u32),
+    ) {
+        let target = paste_area(block.rows, block.cols, &r(at, at), false)
+            .unwrap_or_else(|e| panic!("{}", e.message()));
+        let cmd = PasteForeign::new(0, Arc::new(block), target, PasteOptions::default(), false);
+        history
+            .run(wb, Box::new(cmd))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn pastes_from_excel_and_undoes() {
+        let mut wb = wb();
+        let mut history = History::new();
+        set(&mut wb, 7, 2, "under the merge");
+        let xml = include_str!("../../fs-io/tests/clipboard/excel/xmlss.xml");
+        let block = fs_io::clipboard::read_xml(xml).unwrap_or_default();
+        paste_foreign(&mut wb, &mut history, block, (2, 2));
+        assert_eq!(content(&wb, 2, 2), "Name");
+        assert_eq!(content(&wb, 3, 3), "1234.5");
+        assert_eq!(code(&wb, 3, 3), "#,##0.00");
+        assert_eq!(content(&wb, 3, 4), "=DATE(2026,1,31)");
+        assert_eq!(code(&wb, 3, 4), "m/d/yyyy");
+        assert_eq!(content(&wb, 3, 5), "=C3*2");
+        assert_eq!(content(&wb, 4, 5), "=SUM($B$2:C4)");
+        assert_eq!(content(&wb, 4, 2), "Line one\nline two");
+        assert_eq!(content(&wb, 5, 4), "'007");
+        assert_eq!(content(&wb, 5, 3), "TRUE");
+        assert_eq!(content(&wb, 6, 2), "Merged title");
+        assert!(wb.merges(0).contains(&r((6, 2), (6, 4))));
+        let bold = wb.engine().style_look(wb.engine().style_index(0, 2, 2));
+        assert!(bold.font.bold);
+        assert_eq!(bold.fill, Some(0xFFFF00));
+        assert_eq!(history.undo(&mut wb), Ok(true));
+        assert_eq!(content(&wb, 2, 2), "");
+        assert_eq!(content(&wb, 7, 2), "under the merge");
+        assert!(!wb.merges(0).contains(&r((6, 2), (6, 4))));
+    }
+
+    #[test]
+    fn our_copies_read_back_through_every_format() {
+        let mut wb = wb();
+        set(&mut wb, 1, 1, "2");
+        set(&mut wb, 1, 2, "=A1*3");
+        set(&mut wb, 2, 1, "two\nlines");
+        set(&mut wb, 2, 2, "25%");
+        set(&mut wb, 3, 1, "'007");
+        set(&mut wb, 3, 2, "1/31/2026");
+        wb.recalculate();
+        let block = copy(&wb, r((1, 1), (3, 2)));
+        let data = wb
+            .engine()
+            .block_data(&block)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let formats = fs_io::clipboard::write_all(&data);
+        let mut history = History::new();
+        // XML Spreadsheet keeps formulas.
+        let xml = formats.xml.as_deref().unwrap_or("");
+        let back = fs_io::clipboard::read_xml(xml).unwrap_or_default();
+        paste_foreign(&mut wb, &mut history, back, (11, 3));
+        assert_eq!(content(&wb, 11, 4), "=C11*3");
+        assert_eq!(content(&wb, 12, 3), "two\nlines");
+        assert_eq!(content(&wb, 12, 4), "0.25");
+        assert_eq!(code(&wb, 12, 4), "0%");
+        assert_eq!(content(&wb, 13, 3), "'007");
+        assert_eq!(code(&wb, 13, 4), code(&wb, 3, 2));
+        // HTML carries values and formats.
+        let html = formats.html.as_deref().unwrap_or("");
+        let back = fs_io::clipboard::read_html(html).unwrap_or_default();
+        paste_foreign(&mut wb, &mut history, back, (21, 3));
+        assert_eq!(content(&wb, 21, 4), "6");
+        assert_eq!(content(&wb, 22, 3), "two\nlines");
+        assert_eq!(code(&wb, 22, 4), "0%");
+        // Text: what the cells show.
+        let back = fs_io::clipboard::read_text(&formats.text);
+        assert_eq!((back.rows, back.cols), (3, 2));
+        paste_foreign(&mut wb, &mut history, back, (31, 3));
+        assert_eq!(content(&wb, 31, 4), "6");
+        assert_eq!(content(&wb, 32, 3), "two\nlines");
+        assert_eq!(content(&wb, 32, 4), "0.25");
     }
 
     #[test]
