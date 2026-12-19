@@ -159,8 +159,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M3 pass) **Saving needs a copy of the workbook** while it writes (that is what lets input go on): the 50.6 MB
   file is 700 MB open and peaks at 1.5 GB while saving. A copy-on-write store would avoid it; not worth it yet.
 - (M3 pass) Small files save in 50–110 ms, of which our work is 10–15 ms; the rest is creating, flushing
-  (`sync_all`) and renaming the file, and varies with the disk. Dropping the flush would save most of it but a power
-  cut right after saving could then leave a broken file. Kept the flush (the owner's call). Small files open in
+  (`sync_all`) and renaming the file, and varies with the disk. Saving runs on a worker, so no one waits for it.
+  Small files open in
   10–50 ms (our reader starts threads and runs IronCalc's importer twice: 3–11 ms vs IronCalc's 1–8 ms).
 - (M3 pass) An AutoRecover copy is built in memory (the 212 MB picture workbook: 212 MB for a moment every 10
   minutes while it has unsaved changes). Could stream into the recovery folder instead.
@@ -282,6 +282,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M3 pass: Excel cell-by-cell compare of the 50.6 MB file (`excel-compare.ps1`, row blocks) | 11,280,000 cells, same; 457 s |
 | 2026-12-19 | Cold start to first frame, dev-release, after the M3 pass vs before it, alternating, 7 runs each | median 272 ms vs 266 ms (target < 500 ms) |
 | 2026-12-19 | M2 recalc, 10,000 dependents, after the M3 pass | median 4.4 ms (target 100 ms) |
+| 2026-12-19 | M3 pass, `fs-app.exe big-50mb.xlsx`: launch to the title showing the file, 5 runs (target < 5 s) | 2.99–3.31 s, peak 776–787 MB |
+| 2026-12-19 | M3 pass, while `fs-app` has the file open: write-open / read-open / Excel | refused / allowed / opens read-only |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -336,6 +338,10 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
   can read it and replace it, not write to it (Excel opens it read-only). Saving copies the kept parts from it. A
   file someone has open for writing is opened anyway, with its parts in memory.
 - (M3 pass) The status bar's "Opening x (n%)" counts the whole open now (reading the file is the first 5%).
+- (M3 pass, owner asked Claude to decide) **Saves keep flushing the file to disk** (`sync_all`) before it replaces the
+  old one. It costs 5–60 ms on small files, on a worker thread (input never waits for it); without it a power cut
+  or crash right after saving can leave an empty or broken file in place of the old one, which breaks the rule that
+  saving never loses content. Excel flushes too.
 
 ## Open questions for the owner
 None open. Answers (2026-12-19):

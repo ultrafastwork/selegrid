@@ -148,6 +148,7 @@ Save, Save As, unsaved changes
 - [ ] (Performance pass) With ig-50mb.xlsx open, type in a cell, Ctrl+S, then keep typing at once: the typing
       shows within about a second while "Saving big-50mb..." stays in the status bar for a second or two more.
 - [ ] (Performance pass) While a workbook is open here, open the same file in Excel: Excel offers it read-only
+      (Claude, by script against the running app: writing refused, reading allowed, Excel opens it read-only)
       (FastSpreadsheet holds it, as Excel does). Close it in Excel; Save here still works, and the picture
       workbook's pictures are all there after saving.
 - [ ] (Performance pass) A formula typed in Excel as `=(7*14)+B12` keeps that text after opening and saving here,
