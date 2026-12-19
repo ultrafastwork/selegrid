@@ -1114,19 +1114,20 @@ impl IronCalcEngine {
     }
 
     /// The formulas outside `area` of `sheet` that point into it, rewritten
-    /// to point where a cut moves it ((`top`, `left`) on the same sheet):
+    /// to point where a cut moves it ((`top`, `left`) on sheet `to_sheet`):
     /// (sheet, row, column, new formula). As in Excel, a range moves only
     /// when it lies wholly inside the area.
     pub(crate) fn references_into(
         &self,
         sheet: u32,
         area: CellArea,
+        to_sheet: u32,
         top: u32,
         left: u32,
     ) -> Vec<(u32, u32, u32, String)> {
         let dr = i64::from(top) - i64::from(area.top);
         let dc = i64::from(left) - i64::from(area.left);
-        if dr == 0 && dc == 0 {
+        if dr == 0 && dc == 0 && to_sheet == sheet {
             return Vec::new();
         }
         let names = self.sheet_names_list();
@@ -1165,7 +1166,13 @@ impl IronCalcEngine {
                 let Ok(text) = self.model.get_localized_cell_content(here, row, col) else {
                     continue;
                 };
-                if let Some(new) = moved_text(&text, here, sheet, &names, &area, dr, dc)
+                let to = (to_sheet != sheet).then(|| {
+                    (
+                        to_sheet,
+                        names.get(to_sheet as usize).map_or("", String::as_str),
+                    )
+                });
+                if let Some(new) = moved_text(&text, here, sheet, &names, &area, (dr, dc), to)
                     && new != text
                 {
                     out.push((here, r, c, new));
@@ -1309,15 +1316,16 @@ fn move_keeps(
 }
 
 /// `text`, a formula in sheet `here`, with the references wholly inside
-/// `area` of sheet `sheet` moved by (`dr`, `dc`).
+/// `area` of sheet `sheet` moved by (`dr`, `dc`), and to sheet `to` (its
+/// index and name) when it is another.
 fn moved_text(
     text: &str,
     here: u32,
     sheet: u32,
     names: &[String],
     area: &CellArea,
-    dr: i64,
-    dc: i64,
+    (dr, dc): (i64, i64),
+    to: Option<(u32, &str)>,
 ) -> Option<String> {
     let refs = formula_references(text);
     if refs.is_empty() {
@@ -1341,9 +1349,21 @@ fn moved_text(
             continue;
         }
         let token: String = chars[r.start..r.end].iter().collect();
-        let Some(shifted) = shift_reference_text(&token, dr, dc) else {
+        let bare = token.rsplit_once('!').map_or(token.as_str(), |(_, b)| b);
+        let Some(mut shifted) = shift_reference_text(bare, dr, dc) else {
             continue;
         };
+        match to {
+            Some((index, _)) if index == here => {}
+            Some((_, name)) => {
+                shifted = format!("{}!{shifted}", crate::structure::quote_sheet(name))
+            }
+            None => {
+                if let Some((prefix, _)) = token.rsplit_once('!') {
+                    shifted = format!("{prefix}!{shifted}");
+                }
+            }
+        }
         out.extend(&chars[at..r.start]);
         out.push_str(&shifted);
         at = r.end;
@@ -1503,7 +1523,7 @@ mod tests {
         set(&mut e, 1, 3, "=$A$1+B1+SUM(A1:B1)+SUM(A1:A2)");
         let cut = area(1, 1, 1, 2);
         let block = ok(e.copy_block(0, cut, false));
-        let refs = e.references_into(0, cut, 5, 1);
+        let refs = e.references_into(0, cut, 0, 5, 1);
         ok(e.clear_block(0, cut));
         ok(e.move_block(0, 5, 1, &block));
         for (s, r, c, text) in refs {

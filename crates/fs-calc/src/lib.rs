@@ -352,11 +352,13 @@ pub trait Engine: Send {
     }
 
     /// The formulas outside `area` that point into it, rewritten for a cut
-    /// that moves it to (`top`, `left`): (sheet, row, column, formula).
+    /// that moves it to (`top`, `left`) of sheet `to_sheet`: (sheet, row,
+    /// column, formula).
     fn references_into(
         &self,
         _sheet: u32,
         _area: CellArea,
+        _to_sheet: u32,
         _top: u32,
         _left: u32,
     ) -> Vec<(u32, u32, u32, String)> {
@@ -461,6 +463,12 @@ pub trait Engine: Send {
 
     fn set_sheet_hidden(&mut self, _sheet: u32, _hidden: bool) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The workbook's defined names: (name, the sheet it belongs to if
+    /// any, what it refers to as A1 text without `=`).
+    fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {
+        Vec::new()
     }
 }
 
@@ -1259,6 +1267,24 @@ impl Engine for IronCalcEngine {
         IronCalcEngine::set_sheet_hidden(self, sheet, hidden)
     }
 
+    fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {
+        let sheets = &self.model.workbook.worksheets;
+        self.model
+            .workbook
+            .defined_names
+            .iter()
+            .map(|n| {
+                let scope = n.sheet_id.and_then(|id| {
+                    sheets
+                        .iter()
+                        .position(|w| w.sheet_id == id)
+                        .and_then(|i| u32::try_from(i).ok())
+                });
+                (n.name.clone(), scope, n.formula.clone())
+            })
+            .collect()
+    }
+
     fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {
         Ok(SaveSnapshot::new(
             &self.model,
@@ -1454,10 +1480,11 @@ impl Engine for IronCalcEngine {
         &self,
         sheet: u32,
         area: CellArea,
+        to_sheet: u32,
         top: u32,
         left: u32,
     ) -> Vec<(u32, u32, u32, String)> {
-        IronCalcEngine::references_into(self, sheet, area, top, left)
+        IronCalcEngine::references_into(self, sheet, area, to_sheet, top, left)
     }
 
     fn block_data(&self, block: &Block) -> Result<BlockData, CalcError> {

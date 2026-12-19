@@ -9,9 +9,11 @@ pub mod clipboard;
 pub mod command;
 pub mod edit;
 pub mod fill;
+pub mod find;
 pub mod format;
 pub mod navigation;
 pub mod selection;
+pub mod structure;
 pub mod workbook;
 
 pub use address::{CellRef, ParseAddressError};

@@ -495,8 +495,11 @@ impl Command for PasteForeign {
 pub struct MoveCells {
     sheet: u32,
     from: CellArea,
+    /// The sheet the cells go to.
+    to_sheet: u32,
     to: (u32, u32),
-    before: Option<Before>,
+    /// What the move wrote over, by sheet.
+    before: Vec<(u32, Before)>,
     /// Formulas elsewhere that pointed into the cut cells: where, as they
     /// were, and as they are after the move.
     followers: Vec<(u32, u32, u32, CellSnapshot, String)>,
@@ -504,13 +507,24 @@ pub struct MoveCells {
 
 impl MoveCells {
     pub fn new(sheet: u32, from: CellRange, to: (u32, u32)) -> Self {
+        Self::between(sheet, from, sheet, to)
+    }
+
+    /// Cut cells of sheet `sheet` pasted on sheet `to_sheet`.
+    pub fn between(sheet: u32, from: CellRange, to_sheet: u32, to: (u32, u32)) -> Self {
         Self {
             sheet,
             from: area(&from),
+            to_sheet,
             to,
-            before: None,
+            before: Vec::new(),
             followers: Vec::new(),
         }
+    }
+
+    /// The sheet the cells go to.
+    pub fn to_sheet(&self) -> u32 {
+        self.to_sheet
     }
 
     fn target(&self) -> CellArea {
@@ -528,15 +542,16 @@ impl MoveCells {
 
     fn write(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         let sheet = self.sheet;
+        let to_sheet = self.to_sheet;
         let target = self.target();
         let block = wb.engine().copy_block(sheet, self.from, false)?;
         let followers: Vec<(u32, u32, u32, String)> = wb
             .engine()
-            .references_into(sheet, self.from, self.to.0, self.to.1)
+            .references_into(sheet, self.from, to_sheet, self.to.0, self.to.1)
             .into_iter()
             // A formula the cells land on is gone anyway.
             .filter(|(s, r, c, _)| {
-                !(*s == sheet
+                !(*s == to_sheet
                     && (target.top..=target.bottom).contains(r)
                     && (target.left..=target.right).contains(c))
             })
@@ -547,10 +562,10 @@ impl MoveCells {
             kept.push((s, r, c, old, text));
         }
         wb.engine_mut().unmerge(sheet, self.from)?;
-        wb.engine_mut().unmerge(sheet, target)?;
+        wb.engine_mut().unmerge(to_sheet, target)?;
         wb.engine_mut().clear_block(sheet, self.from)?;
         wb.engine_mut()
-            .move_block(sheet, self.to.0, self.to.1, &block)?;
+            .move_block(to_sheet, self.to.0, self.to.1, &block)?;
         for m in block.merges() {
             let at = CellArea {
                 top: target.top + m.top,
@@ -558,7 +573,7 @@ impl MoveCells {
                 bottom: target.top + m.bottom,
                 right: target.left + m.right,
             };
-            wb.engine_mut().merge(sheet, at)?;
+            wb.engine_mut().merge(to_sheet, at)?;
         }
         for (s, r, c, _, text) in &kept {
             wb.set_input(*s, *r, *c, text)?;
@@ -580,22 +595,30 @@ impl Command for MoveCells {
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         let target = self.target();
-        let areas = if overlaps(&self.from, &target) {
-            vec![CellArea {
+        let before = if self.to_sheet != self.sheet {
+            vec![
+                (self.sheet, Before::take(wb, self.sheet, &[self.from])?),
+                (self.to_sheet, Before::take(wb, self.to_sheet, &[target])?),
+            ]
+        } else if overlaps(&self.from, &target) {
+            let whole = CellArea {
                 top: self.from.top.min(target.top),
                 left: self.from.left.min(target.left),
                 bottom: self.from.bottom.max(target.bottom),
                 right: self.from.right.max(target.right),
-            }]
+            };
+            vec![(self.sheet, Before::take(wb, self.sheet, &[whole])?)]
         } else {
-            vec![self.from, target]
+            vec![(
+                self.sheet,
+                Before::take(wb, self.sheet, &[self.from, target])?,
+            )]
         };
-        let before = Before::take(wb, self.sheet, &areas)?;
         if let Err(err) = self.write(wb) {
             self.put_back(wb, &before);
             return Err(err);
         }
-        self.before = Some(before);
+        self.before = before;
         Ok(())
     }
 
@@ -603,22 +626,24 @@ impl Command for MoveCells {
         for (s, r, c, old, _) in self.followers.iter().rev() {
             wb.restore(*s, *r, *c, old)?;
         }
-        match &self.before {
-            Some(before) => before.put_back(wb, self.sheet),
-            None => Ok(()),
+        for (sheet, before) in self.before.iter().rev() {
+            before.put_back(wb, *sheet)?;
         }
+        Ok(())
     }
 }
 
 impl MoveCells {
-    fn put_back(&self, wb: &mut Workbook, before: &Before) {
+    fn put_back(&self, wb: &mut Workbook, before: &[(u32, Before)]) {
         for (s, r, c, old, _) in self.followers.iter().rev() {
             if let Err(err) = wb.restore(*s, *r, *c, old) {
                 log::error!("could not put back a formula after a failed move: {err}");
             }
         }
-        if let Err(err) = before.put_back(wb, self.sheet) {
-            log::error!("could not take back a failed move: {err}");
+        for (sheet, before) in before.iter().rev() {
+            if let Err(err) = before.put_back(wb, *sheet) {
+                log::error!("could not take back a failed move: {err}");
+            }
         }
     }
 }

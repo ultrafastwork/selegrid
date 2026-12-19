@@ -249,9 +249,20 @@ pub struct Batch {
     commands: Vec<Box<dyn Command>>,
 }
 
+impl Batch {
+    /// `commands` made and undone as one edit called `label`.
+    pub fn new(label: &'static str, commands: Vec<Box<dyn Command>>) -> Self {
+        Self { label, commands }
+    }
+}
+
 impl Command for Batch {
     fn label(&self) -> &'static str {
         self.label
+    }
+
+    fn cells(&self) -> u64 {
+        self.commands.iter().map(|c| c.cells()).sum()
     }
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
@@ -363,6 +374,14 @@ impl SetCells {
         }
     }
 
+    /// Find and Replace's new contents, one per cell.
+    pub fn replacing(sheet: u32, cells: Vec<(u32, u32)>, inputs: Vec<String>) -> Self {
+        Self {
+            label: "Replace",
+            ..Self::each(sheet, cells, inputs)
+        }
+    }
+
     /// Clears the contents of cells, keeping their format (Delete).
     pub fn clear(sheet: u32, cells: Vec<(u32, u32)>) -> Self {
         Self::same("Clear", sheet, cells, String::new())
@@ -398,6 +417,10 @@ impl SetCells {
 impl Command for SetCells {
     fn label(&self) -> &'static str {
         self.label
+    }
+
+    fn cells(&self) -> u64 {
+        u64::try_from(self.cells.len()).unwrap_or(u64::MAX)
     }
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
