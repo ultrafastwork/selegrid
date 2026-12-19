@@ -44,6 +44,14 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   saving, save time). Our reader and writer vs IronCalc's: `cargo run -p fs-calc --profile dev-release --example
   compare_read -- <files or folders>` (cell by cell) and `--example compare_write`.
   `fs-app.exe <file>` opens a file; `$env:FS_AUTOSAVE_SECONDS='20'` makes AutoRecover check every 20 s.
+- Clipboard and fill (M5): what copy, paste and fill of a 1,000,000-cell block cost, by part (UI thread vs worker):
+  `cargo test -p fs-app --profile dev-release -- --ignored --nocapture clipboard_cost`.
+  With the installed Excel: `cargo run -p fs-io --example clipboard_out -- <folder>` then
+  `./scripts/excel-clipboard.ps1 paste <folder> [-Only xml|html|text]` (our formats pasted into Excel and checked
+  cell by cell); through the app's own Windows clipboard code, `cargo run -p fs-app --example clipboard_live -- put
+  <folder>` then `excel-clipboard.ps1 paste <folder> -AsIs`; and Excel's copy read by our reader,
+  `./scripts/excel-clipboard.ps1 dump <folder> -Run "& '<target>\debug\examples\clipboard_live.exe' get <folder>"`
+  (build the example first).
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

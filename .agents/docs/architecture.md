@@ -154,9 +154,36 @@ As built in M1:
 - The toolbar (`fs-app/src/toolbar.rs`) and shortcuts send `FormatAction`s through the input queue
   (`fs-app/src/formatting.rs`, tested without a window).
 
+## Clipboard and fill (M5)
+
+- **Inside the app** a copy is an engine `Block` (`fs-calc/src/clip.rs`: the cells as IronCalc stores them, formulas
+  in relative R1C1), so pasting gives Excel's relative copy without parsing. `fs-core/src/clipboard.rs`:
+  `PasteCells` (Paste and Paste Special: all / formulas / values, transpose, skip blanks, tiled over a bigger
+  target), `MoveCells` (cut: formulas pointing into the cut cells follow them), `PasteForeign` (another program's
+  cells, typed in as a person would, with their formats), Excel's size rules and refusals (`paste_area`,
+  `PasteRefused`). `fs-core/src/fill.rs`: `FillCells` (fill handle, Ctrl+D/R; Excel's series for numbers, dates,
+  "Item 1", months, weekdays). One undo step each.
+- **Other programs** (`fs-io/src/clipboard`): a copy writes tab-separated text, `HTML Format` and Excel's `XML
+  Spreadsheet` (formulas in R1C1, styles, merges) from a `BlockData` (plain values and looks made on the UI thread,
+  so the formats are built on a worker, side by side); a paste reads XML Spreadsheet first, then an HTML table, then
+  text, into a `ForeignBlock`. Above 1,000,000 cells only text is written.
+- **The Windows clipboard** (`fs-app/src/system_clipboard.rs`, crate `clipboard-win`): NSH's clipboard writes only
+  text and HTML and reads only text. Writes and reads run on worker threads. The clipboard's sequence number after
+  our write tells a later paste whether it still holds our copy (paste the `Block`) or another program's (read it).
+- `fs-app/src/clipboard.rs` (on `GridModel`, tested without a window): copy mode and the marching ants (Escape,
+  typing or any other edit ends it; Enter pastes once), Paste Special, the fill handle (drag, Ctrl, double-click) and
+  Ctrl+D/R. The ants are a dashed outline whose dash offset is an NSH animated value: they march without the scene
+  being built again.
+- **Big edits run on the worker** (a design change in M5): an edit whose `Command::cells()` is over 50,000
+  (`WORKER_CELLS`) — paste, fill, move, and their undo and redo — goes to the recalculation worker inside the
+  `RecalcJob` (`Workbook::start_edit`), which makes it and recalculates. `History::take_undo`/`take_redo` lend the
+  command and `History::finish` puts it back where it belongs. Meanwhile the grid shows what it showed and input
+  waits, as for a long recalculation; the status bar says "Pasting...". `Command` is `Send` for this.
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.
+A command that writes many cells reports it (`Command::cells`) and is made on the worker (above).
 
 ## Threads
 

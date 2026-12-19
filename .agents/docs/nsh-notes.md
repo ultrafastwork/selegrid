@@ -201,6 +201,22 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   canvas. A frame of a big window with one clip per cut-off text (~150) ran at 50 fps; sharing one clip per column
   (`scene.rs`, `cut`) brought it to 60. Keep clips per frame in the single digits.
 
+## Learned while building the clipboard and fill (M5, 0.10.1; not seen on screen yet)
+
+- **Clipboard**: `set_clipboard_item(ClipboardItem { text, html })` and `clipboard_text()` only: no custom formats
+  (Excel's `XML Spreadsheet`), no reading HTML, no sequence number. We use the `clipboard-win` crate on worker
+  threads instead (`fs-app/src/system_clipboard.rs`); opening the clipboard with no owner window works from any
+  thread (checked against Excel with `examples/clipboard_live.rs`).
+- **Animated canvas arguments**: `Painter::line_dash_offset(impl Into<CanvasArg>)` takes `&AnimatedValue`
+  (`CanvasArg: From<&A: Animated>`), so a value animated with
+  `value.keyframes([Keyframe::new(0.0), Keyframe::new(-8.0)], KeyframeTiming::new(500.0).easing(Easing::Linear)
+  .infinite().frame_rate(20.0))` moves dashes without our canvas closure running again (the marching ants).
+  `animated_value(f32)` needs an owner (`Owner::run`); `value.stop()` ends it. Dropping the `AnimationEnd` the
+  call returns doesn't stop it.
+- **Cursors**: `Cursor::Crosshair` for the fill handle (Excel's thin black cross isn't among NSH's cursors).
+- **Ctrl+Alt+V** arrives as `on_key_down` with `modifiers.ctrl && modifiers.alt` and `code == "KeyV"` (AltGr is
+  Ctrl+Alt on Windows, so a layout's AltGr+V lands there too).
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

@@ -3,8 +3,39 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M4 — Formatting: built (2026-12-19, below) and checked on screen by Claude (next section). Waiting for the owner
-before M5. A few M4 lines are left for the owner (`onscreen-checks.md`, M4 section, unticked).
+M5 — Clipboard and fill: built (2026-12-19, below). Waiting for the owner before M6. Nothing of M5 has been seen on
+screen yet (`onscreen-checks.md`, M5 section); the clipboard was checked against the installed Excel both ways.
+
+## M5 — Clipboard and fill (2026-12-19)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest (scoop, crates.io): no upgrade, so NSH's alert dialog
+  still has no text field on Windows and the number format prompt stays our own strip. No new owner notes since the
+  M4 check; the unticked M4 lines are still the owner's.
+- **Engine** (`fs-calc/src/clip.rs`, `foreign.rs`): blocks of cells copied as IronCalc stores them (relative R1C1
+  formulas, so a paste is Excel's relative copy), pasted with Paste Special's options, moved with formulas
+  elsewhere following the cut cells; plain values and looks for other programs (`BlockData`); R1C1 from Excel
+  turned into A1 (`r1c1_to_a1`).
+- **Commands** (`fs-core`): `PasteCells`, `MoveCells`, `PasteForeign`, `FillCells` (Excel's series: numbers with a
+  step, dates, "Item 1", months and weekdays in Excel's spellings and case; single numbers copy, Ctrl makes a
+  series), Excel's paste size rules and messages, merged cells refused like Excel. One undo step each.
+- **Clipboard formats** (`fs-io/src/clipboard`): tab-separated text, `HTML Format` (CSS classes like Excel's,
+  `mso-number-format`, colspan/rowspan merges) and `XML Spreadsheet` (formulas, styles, merges), written and read;
+  Excel's real copy is a fixture (`tests/clipboard/excel`).
+- **App**: Ctrl+C / Ctrl+X / Ctrl+V with marching ants (Escape, typing or another edit ends them; Enter pastes once),
+  Ctrl+Alt+V and a Paste ▾ menu (Paste, Formulas, Values, Formatting, Transpose, Values Transposed, Skip Blanks), Cut
+  / Copy buttons, the fill handle (drag with a dashed preview, Ctrl, double-click) and Ctrl+D / Ctrl+R. The Windows
+  clipboard through `clipboard-win` on worker threads (`system_clipboard.rs`): our copy goes on as text, HTML and
+  XML Spreadsheet; a paste of another program's copy reads XML Spreadsheet, then HTML, then text.
+- **Speed** (the owner's "must not freeze"): pasting 1,000,000 cells from another program took 2.9 s on the UI
+  thread (IronCalc types each cell: 0.6–1.8 µs). Edits over 50,000 cells — pastes, fills, moves and their undo and
+  redo — now run on the recalculation worker with the recalculation after them (`architecture.md` "Clipboard and
+  fill"; a design change). Clipboard text is streamed and the three formats built side by side (3.8 → 1.4 s on
+  the worker). Numbers under Measurements.
+- **Proof**: unit tests (fs-calc copy/paste/move/R1C1, fs-core paste rules, fills and series, worker edits, fs-io
+  formats both ways incl. Excel's own copy, fs-app copy mode, Enter, cut, refusals, foreign and big pastes, fill
+  handle); Excel round trips with `scripts/excel-clipboard.ps1`: our XML Spreadsheet, HTML and text pasted into Excel
+  (13 cells checked: formulas, values as shown, bold, number formats), the same through the app's own clipboard code
+  (`clipboard_live put`, `-AsIs`), and Excel's live copy read by the app's reader (`dump -Run ... get`: 18 cells, the
+  same as Excel's XML Spreadsheet).
 
 ## On-screen check of M4 by Claude (2026-12-19)
 Dark mode, maximized window, dev-release build. Most of the M4 list works as written. Found and fixed:
@@ -220,6 +251,26 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M5) **Nothing of M5 was seen on screen** (ants, fill handle and its cursor, Paste menu, the Windows clipboard in
+  the running app): logic tested in `GridModel`, the clipboard code checked against Excel outside the app. M5 list in
+  `onscreen-checks.md`.
+- (M5) Paste Special is a menu of Excel's common choices, not its dialog: no operations (add, multiply...), comments,
+  validation, column widths, Paste Link or Paste as Picture. No Paste Options / Auto Fill Options buttons after a paste
+  or fill, no right-drag fill menu, no Fill Series dialog, no Flash Fill, no custom lists of one's own.
+- (M5) A cut doesn't move what is kept positionally from the file (data validation, conditional formats, notes,
+  pictures) and doesn't update defined names; formulas on every sheet that point into the cut cells do follow (cutting
+  between sheets waits for sheet tabs, M6).
+- (M5) From other programs: "(5)" stays text (Excel reads -5, IronCalc's typing doesn't); a web table's own font
+  isn't applied (only bold/italic/underline/colors on cells); Excel's richer formats (Biff12: comments, conditional
+  formats, validation) aren't read, only XML Spreadsheet, HTML and text. Pictures and files on the clipboard paste
+  nothing ("nothing on the clipboard to paste"); images are M8.
+- (M5) Copying more than 1,000,000 cells puts only text on the clipboard (HTML and XML Spreadsheet would be about
+  130 MB and take seconds more); pasting it in Excel then types the values (no formulas or formats).
+- (M5) Ctrl+C itself takes about 0.12 s on the UI thread for 1,000,000 cells (the engine's copy of the cells and
+  their values; the clipboard formats are built on a worker).
+- (M5) After an edit that ran on the worker (over 50,000 cells), rows aren't fitted to their text (Excel's auto row
+  height); edits that size rows are small ones.
+- (M5) A fill from a block mixing numbers and texts copies it as it is (Excel runs a series per kind of cell).
 - (M4) **Nothing of M4 was seen on screen** (toolbar, menus, dialogs, drawing of formats): the logic is tested in
   code; M4 list in `onscreen-checks.md`.
 - (M4) No Format Cells dialog (Ctrl+1): custom number codes go through "More Number Formats..." (a text prompt);
@@ -372,6 +423,15 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | Cold start to first frame, dev-release, M4 (target < 500 ms), 7 runs | median 260 ms (251–368) |
 | 2026-12-19 | M4 recalc, 10,000 dependents: engine / through the grid model (target 100 ms) | median 5.1 / 2.2 ms |
 | 2026-12-19 | M4 Excel cell-by-cell compare (`excel-compare.ps1`) of copies saved by the M4 build | all 14 real files (incl. the 212 MB picture workbook), the 1M-cell file and the 50.6 MB file (11,280,000 cells): same; `excel-check.ps1`: all 16 open without repair |
+| 2026-12-19 | M5 copy of 1,000,000 formatted cells (250,000 × 4, `clipboard_cost`), dev-release: UI thread (target < 200 ms) / clipboard formats on a worker | 118–208 ms / 1.4 s (text 9 MB, HTML 56 MB, XML Spreadsheet 77 MB; 3.8 s before streaming the text and building the three side by side) |
+| 2026-12-19 | M5 paste of those 1,000,000 cells inside the app: UI thread / paste and recalculation on the worker / undo on the worker | 0.9 ms / 134 ms / 90 ms (156 ms on the UI thread before edits moved to the worker) |
+| 2026-12-19 | M5 paste of 1,000,000 cells from another program (text): read on a worker / UI thread / paste and recalculation on the worker | 153 ms / 0.35 ms / 1.6 s (2.9 s on the UI thread before); reading them as XML Spreadsheet 2.2 s on a worker |
+| 2026-12-19 | M5 whole column of 250,000 cells: Ctrl+C / Ctrl+V on the UI thread; Ctrl+R over 250,000 × 2 | 50 ms / 0.6 ms / 0.7 ms on the UI thread (the rest on the worker) |
+| 2026-12-19 | M5 IronCalc typing per 100,000 cells: `1250` / `Item 5` / `25%` / `1,250.00` / `$3.75` / `1/31/2026` | 60 / 87 / 143 / 177 / 169 / 175 ms |
+| 2026-12-19 | Cold start to first frame, dev-release, M5 (target < 500 ms), 7 runs | median 219 ms (185–269) |
+| 2026-12-19 | M5 scroll 1,000,000 × 10 formatted, 1200 × 538 pt view: frame gap mean / grid code mean, p95 | wheel 16.8 / 1.11, 1.49; fast 16.7 / 2.65, 3.25; jumps 17.1 / 2.09, 3.31 ms |
+| 2026-12-19 | M5 recalc, 10,000 dependents: engine / through the grid model (target 100 ms) | median 2.4 / 2.3 ms |
+| 2026-12-19 | M5, 50.6 MB file, `measure-open.ps1`: open (target < 5 s) / peak while opening / input waits while saving (target < 1 s) / writing after | 1.99 s / 1.03× / 0.72 s / 1.39 s |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -450,6 +510,18 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - (M4) Format buttons and shortcuts go through the input queue (they wait for a running recalculation, like typing)
   and do nothing while a cell is edited.
 - (M4) The toolbar is a strip of word buttons and native drop-down menus until the ribbon (M10).
+- (M5) **New dependency `clipboard-win`** (fs-app, Windows only): NSH can't write Excel's `XML Spreadsheet` (how
+  formulas travel) or read HTML; the crate is small, maintained and keeps the unsafe Win32 calls out of our code.
+- (M5) **Edits over 50,000 cells run on the recalculation worker** (with their undo and redo), input waiting meanwhile
+  as for a long recalculation: the alternative was freezing the UI for up to 3 s per 1,000,000 cells.
+- (M5) Excel's copy mode: Ctrl+V keeps the ants for another paste, Enter pastes once and ends it, Escape, typing or
+  another edit ends it; a cut pastes once. Paste Special on a cut is refused with a message (Excel greys it out).
+- (M5) A paste prefers our own copy while the clipboard still holds it (sequence number), else reads the clipboard:
+  XML Spreadsheet (formulas), then HTML, then text. Text in our HTML that would read as a number gets Excel's `@`
+  format, so "007" stays "007" in Excel.
+- (M5) Ctrl+Alt+V opens a menu at the pointer with the common Paste Special choices (no dialog until M10's ribbon).
+- (M5) The fill handle answers within 4 pt of the selection's corner; Ctrl while dragging turns one number into a
+  series and anything else into copies, as in Excel.
 ## Open questions for the owner
 None open. Answers (2026-12-19):
 1. Real files: the owner gave `<owner's workbooks folder>` (copy, never edit in place). Done above.
@@ -471,8 +543,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M4.
-2. Apply the owner's notes from the on-screen checks (M4 section, and the older unticked lines).
+1. Wait for the owner after M5.
+2. Apply the owner's notes from the on-screen checks (M5 section first, then the older unticked lines).
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`).
-4. M5 (clipboard and fill) from `.agents/plans/roadmap.md`: paste must carry formats (`FormatCells` with
-   `Formatting::Paste` already repeats a copied block's formats), and Paste Special > Formats uses it.
+4. M6 (sheets and structure) from `.agents/plans/roadmap.md`. Inserting and deleting rows/columns must move what
+   is kept positionally from the file (M3 gap) and what a cut doesn't move yet (M5 gap).
