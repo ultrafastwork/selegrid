@@ -190,9 +190,17 @@ fn open_xlsx(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Opened, String> {
     progress(Progress::Loading(0.0));
-    let engine = IronCalcEngine::read_xlsx(bytes, name, &mut |f| progress(Progress::Loading(f)))
-        .map_err(|e| e.to_string())?;
-    let kept = Kept::read(bytes, source.is_some());
+    // What to keep is read at the same time as the cells.
+    let parts_in_file = source.is_some();
+    let (engine, kept) = std::thread::scope(|scope| {
+        let kept = scope.spawn(|| Kept::read(bytes, parts_in_file));
+        let engine =
+            IronCalcEngine::read_xlsx(bytes, name, &mut |f| progress(Progress::Loading(f)));
+        let kept = kept.join().map_err(|p| panic_message(p.as_ref()));
+        (engine, kept)
+    });
+    let engine = engine.map_err(|e| e.to_string())?;
+    let kept = kept?;
     let sheets = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     let active_sheet = if kept.active_sheet < sheets {
         kept.active_sheet

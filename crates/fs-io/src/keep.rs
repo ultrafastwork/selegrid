@@ -220,6 +220,129 @@ fn read_text<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, path: &str) -> Op
     Some(text.trim_start_matches('\u{feff}').to_owned())
 }
 
+/// Read from a big part this much at a time.
+const CHUNK: usize = 1 << 20;
+
+/// Sheet `path`'s XML with the rows left out (an empty `<sheetData>`), and
+/// whether any row is in an outline. Read a piece at a time: the rows are
+/// nearly all of a big sheet, which needn't be in memory at once.
+fn sheet_without_rows<R: Read + std::io::Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &str,
+) -> Option<(String, bool)> {
+    const OUTLINE: &[u8] = b"outlineLevel=";
+    let mut file = zip.by_name(path).ok()?;
+    let mut chunk = vec![0u8; CHUNK];
+    // Adds the next piece to `buf`; false at the end.
+    let mut more = |buf: &mut Vec<u8>| -> Option<bool> {
+        let n = file.read(&mut chunk).ok()?;
+        buf.extend_from_slice(&chunk[..n]);
+        Some(n > 0)
+    };
+    let mut buf = Vec::new();
+    // Up to the end of the `<sheetData …>` tag.
+    let (head_end, close) = loop {
+        if let Some((lt, prefix)) = find_sheet_data(&buf)
+            && let Some(gt) = memchr::memchr(b'>', &buf[lt..])
+        {
+            let gt = lt + gt;
+            if buf[gt - 1] == b'/' {
+                // No rows.
+                while more(&mut buf)? {}
+                return Some((utf8_text(buf)?, false));
+            }
+            break (gt + 1, [b"</".as_slice(), &prefix, b"sheetData"].concat());
+        }
+        if !more(&mut buf)? {
+            // No `<sheetData>` at all.
+            return Some((utf8_text(buf)?, false));
+        }
+    };
+    let mut rows = buf.split_off(head_end);
+    let mut head = buf;
+    // The rows, until `</sheetData`; only a short overlap stays between
+    // pieces, for a name split across them.
+    let keep = close.len().max(OUTLINE.len()) - 1;
+    let mut outline = false;
+    let tail = loop {
+        let found = memchr::memmem::find(&rows, &close);
+        let rows_end = found.unwrap_or(rows.len());
+        outline = outline || memchr::memmem::find(&rows[..rows_end], OUTLINE).is_some();
+        if let Some(at) = found {
+            let mut tail = rows.split_off(at);
+            while more(&mut tail)? {}
+            break tail;
+        }
+        let drop_to = rows.len().saturating_sub(keep);
+        rows.drain(..drop_to);
+        if !more(&mut rows)? {
+            // The rows never end: the file is damaged.
+            return None;
+        }
+    };
+    head.extend_from_slice(&tail);
+    Some((utf8_text(head)?, outline))
+}
+
+/// Where `<sheetData` (with any prefix) starts in `text`: (where its `<`
+/// is, the prefix with its colon).
+fn find_sheet_data(text: &[u8]) -> Option<(usize, Vec<u8>)> {
+    for at in memchr::memmem::find_iter(text, b"sheetData") {
+        if !matches!(
+            text.get(at + 9),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+        ) {
+            continue;
+        }
+        let mut lt = at;
+        while lt > 0 && (text[lt - 1].is_ascii_alphanumeric() || b"_-.:".contains(&text[lt - 1])) {
+            lt -= 1;
+        }
+        if lt > 0 && text[lt - 1] == b'<' {
+            return Some((lt - 1, text[lt..at].to_vec()));
+        }
+    }
+    None
+}
+
+/// Whether part `path` holds any of `needles`, read a piece at a time.
+fn part_contains<R: Read + std::io::Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &str,
+    needles: &[&[u8]],
+) -> bool {
+    let Ok(mut file) = zip.by_name(path) else {
+        return false;
+    };
+    let keep = needles.iter().map(|n| n.len()).max().unwrap_or(1) - 1;
+    let mut buf = Vec::with_capacity(CHUNK + keep);
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        let Ok(n) = file.read(&mut chunk) else {
+            return false;
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if needles
+            .iter()
+            .any(|needle| memchr::memmem::find(&buf, needle).is_some())
+        {
+            return true;
+        }
+        if n == 0 {
+            return false;
+        }
+        buf.drain(..buf.len().saturating_sub(keep));
+    }
+}
+
+fn utf8_text(bytes: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(bytes).ok()?;
+    Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
+}
+
 fn read_bytes<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, path: &str) -> Option<Vec<u8>> {
     let mut file = zip.by_name(path).ok()?;
     let mut bytes = Vec::with_capacity(usize::try_from(file.size()).unwrap_or(0));
@@ -412,7 +535,11 @@ impl Kept {
         zip: &mut ZipArchive<R>,
         path: &str,
     ) -> Result<Option<(KeptSheet, Vec<String>)>, String> {
-        let text = read_text(zip, path).ok_or("missing or not UTF-8")?;
+        let (text, rows_outlined) =
+            sheet_without_rows(zip, path).ok_or("missing, damaged or not UTF-8")?;
+        if rows_outlined {
+            self.lose(OUTLINES);
+        }
         let top = xml::top(&text)?;
         let dir = xml::folder(path).to_owned();
         let rels = match read_text(zip, &xml::rels_path(path)) {
@@ -624,8 +751,7 @@ impl Kept {
                 .and_then(|r| xml::resolve(workbook_dir, &r.target))
         };
         if let Some(path) = part("sharedStrings")
-            && let Some(text) = read_text(zip, &path)
-            && (text.contains("<r>") || text.contains("<r "))
+            && part_contains(zip, &path, &[b"<r>", b"<r "])
         {
             self.lose("Text with mixed formatting inside a cell (it keeps one format)");
         }
@@ -1089,6 +1215,73 @@ fn encode_target(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A zip holding `parts`, deflated as Excel does.
+    fn zip_of(parts: &[(&str, &[u8])]) -> ZipArchive<Cursor<Vec<u8>>> {
+        let mut out = ZipOut::new(Vec::new());
+        for (name, bytes) in parts {
+            if let Err(err) = out.add(name, bytes, true) {
+                panic!("{err}");
+            }
+        }
+        match out.finish().map(Cursor::new).map(ZipArchive::new) {
+            Ok(Ok(zip)) => zip,
+            _ => panic!("no zip"),
+        }
+    }
+
+    #[test]
+    fn sheets_are_read_without_their_rows() {
+        // Rows past a piece's end, a prefix, an outline in the last piece.
+        let mut rows = String::new();
+        for r in 1..=40_000 {
+            rows.push_str(&format!(
+                "<x:row r=\"{r}\"><x:c r=\"A{r}\"><x:v>{r}</x:v></x:c></x:row>"
+            ));
+        }
+        let outlined = "<x:row r=\"40001\" outlineLevel=\"1\"/>";
+        let head = "\u{feff}<x:worksheet xmlns:x=\"m\"><x:sheetPr/><x:sheetData>";
+        let tail = "</x:sheetData><x:drawing r:id=\"rId1\"/></x:worksheet>";
+        let plain = format!("{head}{rows}{tail}");
+        let with_outline = format!("{head}{rows}{outlined}{tail}");
+        let mut zip = zip_of(&[
+            ("plain.xml", plain.as_bytes()),
+            ("outline.xml", with_outline.as_bytes()),
+            (
+                "empty.xml",
+                b"<worksheet><sheetData/><drawing/></worksheet>",
+            ),
+            ("none.xml", b"<worksheet><drawing/></worksheet>"),
+            ("cut.xml", b"<worksheet><sheetData><row r=\"1\">"),
+        ]);
+        let expected = format!("{}{tail}", &head[3..]);
+        assert_eq!(
+            sheet_without_rows(&mut zip, "plain.xml"),
+            Some((expected.clone(), false))
+        );
+        assert_eq!(
+            sheet_without_rows(&mut zip, "outline.xml"),
+            Some((expected, true))
+        );
+        assert_eq!(
+            sheet_without_rows(&mut zip, "empty.xml"),
+            Some((
+                "<worksheet><sheetData/><drawing/></worksheet>".to_owned(),
+                false
+            ))
+        );
+        assert_eq!(
+            sheet_without_rows(&mut zip, "none.xml"),
+            Some(("<worksheet><drawing/></worksheet>".to_owned(), false))
+        );
+        assert_eq!(sheet_without_rows(&mut zip, "cut.xml"), None);
+        assert!(part_contains(
+            &mut zip,
+            "outline.xml",
+            &[b"outlineLevel=\"1\""]
+        ));
+        assert!(!part_contains(&mut zip, "plain.xml", &[b"<r>"]));
+    }
 
     #[test]
     fn renames_relationship_ids_and_lists_prefixes() {

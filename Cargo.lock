@@ -697,6 +697,7 @@ version = "0.1.0"
 dependencies = [
  "fs-calc",
  "log",
+ "memchr",
  "quick-xml",
  "rust_xlsxwriter",
  "zip",
