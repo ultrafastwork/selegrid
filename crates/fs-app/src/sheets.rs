@@ -550,9 +550,12 @@ impl GridModel {
                 .push_back(Alert::Info(find::NOT_FOUND.to_owned()));
             return;
         };
+        // The selected block is the searching sheet's: a match on another
+        // sheet selects just its cell.
+        let same_sheet = sheet == self.sheet;
         self.show_sheet(sheet);
         match within {
-            Some(range) if sheet == self.sheet && range.contains(cell) => {
+            Some(range) if same_sheet && range.contains(cell) => {
                 self.selection.select_range(range, cell);
             }
             _ => self.selection.select_cell(cell),
@@ -846,6 +849,29 @@ mod tests {
             m.alerts.pop_back(),
             Some(Alert::Info(find::NOT_FOUND.to_owned()))
         );
+    }
+
+    /// Found on screen: a match on another sheet kept the first sheet's
+    /// selected block around it.
+    #[test]
+    fn a_match_on_another_sheet_selects_just_its_cell() {
+        let mut m = model();
+        m.send(Input::Sheet(SheetAction::InsertAfter));
+        typed(&mut m, "A2", "Tea");
+        m.send(Input::Sheet(SheetAction::Activate(0)));
+        m.send(Input::NameBox("A2:A4".to_owned()));
+        m.send(Input::Find {
+            options: FindOptions {
+                what: "tea".to_owned(),
+                workbook: true,
+                ..FindOptions::default()
+            },
+            action: FindAction::Next { backwards: false },
+        });
+        assert_eq!(m.sheet, 1);
+        assert_eq!(m.selection.active(), CellRef { row: 2, col: 1 });
+        assert_eq!(m.selection.ranges().len(), 1);
+        assert!(m.selection.ranges()[0].is_single_cell());
     }
 
     #[test]

@@ -31,23 +31,22 @@ touchpads, IME and non-ASCII typing (the tool types those through the clipboard,
 - [x] Click selects a cell; drag selects a block (status/name box shows "3R x 2C" while dragging); dragging past
       any edge, or out of the window, keeps scrolling that way until you come back or let go. (Was broken; fixed.
       Owner: try letting go outside the window while it scrolls, which the tool can't do.)
-- [ ] Shift+click extends; Ctrl+click adds more blocks; clicking a column or row header selects it, dragging over
+- [x] Shift+click extends; Ctrl+click adds more blocks; clicking a column or row header selects it, dragging over
       headers selects several, Shift/Ctrl work on headers too; the corner box selects everything.
-      (Claude: all but Shift/Ctrl on headers on screen; those pass as model tests since M3.)
+      (Shift/Ctrl on headers seen 2026-12-19 after M6.)
 - [x] Keys: arrows, Shift+arrows, Ctrl+arrows (jumps to the data edge), Page Up/Down, Alt+Page Up/Down, Home,
       Ctrl+Home, Ctrl+End, End then an arrow ("End Mode" in the status bar), Ctrl+A (region, then all),
       Shift+Space (rows), Ctrl+Space (columns).
-- [ ] Dragging a column header's right edge shows a guide line and resizes on release; same for row edges;
-      with several whole columns selected, resizing one resizes all of them. (Claude: column edges; rows and
-      several columns are for the owner; both pass as model tests.)
+- [x] Dragging a column header's right edge shows a guide line and resizes on release; same for row edges;
+      with several whole columns selected, resizing one resizes all of them. (All seen 2026-12-19 after M6.)
 - [x] Double-clicking a column edge fits the column to its widest text (type a long text in M2 to try it).
-- [ ] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing. (Claude: size changes; freezing is for the owner,
-      a model test since M3.)
+- [x] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing. (Freezing seen 2026-12-19 after M6.)
 - [x] Freeze Panes freezes rows above and columns left of the active cell (thin lines); scrolling keeps them in
       place; the button turns into Unfreeze Panes.
 - [ ] Scrolling looks smooth (the scroll benchmark measures 60 fps; your eyes are the real check).
-- [ ] Alt still opens nothing odd, and Alt+F4 still closes the window (the grid doesn't swallow it).
-      (Claude: Alt+F4 closes it; a lone Alt is for the owner.)
+- [x] Alt still opens nothing odd, and Alt+F4 still closes the window (the grid doesn't swallow it).
+      (A lone Alt, then a letter: Windows takes that one letter for its menu mode, as Excel's Alt starts key tips;
+      typing works normally after.)
 
 ## M2 — Editing and formulas
 
@@ -56,8 +55,8 @@ Basic typing
       status bar says "Enter". Enter stores it and moves down; Tab moves right; Shift+Enter up; Shift+Tab left.
       (Enter left the grid stuck at first; fixed.)
 - [x] Type a few cells with Tab, then Enter: the next row starts back in the column where you started.
-- [ ] Select a block (say B2:C4) and keep pressing Enter: the active cell walks down each column inside the
-      block, then wraps to the next column; Tab walks across rows. (Model-tested; not tried on screen.)
+- [x] Select a block (say B2:C4) and keep pressing Enter: the active cell walks down each column inside the
+      block, then wraps to the next column; Tab walks across rows. (Enter seen 2026-12-19; Tab model-tested.)
 - [x] Escape while typing throws the text away and the cell keeps what it had.
 - [x] Typing a long text makes the box grow to the right; Alt+Enter starts a second line (the box grows down).
       (Stored, such a cell shows on one line, as Excel's with Wrap Text off; it was blank before the fix.)
@@ -86,14 +85,13 @@ Pointing and references
 - [x] Type `=` then press Up and Shift+Right: the reference follows the arrows.
 - [x] After `=A1+B2`, A1 and B2 have outlines of two different colors (blue, red), matching their order.
 - [x] With the caret on or after a reference, F4 cycles `A1` → `$A$1` → `A$1` → `$A1` → `A1`.
-- [ ] After typing `=A1+`, clicking a cell adds a reference; after `=A1`, clicking another cell stores the formula
-      and selects the clicked cell. (Claude: the first half on screen; the second is a model test since M3.)
+- [x] After typing `=A1+`, clicking a cell adds a reference; after `=A1`, clicking another cell stores the formula
+      and selects the clicked cell. (Both seen, the second on 2026-12-19.)
 - [x] Select B1:B3, type `=A1*10` and press Ctrl+Enter: B2 holds `=A2*10`, B3 `=A3*10`. One Ctrl+Z undoes all three.
 
 Circular references
-- [ ] In A1 type `=B1`, in B1 type `=A1`: Excel's circular-reference warning appears once, both cells show 0, and
-      the status bar says "Circular References: A1" (or B1). Fixing a formula makes it go away.
-      (Claude: all but the last sentence on screen; fixing it is a model test since M3.)
+- [x] In A1 type `=B1`, in B1 type `=A1`: Excel's circular-reference warning appears once, both cells show 0, and
+      the status bar says "Circular References: A1" (or B1). Fixing a formula makes it go away. (All seen.)
 
 Undo, name box, recalculation
 - [x] Ctrl+Z / Ctrl+Y undo and redo typing, Delete, and Ctrl+Enter fills, and the dependent formulas follow.
@@ -147,7 +145,8 @@ Save, Save As, unsaved changes
 - [x] A .csv with semicolons (European Excel) opens in columns, and saving it keeps semicolons and its encoding.
 - [ ] With unsaved changes, Ctrl+N, Ctrl+O, the window's X and Alt+F4 all ask "Want to save your changes to
       'Book1'?" — Save (saves, then goes on), Don't Save (goes on), Cancel (nothing happens).
-      (Claude: Ctrl+N, Ctrl+O, X with Don't Save and Cancel; Alt+F4 and Save are for the owner.)
+      (Claude: Ctrl+N, Ctrl+O, X with Don't Save, Cancel and Save (Save As, saves, closes); Alt+F4 is for the owner:
+      the tool needs an extra grant for it.)
 - [x] Saving to a file open in Excel (or read-only) says why it failed; the workbook stays unsaved.
 - [x] (Performance pass) With big-50mb.xlsx open, type in a cell, Ctrl+S, then keep typing at once: the typing
       shows within about a second while "Saving big-50mb..." stays in the status bar for a second or two more.
@@ -240,7 +239,7 @@ Inside the app
 - [x] Ctrl+Alt+V (and Paste ▾ on the strip): Paste, Formulas, Values, Formatting, Transpose, Values Transposed, Skip
       Blanks. Values pastes 10 where B1 had `=A1*10`; Transpose turns the rows into columns (B1's `=A1*10` lands
       below as `=G8*10` at G9, as in Excel); Formatting copies only the bold.
-- [ ] Cut and Copy buttons on the strip do what Ctrl+X / Ctrl+C do. Left: not clicked.
+- [x] Cut and Copy buttons on the strip do what Ctrl+X / Ctrl+C do. (Seen 2026-12-19.)
 
 With Excel (and other programs)
 - [x] In Excel copy a few cells with formulas, a bold header, a fill and `#,##0.00` numbers; paste here: formulas
@@ -248,7 +247,8 @@ With Excel (and other programs)
       Our ants disappear once another program's copy is pasted.
 - [x] Copy cells here, paste into Excel: values, formulas (`=D4*10`) and bold arrive as Excel's own copy would. Paste
       into Notepad: tab-separated text as the cells show it.
-- [ ] Copy a table from a web page (or Word) and paste: one cell per table cell, bold/italic kept. Left.
+- [ ] Copy a table from a web page (or Word) and paste: one cell per table cell, bold/italic kept. Left (the tool
+      can't copy from a browser it doesn't control; the HTML reader is tested with Excel's and our own HTML).
 - [x] After copying here, copy something in another program, then Ctrl+V here: its copy is pasted, not our cells.
 
 Fill
@@ -257,8 +257,8 @@ Fill
 - [x] Drag it from "Item 1" down 4 rows: a dashed outline follows the pointer; letting go fills Item 2 … Item 5.
       From "Jan": Feb, Mar …; from "Monday": Tuesday …; from a single 7: 7, 7, 7. Left: 1 and 2 selected together
       (3, 4, 5), a date, Ctrl while dragging (8, 9, 10).
-- [ ] Drag the handle of `=A1*10` to the right: `=B1*10`, `=C1*10`; a `$A$1` stays. Left (Ctrl+R and the
-      double-click below showed the same references moving and `$` staying).
+- [x] Drag the handle of `=A1*10` to the right: `=B1*10`, `=C1*10`; a `$A$1` stays. (Dragging seen 2026-12-19;
+      `$` staying seen with Ctrl+R.)
 - [x] Double-click the handle of a formula next to a filled column: it fills down to that column's last row.
 - [x] Ctrl+D copies the top cell down; Ctrl+R copies the left cell right. Ctrl+Z undoes each in one step.
 
@@ -276,24 +276,25 @@ two sheets (or add one with +), with numbers in A2:A6 and `=SUM(A2:A6)` in A7.
 Sheets
 - [x] Tabs at the bottom; click one or press Ctrl+PgDn / Ctrl+PgUp to switch. Each sheet keeps its own selection.
 - [x] + adds "Sheet1" after the active sheet and shows it. Double-click a tab, type a name, Enter: renamed. Left:
-      Escape while renaming keeps the old name.
+      Escape while renaming keeps the old name. (A double-click on an inactive window's tab only brings the window
+      forward.)
 - [x] Right-click a tab: Insert Sheet, Delete, Rename, Move Left, Move Right (greyed at the end), Tab Color ▸ (No
       Color, Theme Colors ▸, Excel's standard colors), Hide, Unhide... Pick a color: a colored bar under the tab.
 - [x] Delete a sheet with something on it: "Delete sheet" asks Delete or Cancel; Delete removes it, Ctrl+Z brings it
       back. Escape closes the menu without doing anything.
-- [ ] Drag a tab left or right: it moves where you let go. Left.
-- [ ] Hide a sheet, then Unhide... ▸ lists it; formulas on other sheets pointing at it keep working. Left.
-- [ ] Rename a sheet that another sheet's formula uses: the formula shows the new name. Delete it: the formula shows
-      `#REF!` (Ctrl+Z restores). Left (checked in code and against Excel by script).
+- [x] Drag a tab left or right: it moves where you let go. (Seen 2026-12-19.)
+- [x] Hide a sheet, then Unhide... ▸ lists it; formulas on other sheets pointing at it keep working. (Seen.)
+- [x] Rename a sheet that another sheet's formula uses: the formula shows the new name. Delete it: the formula shows
+      `#REF!` (Ctrl+Z restores). (Seen: `=SUM(Sales!A2:A6)`, then `=SUM(#REF!)`, then back.)
 
 Rows and columns
 - [x] Right-click row header 3: Cut, Copy, Paste Options ▸, Insert, Delete, Clear Contents, Hide, Unhide. Insert: a
       blank row 3, `=SUM(A2:A6)` became `=SUM(A2:A7)`; Ctrl+Z takes it back.
 - [x] Select a cell, Ctrl+9: its row hides (row numbers skip it). Left: Ctrl+Shift+9 to unhide, Ctrl+0 / Ctrl+Shift+0
-      for columns, arrows stepping over hidden rows.
-- [ ] Right-click a column header: Insert / Delete a column; formulas to its right follow. Left.
-- [ ] Select B3 (part of a row), Ctrl+Plus: a menu Entire row / Entire column; Ctrl+Minus the same for delete. With
-      whole rows selected (click a row number), Ctrl+Plus inserts at once. Left.
+      for columns, arrows stepping over hidden rows. (Ctrl+Shift+9 seen 2026-12-19.)
+- [x] Right-click a column header: Insert / Delete a column; formulas to its right follow. (Seen.)
+- [x] Select B3 (part of a row), Ctrl+Plus: a menu Entire row / Entire column; Ctrl+Minus the same for delete. With
+      whole rows selected (click a row number), Ctrl+Plus inserts at once. (The menus seen; Escape closes them.)
 - [ ] Delete rows under a picture or chart, save, open in Excel: the picture moved up with its cells. Left (checked in
       code and by script with Excel).
 
@@ -301,11 +302,14 @@ Find, Replace, Go To
 - [x] Ctrl+H: Find what / Replace with, Match case, Match entire cell contents, Within: Sheet, Find Previous, Find
       Next, Replace, Replace All, Close. Replace All "item" → "thing": "All done. We made 6 replacements."; Ctrl+Z
       undoes all of them.
-- [ ] Ctrl+F: Look in Formulas / Values, Within Workbook finds matches on other sheets (and switches to them); a
-      search with no match says "We couldn't find what you were looking for...". Left.
+- [x] Ctrl+F: Look in Formulas / Values, Within Workbook finds matches on other sheets (and switches to them); a
+      search with no match says "We couldn't find what you were looking for...". (Seen. **Fixed**: a match on
+      another sheet kept the first sheet's selected block around it.)
 - [x] F5 (or Ctrl+G), type `Table!C2`, Enter: switches to that sheet with C2 selected. Left: Names ▾ (a file with
       defined names), typing a reference in the name box.
 
 Speed
-- [ ] Open the 1M-row test file, right-click row 2, Insert: the window keeps drawing ("Inserting..." in the status
-      bar) and the row appears in about a second; Ctrl+Z the same. Left (measured by `structure_cost`).
+- [x] Open the 1M-row test file, right-click row 2, Insert: the window keeps drawing ("Inserting..." in the status
+      bar) and the row appears in about a second; Ctrl+Z the same. (Seen on big-50mb.xlsx, 940,000 rows × 12 with
+      formulas in every row, 11.3M cells: the insert and its undo took about 3 to 4 s each, the window drawing
+      "Inserting..." / "Undoing..." throughout. The 1-second figure is for `structure_cost`'s smaller sheet.)
