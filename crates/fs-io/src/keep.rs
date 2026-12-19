@@ -130,6 +130,9 @@ pub struct Kept {
     /// Workbook relationships to put back (the people of threaded
     /// comments), renamed.
     workbook_rels: Vec<Rel>,
+    /// The new ids of the workbook relationships to linked workbooks, in
+    /// the order `<externalReferences>` lists them.
+    external_refs: Vec<String>,
     /// By path in the package.
     parts: BTreeMap<String, KeptPart>,
     /// The features of the file that saving loses, in Excel's words, each
@@ -157,6 +160,9 @@ struct WorkbookInfo {
     date1904: bool,
     protected: bool,
     full_calc_on_load: bool,
+    /// The relationship ids of `<externalReference>`s, in order: formulas
+    /// name the linked workbooks by that order (`[1]Sheet1!A1`).
+    external_refs: Vec<String>,
 }
 
 fn read_workbook(text: &str) -> Result<WorkbookInfo, String> {
@@ -187,6 +193,11 @@ fn read_workbook(text: &str) -> Result<WorkbookInfo, String> {
                         info.date1904 = matches!(xml::attr(&a, "date1904"), Some("1" | "true"));
                     }
                     "workbookProtection" => info.protected = true,
+                    "externalReference" => {
+                        if let Some((_, id)) = a.iter().find(|(k, _)| k.ends_with(":id")) {
+                            info.external_refs.push(id.clone());
+                        }
+                    }
                     "calcPr" => {
                         info.full_calc_on_load =
                             matches!(xml::attr(&a, "fullCalcOnLoad"), Some("1" | "true"));
@@ -242,6 +253,11 @@ impl Kept {
     /// Whether saving puts anything back.
     fn has_parts(&self) -> bool {
         !self.sheets.is_empty() || !self.workbook_rels.is_empty()
+    }
+
+    /// How many links to other workbooks the file keeps.
+    pub fn external_links(&self) -> usize {
+        self.external_refs.len()
     }
 
     fn lose(&mut self, what: impl Into<String>) {
@@ -304,20 +320,28 @@ impl Kept {
             None => Vec::new(),
         };
         let mut queue: VecDeque<String> = VecDeque::new();
+        let mut external_ids: HashMap<String, String> = HashMap::new();
         for rel in &workbook_rels {
             match rel.kind() {
                 "worksheet" | "styles" | "sharedStrings" | "theme" | "calcChain"
                 | "sheetMetadata" => {}
-                "person" if !rel.external => {
-                    if let Some(path) = xml::resolve(&workbook_dir, &rel.target) {
-                        queue.push_back(path.clone());
-                        let id = format!("fsw{}", self.workbook_rels.len() + 1);
-                        self.workbook_rels.push(Rel {
-                            id,
-                            target: format!("/{}", encode_target(&path)),
-                            ..rel.clone()
-                        });
+                // Links to other workbooks (with their cached values) and
+                // the people of threaded comments: kept as they were.
+                "person" | "externalLink" if !rel.external => {
+                    let Some(path) = xml::resolve(&workbook_dir, &rel.target) else {
+                        self.lose(UNREADABLE);
+                        continue;
+                    };
+                    queue.push_back(path.clone());
+                    let id = format!("fsw{}", self.workbook_rels.len() + 1);
+                    if rel.kind() == "externalLink" {
+                        external_ids.insert(rel.id.clone(), id.clone());
                     }
+                    self.workbook_rels.push(Rel {
+                        id,
+                        target: format!("/{}", encode_target(&path)),
+                        ..rel.clone()
+                    });
                 }
                 "externalLink" => self.lose("Links to other workbooks"),
                 "pivotCacheDefinition" => self.lose(PIVOT_TABLES),
@@ -333,6 +357,13 @@ impl Kept {
                     self.lose("Pictures in cells and data types");
                 }
                 kind => self.lose(format!("Other workbook parts ({kind})")),
+            }
+        }
+        for old in &info.external_refs {
+            match external_ids.get(old) {
+                Some(new) => self.external_refs.push(new.clone()),
+                // A formula's `[n]` would point at the wrong workbook.
+                None => self.lose("Links to other workbooks"),
             }
         }
         // The sheets the engine loads: worksheets, in tab order.
@@ -726,11 +757,35 @@ impl Kept {
                 replaced.insert(rels_path, xml::rels_xml(&rels).into_bytes());
             }
         }
+        // IronCalc writes texts as `<t>..</t>`: without `xml:space`, Excel
+        // drops their leading and trailing spaces and line breaks.
+        if let Some(strings) = read_text(&mut src, "xl/sharedStrings.xml")
+            && strings.contains("<si><t>")
+        {
+            let kept_spaces = strings.replace("<si><t>", "<si><t xml:space=\"preserve\">");
+            replaced.insert("xl/sharedStrings.xml".to_owned(), kept_spaces.into_bytes());
+        }
+        let mut workbook_out = workbook_xml.clone();
         if errors_fixed {
             // Excel recalculates on opening, so it shows its own values for
             // the cells whose errors were replaced.
-            let calc = workbook_xml.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
-            replaced.insert("xl/workbook.xml".to_owned(), calc.into_bytes());
+            workbook_out = workbook_out.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
+        }
+        if !self.external_refs.is_empty() {
+            // After `<sheets>`, in the original order (`CT_Workbook`).
+            let refs: String = self
+                .external_refs
+                .iter()
+                .map(|id| format!("<externalReference r:id=\"{}\"/>", xml::escape(id)))
+                .collect();
+            let block = format!("</sheets><externalReferences>{refs}</externalReferences>");
+            if !workbook_out.contains("</sheets>") {
+                return Err("the engine wrote no sheet list".to_owned());
+            }
+            workbook_out = workbook_out.replacen("</sheets>", &block, 1);
+        }
+        if workbook_out != workbook_xml {
+            replaced.insert("xl/workbook.xml".to_owned(), workbook_out.into_bytes());
         }
         if !self.workbook_rels.is_empty() {
             workbook_rels.extend(self.workbook_rels.iter().cloned());
@@ -782,8 +837,18 @@ impl Kept {
             out.start_file(name, options).map_err(zip_err)?;
             out.write_all(&bytes).map_err(|e| e.to_string())?;
         }
+        // Pictures are compressed already: deflating them again costs time
+        // for nothing (a workbook of 1,563 PNGs: 6.7 s).
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for (name, part) in &self.parts {
-            out.start_file(name.clone(), options).map_err(zip_err)?;
+            let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let compressed = matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "wdp"
+            );
+            out.start_file(name.clone(), if compressed { stored } else { options })
+                .map_err(zip_err)?;
             out.write_all(&part.bytes).map_err(|e| e.to_string())?;
         }
         Ok(out.finish().map_err(zip_err)?.into_inner())

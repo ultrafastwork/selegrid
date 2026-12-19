@@ -33,7 +33,10 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 - Autofit cost on 1M rows: `cargo test -p fs-app --profile dev-release -- --ignored --nocapture autofit_cost`.
 - Recalculation cost (M2 target, 10,000 dependents): engine `cargo test -p fs-calc --profile dev-release -- --ignored --nocapture recalc_cost`; typing through the grid model `cargo test -p fs-app --profile dev-release -- --ignored --nocapture edit_recalc_cost`.
 - Files (M3): `./scripts/excel-check.ps1 a.xlsx [b.xlsx ...]` opens files in the installed Excel (hidden, COM) and
-  fails on any it can't open or has to repair; run it on saved copies after changing `fs-io`. Big test files:
+  fails on any it can't open or has to repair; run it on saved copies after changing `fs-io`.
+  `./scripts/excel-compare.ps1 original.xlsx saved.xlsx` compares every cell's formula and value as Excel sees them.
+  The owner's real workbooks: copy from `<owner's workbooks folder>` to `D:\cargo-target\real-files`
+  (never edit the originals, never commit them); `open_file` (below) saves `<name>.saved.xlsx` next to each. Big test files:
   `$env:FS_BIG_DIR='D:\cargo-target\big-files'; cargo test -p fs-io --profile dev-release --test big_files -- --ignored --nocapture make_big_files`
   (1M cells and a 50 MB file), then `./scripts/measure-open.ps1 <file>` (open/save times and memory).
   `fs-app.exe <file>` opens a file; `$env:FS_AUTOSAVE_SECONDS='20'` makes AutoRecover check every 20 s.

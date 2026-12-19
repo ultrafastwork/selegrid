@@ -48,6 +48,18 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
     and with every one of those still there.
   - Found by that check and fixed: **a workbook with a circular reference saved into a file Excel refused** (IronCalc
     writes `#CIRC!`). Saves now write 0 there (`#ERROR!`/`#N/IMPL` become `#N/A`) and ask Excel to recalculate.
+  - **The owner's real files** (14 .xlsx from `<owner's workbooks folder>`, copied to
+    `D:\cargo-target\real-files`, never committed): each opened, recalculated and saved with the `open_file` example,
+    then `scripts/excel-check.ps1` (opens without repair) and the new `scripts/excel-compare.ps1` (every cell's formula
+    and value, as Excel sees them, original vs saved). Fixed on the way:
+    - **Files with links to other workbooks saved into files Excel refused** (formulas kept `[1]Sheet!A1`, the link
+      was dropped). Links are now kept: the `externalLink` parts and `<externalReferences>` in their order.
+    - **Leading/trailing spaces and line breaks in texts were lost** ("Grade " → "Grade"; cells of spaces vanished):
+      IronCalc writes shared strings without `xml:space="preserve"`. Added on save.
+    - Saving the 212 MB workbook (1,563 pictures) took 6.7 s re-deflating PNGs: pictures are now stored as they
+      are (0.64 s).
+    - Result: 12 of 14 files identical in Excel, cell by cell; the other two differ only in formula text that
+      IronCalc normalizes (`=(7*14)+B12` → `=7*14+B12`, `++` → `+`), with the same values (Known gaps).
   - `fs-app`: `document.rs` (file state and the model's side of New/Open/Save/AutoRecover, 10 tests), `files.rs`
     (File menu as a native popup: New, Open, Save, Save As, 10 recent files, Exit; Ctrl+N, Ctrl+O, Ctrl+F12, Ctrl+S,
     Shift+F12, F12; "Want to save your changes to 'Book1'?" before New, Open and closing, including the window's
@@ -124,7 +136,14 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M3) Kept parts (drawings, validation, AutoFilter, tables, print areas...) are positional: right until rows and
   columns can be inserted or deleted (M6 must move them, or warn). A table whose header cell is edited may be
   repaired by Excel (the table part keeps the old column name).
-- (M3) Lost on save, with a warning before saving: PivotTables, slicers/timelines, links to other workbooks, data
+- (M3) **Formula text changes on save**: IronCalc stores formulas parsed and writes them back normalized
+  (redundant parentheses and `++` dropped, maybe spacing). Same values, but the user's formula text changes (2 of
+  the owner's 14 files). Fix: keep the original `<f>` text of cells not edited since opening, and put it back on save.
+- (M3) Links to other workbooks are kept in the file, but our engine can't read the linked files: such formulas
+  show IronCalc's error until M-later; Excel still has the link and its cached values.
+- (M3) Kept parts are held in memory while the workbook is open (the 212 MB picture workbook: 215 MB). Could be read
+  again from the original file at save time instead (if it is unchanged).
+- (M3) Lost on save, with a warning before saving: PivotTables, slicers/timelines, data
   connections, macros, chart sheets, macro/dialog sheets, pictures in cells/data types, mixed formatting inside a
   cell, outlines (grouped rows/columns), some formatting (pattern and gradient fills, rotation, indents, shrink to
   fit, half-point font sizes, super/subscript, double underlines), the 1904 date system, workbook structure
@@ -216,6 +235,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | Cold start to first frame, dev-release, M3 (target < 500 ms), 7 runs | median 240 ms (232–267) |
 | 2026-12-19 | Scroll 1,000,000 × 10, 1200 × 707 pt view, dev-release, M3: frame gap mean / grid code mean, p95 | wheel 16.7 / 1.06, 1.48; fast 16.8 / 2.86, 3.60; jumps 16.7 / 1.96, 5.00 ms |
 | 2026-12-19 | M3 recalc: 10,000 dependents (engine / through the grid model) | median 3.3 / 2.4 ms (target 100 ms) |
+| 2026-12-19 | Owner's 212 MB workbook (26,542 cells, 1,563 pictures): open / save / memory once open | 0.38 s / 0.64 s (6.7 s before storing pictures undeflated) / 215 MB |
+| 2026-12-19 | Owner's 13 small workbooks (9–389 KB): open / save each | ≤ 0.05 s / ≤ 0.05 s |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -268,13 +289,11 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 - (M3) Rewritten sheets use deflate level 3 (speed over ~20% size; see Known gaps).
 
 ## Open questions for the owner
-None block M4. Recommendations Claude will follow unless told otherwise:
-1. Real Excel files: send a few workbooks you use (with charts, pivots, comments, odd formatting) so the round trip
-   is tested on them too; the generated and Excel-written test files all pass.
-2. Big files: accept IronCalc's speed for now (50 MB opens in 16–28 s, saves in ~20 s) and revisit with an
-   upstream fix or our own parallel importer later (recommended), rather than now.
-3. Opening a file while one is open: keep replacing it in the same window until there are windows per workbook
-   (recommended), or open a second app window now.
+None open. Answers (2026-12-19):
+1. Real files: the owner gave `<owner's workbooks folder>` (copy, never edit in place). Done above.
+2. Big files: **"Performance is important."** So the slow big-file open/save is not accepted as is: a performance
+   pass on files comes next (prompt in `.agents/prompts/m3-performance.md`), before M4.
+3. Opening while a file is open: no answer, so the recommendation stands (replace it in the same window).
 
 The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The lines left unticked in
 `onscreen-checks.md` (light/dark, smoothness, wheel notch, touchpad, IME and non-ASCII typing, a few untried
@@ -290,7 +309,9 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Apply the owner's notes from the M3 on-screen check (and the older unticked lines) and any answers above.
+1. Apply the owner's notes from the M3 on-screen check (and the older unticked lines).
 2. Check for a newer NSH ("Version" in `nsh-notes.md`).
-3. M4 (formatting) from `.agents/plans/roadmap.md`. Formatting changes must flow into what `keep.rs` reports as lost
+3. M3 performance and fidelity pass (`.agents/prompts/m3-performance.md`): big-file open and save speed and memory,
+   formula text kept as written, kept parts not held in memory.
+4. M4 (formatting) from `.agents/plans/roadmap.md`. Formatting changes must flow into what `keep.rs` reports as lost
    (e.g. once we draw pattern fills, they stop being "lost" only if IronCalc keeps them) and into CSV/xlsx saves.

@@ -51,6 +51,9 @@ As built in M3:
   settings, threaded comments and the workbook's `persons` part). At save, they are spliced into IronCalc's sheet XML
   in `CT_Worksheet` order, namespace declarations added to the root, relationships and content types merged. Sheets
   are matched by `sheetId`. What can't be kept this way is listed in `Kept::lost` for a warning before saving.
+  Links to other workbooks are kept too (`externalLink` parts, `<externalReferences>` in their original order, which
+  formulas' `[n]` depend on). Pictures are stored without deflating them again. Shared strings get
+  `xml:space="preserve"` (IronCalc omits it and Excel would trim them).
   The same pass replaces IronCalc-only error values (`#CIRC!` → 0, `#ERROR!`/`#N/IMPL` → `#N/A`), which Excel
   refuses, and sets `fullCalcOnLoad`.
 - A sheet's cells are skipped by text search when reading its other parts (`xml::top`): parsing them cost seconds.

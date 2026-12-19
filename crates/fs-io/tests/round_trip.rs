@@ -317,6 +317,26 @@ fn circular_references_save_as_excel_values() {
 }
 
 #[test]
+fn texts_keep_their_spaces_and_line_breaks() {
+    let mut engine = ok(fs_calc::IronCalcEngine::new_empty());
+    ok(engine.set_input(0, 1, 1, "Grade "));
+    ok(engine.set_input(0, 2, 1, "  "));
+    ok(engine.set_input(0, 3, 1, "tape\n"));
+    engine.evaluate();
+    let bytes = ok((fs_io::exporter(FileFormat::Xlsx, 0))(&engine));
+    let path = temp("spaces.xlsx");
+    ok(fs_io::write_file(&path, FileFormat::Xlsx, bytes, None));
+    let strings = Package::read(&path).text("xl/sharedStrings.xml");
+    assert!(
+        strings.contains(r#"<t xml:space="preserve">Grade </t>"#),
+        "{strings}"
+    );
+    assert!(!strings.contains("<si><t>"), "{strings}");
+    let again = open(&path);
+    assert_eq!(again.engine.display_value(0, 1, 1), Ok("Grade ".to_owned()));
+}
+
+#[test]
 fn opens_the_sheet_that_was_active() {
     let mut wb = Workbook::new();
     wb.add_worksheet();
