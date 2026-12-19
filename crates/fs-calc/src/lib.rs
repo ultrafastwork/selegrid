@@ -9,6 +9,9 @@
 
 use std::fmt;
 
+#[doc(hidden)]
+pub mod xlsx;
+
 /// Number of rows in a sheet, the same as Excel.
 pub const MAX_ROWS: u32 = 1_048_576;
 /// Number of columns in a sheet, the same as Excel (`A` to `XFD`).
