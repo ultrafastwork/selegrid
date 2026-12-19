@@ -90,6 +90,10 @@ impl Command for FillCells {
         "Fill"
     }
 
+    fn cells(&self) -> u64 {
+        crate::clipboard::area_cells(&self.target)
+    }
+
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         let block = Arc::new(wb.engine().copy_block(self.sheet, self.source, false)?);
         if self.series.is_empty() && self.kind != FillKind::Copy {

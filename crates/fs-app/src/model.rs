@@ -12,13 +12,15 @@ use fs_core::command::{SetAutoRowHeights, SetColumnWidths, SetFrozenPanes, SetRo
 use fs_core::format::{FormatCells, Formatting};
 use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
 use fs_core::{
-    Advance, CellEditor, CellRange, CellRef, Command, History, RecalcJob, Selection, Workbook,
+    Advance, CellEditor, CellRange, CellRef, Command, Edit, EditDone, EditKind, History, RecalcJob,
+    Selection, Workbook,
 };
 use fs_render::scene::{
     self, Align, Block, CELL_PADDING, CellSource, CellText, Decor, RefOutline, ResizeGuide, Scene,
     SelectionView, TextLook,
 };
 
+use crate::clipboard::{ClipTask, CopyMode};
 use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
 
@@ -44,6 +46,10 @@ pub const MAX_LINES_PER_RESIZE: u64 = 1000;
 /// The most rows a format change fits to their text; past it (formatting
 /// whole columns of a big sheet) the rest keep their height, to stay quick.
 pub const MAX_REFIT_ROWS: usize = 10_000;
+
+/// Edits writing more cells than this (a paste, a fill, their undo) run on
+/// the recalculation worker: 50,000 typed cells take about 50 ms.
+pub const WORKER_CELLS: u64 = 50_000;
 
 /// How close (points) to the view's bottom or right edge a drag starts to
 /// scroll, besides past it.
@@ -205,6 +211,11 @@ pub enum Drag {
         size: f64,
         initial: f64,
     },
+    /// Dragging the fill handle of `source`; `target`: where it fills.
+    Fill {
+        source: CellRange,
+        target: Option<(fs_core::fill::FillDirection, CellRange)>,
+    },
 }
 
 /// The pointer's shape over the grid.
@@ -214,6 +225,8 @@ pub enum PointerShape {
     Normal,
     ColResize,
     RowResize,
+    /// Over the fill handle.
+    Crosshair,
 }
 
 /// Modifier keys held.
@@ -247,6 +260,12 @@ pub enum GridKey {
     /// Enter, Shift+Enter, Tab, Shift+Tab (not editing): moves inside the
     /// selection.
     Advance(Advance),
+    /// Escape: ends copy mode and the format painter.
+    Escape,
+    /// Ctrl+D.
+    FillDown,
+    /// Ctrl+R.
+    FillRight,
 }
 
 /// Everything the grid view shows. The view bumps its revision after
@@ -291,6 +310,17 @@ pub struct GridModel {
     pub(crate) pending_fit: Option<(CellRef, bool)>,
     /// The format painter, armed.
     pub(crate) painter: Option<Painter>,
+    /// The cells copied or cut (marching ants), if any.
+    pub copied: Option<CopyMode>,
+    /// How many copies were made (each copy's id).
+    pub(crate) copies: u64,
+    /// Clipboard work for the view.
+    pub(crate) clip_task: Option<ClipTask>,
+    /// The modifier keys during a drag (a fill takes Ctrl).
+    pub(crate) drag_mods: Mods,
+    /// What the worker is doing besides recalculating ("Pasting..."), for
+    /// the status bar.
+    pub(crate) busy_label: Option<&'static str>,
     /// Input held while the engine recalculates.
     pub(crate) queue: VecDeque<Input>,
     /// A recalculation for the view to run on a worker thread.
@@ -358,6 +388,11 @@ impl GridModel {
             tab_origin: None,
             pending_fit: None,
             painter: None,
+            copied: None,
+            copies: 0,
+            clip_task: None,
+            drag_mods: Mods::default(),
+            busy_label: None,
             queue: VecDeque::new(),
             job: None,
             calc_since: None,
@@ -433,6 +468,23 @@ impl GridModel {
                 .collect(),
             active: (active.row, active.col),
             refs: self.reference_outlines(),
+            copied: self
+                .copied
+                .as_ref()
+                .filter(|c| c.sheet == self.sheet)
+                .map(|c| Block {
+                    top: c.range.top,
+                    left: c.range.left,
+                    bottom: c.range.bottom,
+                    right: c.range.right,
+                }),
+            fill_handle: self.editor.is_none() && self.selection.ranges().len() == 1,
+            fill_preview: self.fill_preview().map(|r| Block {
+                top: r.top,
+                left: r.left,
+                bottom: r.bottom,
+                right: r.right,
+            }),
         }
     }
 
@@ -509,13 +561,15 @@ impl GridModel {
                 .calc_since
                 .is_some_and(|t| t.elapsed() >= crate::editing::CALCULATING_HINT)
         {
-            parts.push("Calculating...".to_owned());
+            parts.push(self.busy_label.unwrap_or("Calculating...").to_owned());
         }
         if let Some(&(_, row, col)) = self.workbook.circular_references().first() {
             parts.push(format!("Circular References: {}", CellRef { row, col }));
         }
         if let Some(message) = &self.message {
             parts.push(message.clone());
+        } else if self.copied.is_some() && self.editor.is_none() {
+            parts.push("Select destination and press ENTER or choose Paste".to_owned());
         }
         parts.join("    ")
     }
@@ -529,12 +583,64 @@ impl GridModel {
     /// Runs `command` through the undo history; a failure goes to the
     /// status bar.
     pub fn run(&mut self, command: Box<dyn Command>) {
+        // An edit ends copy mode, as in Excel (a paste puts it back).
+        self.copied = None;
         let label = command.label();
+        if command.cells() > WORKER_CELLS {
+            self.on_worker(Edit {
+                command,
+                kind: EditKind::Run,
+            });
+            return;
+        }
         match self.history.run(&mut self.workbook, command) {
             Ok(()) => self.message = None,
             Err(err) => self.message = Some(format!("{label} failed: {err}")),
         }
         self.after_change();
+    }
+
+    /// Makes a big edit on the recalculation worker, which recalculates
+    /// after it; the grid shows what it showed until the engine is back
+    /// ([`GridModel::edited`]). Input waits meanwhile, as for a long
+    /// recalculation.
+    fn on_worker(&mut self, edit: Edit) {
+        self.busy_label = Some(match (edit.kind, edit.command.label()) {
+            (EditKind::Undo, _) => "Undoing...",
+            (EditKind::Redo, _) => "Redoing...",
+            (_, "Fill") => "Filling...",
+            _ => "Pasting...",
+        });
+        self.freeze_view();
+        match self.workbook.start_edit(edit) {
+            Ok(job) => self.send_job(job),
+            Err(edit) => {
+                // The engine is out already: make it here when it is back
+                // (the input queue holds everything until then).
+                self.busy_label = None;
+                self.frozen_scene = None;
+                let label = edit.command.label();
+                self.message = Some(format!("{label} failed: the workbook is busy"));
+            }
+        }
+    }
+
+    /// The worker made an edit: keeps it for undo, or says why it failed.
+    pub(crate) fn edited(&mut self, done: EditDone) {
+        self.busy_label = None;
+        let label = done.command.label();
+        let kind = done.kind;
+        match self.history.finish(done) {
+            Ok(()) => self.message = None,
+            Err(err) => {
+                self.message = Some(match kind {
+                    EditKind::Run => format!("{label} failed: {err}"),
+                    EditKind::Undo => format!("Undo {label} failed: {err}"),
+                    EditKind::Redo => format!("Redo {label} failed: {err}"),
+                });
+            }
+        }
+        self.reload_layout();
     }
 
     /// After a command, undo or redo: the layout again, and a
@@ -547,6 +653,16 @@ impl GridModel {
     }
 
     pub fn undo(&mut self) {
+        self.copied = None;
+        if self.history.next_cells(false) > WORKER_CELLS
+            && let Some(command) = self.history.take_undo()
+        {
+            self.on_worker(Edit {
+                command,
+                kind: EditKind::Undo,
+            });
+            return;
+        }
         let label = self.history.undo_label();
         match self.history.undo(&mut self.workbook) {
             Ok(_) => self.message = None,
@@ -558,6 +674,16 @@ impl GridModel {
     }
 
     pub fn redo(&mut self) {
+        self.copied = None;
+        if self.history.next_cells(true) > WORKER_CELLS
+            && let Some(command) = self.history.take_redo()
+        {
+            self.on_worker(Edit {
+                command,
+                kind: EditKind::Redo,
+            });
+            return;
+        }
         let label = self.history.redo_label();
         match self.history.redo(&mut self.workbook) {
             Ok(_) => self.message = None,
@@ -577,7 +703,11 @@ impl GridModel {
             Some(Drag::ResizeCol { .. }) => return PointerShape::ColResize,
             Some(Drag::ResizeRow { .. }) => return PointerShape::RowResize,
             Some(Drag::Select | Drag::Point) => return PointerShape::Normal,
+            Some(Drag::Fill { .. }) => return PointerShape::Crosshair,
             None => {}
+        }
+        if self.on_fill_handle(x, y) {
+            return PointerShape::Crosshair;
         }
         match self.layout.hit(&self.fitted_viewport(), x, y) {
             Hit::ColumnEdge { .. } => PointerShape::ColResize,
@@ -602,6 +732,10 @@ impl GridModel {
         self.tab_origin = None;
         self.navigator.end_mode = false;
         self.message = None;
+        if self.on_fill_handle(x, y) {
+            self.press_fill_handle(clicks, mods);
+            return;
+        }
         let vp = self.fitted_viewport();
         match self.layout.hit(&vp, x, y) {
             Hit::Corner => self.selection.select_all(),
@@ -672,6 +806,7 @@ impl GridModel {
         match self.drag {
             Some(Drag::Select) => self.extend_to_pointer(),
             Some(Drag::Point) => self.point_to_pointer(),
+            Some(Drag::Fill { .. }) => self.fill_to_pointer(),
             Some(Drag::ResizeCol {
                 col,
                 start,
@@ -716,7 +851,10 @@ impl GridModel {
     /// to be just past the nearest edge, so the drag keeps scrolling that
     /// way until it comes back.
     pub fn pointer_left(&mut self, x: f64, y: f64) {
-        if !matches!(self.drag, Some(Drag::Select | Drag::Point)) {
+        if !matches!(
+            self.drag,
+            Some(Drag::Select | Drag::Point | Drag::Fill { .. })
+        ) {
             return;
         }
         let (w, h) = (self.viewport.width, self.viewport.height);
@@ -763,7 +901,10 @@ impl GridModel {
     /// pointer is above or left of the cells, or at or past the bottom or
     /// right edge; faster the farther out.
     pub fn auto_scroll_speed(&self) -> (f64, f64) {
-        if !matches!(self.drag, Some(Drag::Select | Drag::Point)) {
+        if !matches!(
+            self.drag,
+            Some(Drag::Select | Drag::Point | Drag::Fill { .. })
+        ) {
             return (0.0, 0.0);
         }
         let vp = self.fitted_viewport();
@@ -794,10 +935,10 @@ impl GridModel {
         let before = self.selection.clone();
         let pushed = self.push;
         let moved = self.scroll_by(vx * dt, vy * dt);
-        if self.drag == Some(Drag::Point) {
-            self.point_to_pointer();
-        } else {
-            self.extend_to_pointer();
+        match self.drag {
+            Some(Drag::Point) => self.point_to_pointer(),
+            Some(Drag::Fill { .. }) => self.fill_to_pointer(),
+            _ => self.extend_to_pointer(),
         }
         moved || self.selection != before || self.push != pushed
     }
@@ -831,6 +972,7 @@ impl GridModel {
                 )));
             }
             Some(Drag::Select) => self.paint_selection(),
+            Some(Drag::Fill { source, target }) => self.finish_fill(source, target),
             _ => {}
         }
     }
@@ -1284,10 +1426,17 @@ impl GridModel {
             GridKey::Delete => self.clear_contents(),
             GridKey::Backspace => self.type_text(""),
             GridKey::StartEdit => self.start_edit(false),
+            GridKey::Advance(Advance::Down) if self.copied.is_some() => self.paste_with_enter(),
             GridKey::Advance(step) => {
                 self.advance(step);
                 self.reveal(self.selection.active());
             }
+            GridKey::Escape => {
+                self.painter = None;
+                self.cancel_copy();
+            }
+            GridKey::FillDown => self.fill_from_edge(true),
+            GridKey::FillRight => self.fill_from_edge(false),
         }
         true
     }

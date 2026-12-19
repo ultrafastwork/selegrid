@@ -6,12 +6,15 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fs_calc::CellArea;
 use fs_calc::style::FormatChange;
+use fs_calc::{CellArea, ForeignBlock};
+use fs_core::clipboard::PasteRefused;
 use fs_core::format::{FormatCells, Formatting, MergeKind};
 
+use crate::clipboard::PasteSpecial;
 use crate::formatting::FormatAction;
 use fs_io::FileFormat;
 
@@ -110,6 +113,25 @@ pub enum Input {
     NewWorkbook,
     /// A formatting button or shortcut.
     Format(FormatAction),
+    /// Ctrl+C, or Ctrl+X (`cut`).
+    Copy {
+        cut: bool,
+    },
+    /// Ctrl+V or Paste Special; `ours`: the clipboard holds our last copy.
+    Paste {
+        special: PasteSpecial,
+        ours: bool,
+    },
+    /// What another program copied, read off the clipboard.
+    PasteForeign {
+        block: Arc<ForeignBlock>,
+        special: PasteSpecial,
+    },
+    /// Copy `id` is on the clipboard (its sequence number), or not.
+    ClipboardWritten {
+        id: u64,
+        result: Result<u32, String>,
+    },
 }
 
 impl Input {
@@ -127,7 +149,11 @@ impl Input {
     fn skips_the_queue(&self) -> bool {
         matches!(
             self,
-            Input::Resize(..) | Input::Written { .. } | Input::Opened(_) | Input::OpenFailed(_)
+            Input::Resize(..)
+                | Input::Written { .. }
+                | Input::Opened(_)
+                | Input::OpenFailed(_)
+                | Input::ClipboardWritten { .. }
         )
     }
 }
@@ -170,6 +196,8 @@ pub enum Alert {
     OpenFailed(String),
     /// Merging would keep only the upper-left value: OK merges.
     MergeLosesValues(MergeKind),
+    /// A paste or fill that can't be made.
+    Paste(PasteRefused),
 }
 
 impl Alert {
@@ -199,6 +227,7 @@ impl Alert {
                 "Merging cells only keeps the upper-left value and discards other values.",
                 String::new(),
             ),
+            Alert::Paste(why) => (why.message(), String::new()),
         }
     }
 }
@@ -354,6 +383,10 @@ impl GridModel {
                 self.replay_queue();
             }
             Input::NewWorkbook => self.new_workbook(),
+            Input::Copy { cut } => self.copy(cut),
+            Input::Paste { special, ours } => self.paste(special, ours),
+            Input::PasteForeign { block, special } => self.paste_foreign(&block, special),
+            Input::ClipboardWritten { id, result } => self.clipboard_written(id, result),
         }
     }
 
@@ -447,6 +480,9 @@ impl GridModel {
         self.recalc_measured = true;
         self.calc_since = None;
         self.frozen_scene = None;
+        if let Some(edit) = outcome.edit.take() {
+            self.edited(edit);
+        }
         if let Some(exported) = outcome.exported.take() {
             self.exported(exported);
         }
@@ -504,6 +540,8 @@ impl GridModel {
         match &mut self.editor {
             Some(editor) => editor.insert(text),
             None => {
+                // Typing ends copy mode, as in Excel.
+                self.copied = None;
                 let cell = self.selection.active();
                 self.editor = Some(CellEditor::typing(cell, text));
                 self.reveal(cell);

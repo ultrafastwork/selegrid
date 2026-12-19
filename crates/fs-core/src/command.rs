@@ -7,10 +7,17 @@ use fs_calc::{CalcError, CellSnapshot};
 
 use crate::workbook::Workbook;
 
-/// An edit that can apply itself and take itself back.
-pub trait Command: fmt::Debug {
+/// An edit that can apply itself and take itself back. `Send`: a big one
+/// runs on the recalculation worker (see [`Workbook::start_edit`]).
+pub trait Command: fmt::Debug + Send {
     /// What the edit is, for "Undo …" (Excel's names).
     fn label(&self) -> &'static str;
+
+    /// About how many cells it writes: an edit of many runs away from the
+    /// UI thread. Most edits are small.
+    fn cells(&self) -> u64 {
+        0
+    }
 
     /// Makes the edit. Called again for redo, so it must work after
     /// [`Command::revert`].
@@ -134,6 +141,64 @@ impl History {
         Ok(())
     }
 
+    /// The last edit, taken off to be undone elsewhere; give it back with
+    /// [`History::finish`].
+    pub fn take_undo(&mut self) -> Option<Box<dyn Command>> {
+        self.undo.pop()
+    }
+
+    /// The last undone edit, taken off to be made again elsewhere.
+    pub fn take_redo(&mut self) -> Option<Box<dyn Command>> {
+        self.redo.pop()
+    }
+
+    /// How many cells undo (`redo`: redo) would write.
+    pub fn next_cells(&self, redo: bool) -> u64 {
+        let stack = if redo { &self.redo } else { &self.undo };
+        stack.last().map_or(0, |c| c.cells())
+    }
+
+    /// Keeps an edit made elsewhere as [`History::run`], [`History::undo`]
+    /// or [`History::redo`] would have: on its stack when it worked, else
+    /// where it was (a failed new edit is dropped).
+    pub fn finish(&mut self, done: EditDone) -> Result<(), CalcError> {
+        let EditDone {
+            command,
+            kind,
+            result,
+        } = done;
+        match (kind, result) {
+            (EditKind::Run, Ok(())) => {
+                self.changes += 1;
+                self.redo.clear();
+                self.undo.push(command);
+                if self.undo.len() > self.limit {
+                    self.undo.remove(0);
+                }
+                Ok(())
+            }
+            (EditKind::Redo, Ok(())) => {
+                self.changes += 1;
+                self.undo.push(command);
+                Ok(())
+            }
+            (EditKind::Undo, Ok(())) => {
+                self.changes += 1;
+                self.redo.push(command);
+                Ok(())
+            }
+            (EditKind::Run, Err(err)) => Err(err),
+            (EditKind::Undo, Err(err)) => {
+                self.undo.push(command);
+                Err(err)
+            }
+            (EditKind::Redo, Err(err)) => {
+                self.redo.push(command);
+                Err(err)
+            }
+        }
+    }
+
     /// The label of the edit undo would take back.
     pub fn undo_label(&self) -> Option<&'static str> {
         self.undo.last().map(|c| c.label())
@@ -142,6 +207,38 @@ impl History {
     /// The label of the edit redo would make again.
     pub fn redo_label(&self) -> Option<&'static str> {
         self.redo.last().map(|c| c.label())
+    }
+}
+
+/// What an edit made elsewhere was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    /// A new edit ([`History::run`]).
+    Run,
+    Undo,
+    Redo,
+}
+
+/// An edit to make on the recalculation worker.
+#[derive(Debug)]
+pub struct Edit {
+    pub command: Box<dyn Command>,
+    pub kind: EditKind,
+}
+
+/// An edit made on the recalculation worker, for [`History::finish`].
+#[derive(Debug)]
+pub struct EditDone {
+    pub command: Box<dyn Command>,
+    pub kind: EditKind,
+    pub result: Result<(), CalcError>,
+}
+
+impl PartialEq for EditDone {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.result == other.result
+            && self.command.label() == other.command.label()
     }
 }
 
@@ -496,6 +593,67 @@ impl Command for SetFrozenPanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_made_on_the_worker_undo_and_redo() {
+        let mut wb = wb();
+        let mut history = History::new();
+        let content = |wb: &Workbook| wb.engine().content(0, 1, 1).unwrap_or_default();
+        let round = |wb: &mut Workbook, history: &mut History, edit: Edit| {
+            let job = match wb.start_edit(edit) {
+                Ok(job) => job,
+                Err(_) => panic!("the engine was out"),
+            };
+            assert!(wb.is_calculating());
+            let mut outcome = wb.finish_recalc(job.run());
+            let done = outcome.edit.take();
+            assert!(done.as_ref().is_some_and(|d| d.result.is_ok()));
+            if let Some(done) = done {
+                assert_eq!(history.finish(done), Ok(()));
+            }
+        };
+        let typing = Box::new(SetCells::typing(0, 1, 1, "=2*21".to_owned()));
+        round(
+            &mut wb,
+            &mut history,
+            Edit {
+                command: typing,
+                kind: EditKind::Run,
+            },
+        );
+        assert_eq!(content(&wb), "=2*21");
+        assert_eq!(
+            wb.engine().display_value(0, 1, 1).ok().as_deref(),
+            Some("42")
+        );
+        assert_eq!(history.changes(), 1);
+        let Some(command) = history.take_undo() else {
+            panic!("nothing to undo")
+        };
+        round(
+            &mut wb,
+            &mut history,
+            Edit {
+                command,
+                kind: EditKind::Undo,
+            },
+        );
+        assert_eq!(content(&wb), "");
+        let Some(command) = history.take_redo() else {
+            panic!("nothing to redo")
+        };
+        round(
+            &mut wb,
+            &mut history,
+            Edit {
+                command,
+                kind: EditKind::Redo,
+            },
+        );
+        assert_eq!(content(&wb), "=2*21");
+        assert_eq!(history.undo_label(), Some("Typing"));
+        assert_eq!(history.changes(), 3);
+    }
 
     fn wb() -> Workbook {
         match Workbook::new_empty() {

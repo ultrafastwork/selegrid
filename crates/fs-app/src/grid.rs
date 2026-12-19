@@ -12,9 +12,12 @@ use fs_core::navigation::{Direction, NavKey};
 use fs_core::{Advance, EditMode, RecalcJob};
 use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
+use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
 use crate::document::{FileTask, WriteTarget};
+use crate::system_clipboard;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::ScrollbarSetting;
+use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::element::input;
 use nsh_core::keymap::{Keystroke, OverFocused, When};
 use nsh_core::prelude::*;
@@ -22,7 +25,7 @@ use nsh_core::prelude::*;
 use crate::editing::{Alert, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
-use crate::paint::{Palette, painter};
+use crate::paint::{ANT_DASH, Palette, painter};
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
 
@@ -64,6 +67,11 @@ pub struct Grid {
     /// File writes running on worker threads, and how many.
     writes: Stored<Vec<Spawned<()>>>,
     writes_running: Stored<u32>,
+    /// The latest clipboard write and read, on worker threads.
+    clip_write: Stored<Option<Spawned<()>>>,
+    clip_read: Stored<Option<Spawned<()>>>,
+    /// The copied cells' dash offset, marching while there are any.
+    ants: Stored<Option<AnimatedValue>>,
     /// The owner the grid was made under. Tasks start under it: an input
     /// handler may run under a key binding that ends with the edit, and
     /// its owner would cancel them.
@@ -99,6 +107,13 @@ fn captured_keys() -> KeyCapture {
         "f2",
         "delete",
         "backspace",
+        "escape",
+        "ctrl+c",
+        "ctrl+x",
+        "ctrl+v",
+        "ctrl+d",
+        "ctrl+r",
+        "ctrl+alt+v",
     ] {
         names.push(key.to_owned());
     }
@@ -149,10 +164,18 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
         "F2" if plain && !m.shift => key(GridKey::StartEdit),
         "Delete" if plain && !m.shift => key(GridKey::Delete),
         "Backspace" if plain && !m.shift => key(GridKey::Backspace),
-        "Escape" if plain && !m.shift => Some(Input::Format(FormatAction::PainterCancel)),
+        "Escape" if plain && !m.shift => key(GridKey::Escape),
         _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
             // By the physical key, as Excel does on other layouts.
             "KeyA" => key(GridKey::SelectAll),
+            "KeyC" => Some(Input::Copy { cut: false }),
+            "KeyX" => Some(Input::Copy { cut: true }),
+            "KeyV" => Some(Input::Paste {
+                special: PasteSpecial::default(),
+                ours: false,
+            }),
+            "KeyD" => key(GridKey::FillDown),
+            "KeyR" => key(GridKey::FillRight),
             "KeyZ" => key(GridKey::Undo),
             "KeyY" => key(GridKey::Redo),
             "KeyB" | "Digit2" => format(FormatAction::Bold),
@@ -276,6 +299,9 @@ impl Grid {
             recovery: stored(None),
             writes: stored(Vec::new()),
             writes_running: stored(0),
+            clip_write: stored(None),
+            clip_read: stored(None),
+            ants: stored(None),
             owner: Owner::current(),
         }
     }
@@ -358,6 +384,110 @@ impl Grid {
         self.writes_running.with(|n| *n += 1);
     }
 
+    /// Pastes: our copy if the clipboard still holds it, else what another
+    /// program copied.
+    pub fn paste(self, special: PasteSpecial) {
+        let current = system_clipboard::sequence();
+        self.update(|m| {
+            let ours = m.clipboard_is_ours(current);
+            m.input(Input::Paste { special, ours });
+        });
+    }
+
+    /// Paste Special (Ctrl+Alt+V): Excel's common choices as a menu.
+    pub fn paste_special_menu(self) {
+        drop(popup_menu(self.paste_items()));
+    }
+
+    /// The Paste menu's items.
+    pub fn paste_items(self) -> Vec<MenuItem> {
+        let grid = self;
+        let item = move |label: &'static str, what: PasteKind, transpose: bool, skip: bool| {
+            MenuItem::new(label).on_select(move || {
+                grid.paste(PasteSpecial {
+                    what,
+                    transpose,
+                    skip_blanks: skip,
+                });
+                grid.focus.focus();
+            })
+        };
+        vec![
+            item("Paste", PasteKind::All, false, false),
+            item("Formulas", PasteKind::Formulas, false, false),
+            item("Values", PasteKind::Values, false, false),
+            item("Formatting", PasteKind::Formats, false, false),
+            MenuItem::separator(),
+            item("Transpose", PasteKind::All, true, false),
+            item("Values, Transposed", PasteKind::Values, true, false),
+            item("Skip Blanks", PasteKind::All, false, true),
+        ]
+    }
+
+    /// Clipboard work on a worker thread: our copy onto the clipboard, or
+    /// what another program put there into a paste.
+    fn clip(self, task: ClipTask) {
+        let grid = self;
+        match task {
+            ClipTask::Write { id, data } => {
+                system_clipboard::newest(id);
+                let task = self.spawn_task(async move {
+                    let done = blocking(move || system_clipboard::write(id, &data)).await;
+                    let result = done.unwrap_or_else(|err| Err(err.to_string()));
+                    if result.as_ref().is_err_and(|e| e == "a newer copy came") {
+                        return;
+                    }
+                    grid.update(|m| m.input(Input::ClipboardWritten { id, result }));
+                });
+                self.clip_write.replace(Some(task));
+            }
+            ClipTask::Read { special } => {
+                let task = self.spawn_task(async move {
+                    let read = blocking(system_clipboard::read).await;
+                    let read = read.unwrap_or_else(|err| Err(err.to_string()));
+                    grid.update(|m| match read {
+                        Ok(Some(block)) => m.input(Input::PasteForeign {
+                            block: Arc::new(block),
+                            special,
+                        }),
+                        Ok(None) => {
+                            m.message = Some("There's nothing on the clipboard to paste.".into());
+                        }
+                        Err(why) => m.message = Some(format!("Couldn't use the clipboard: {why}")),
+                    });
+                });
+                self.clip_read.replace(Some(task));
+            }
+        }
+    }
+
+    /// Starts the marching ants when cells are copied and stops them after:
+    /// the canvas reads the animated dash offset, so marching costs no
+    /// redraws of the scene.
+    fn march_ants(self) {
+        let copied = self.model.with(|m| m.copied.is_some());
+        let running = self.ants.with(|a| a.is_some());
+        if copied && !running {
+            let value = self.owner.run(|| animated_value(0.0));
+            drop(
+                value.keyframes(
+                    [Keyframe::new(0.0), Keyframe::new(-2.0 * ANT_DASH)],
+                    KeyframeTiming::new(500.0)
+                        .easing(Easing::Linear)
+                        .infinite()
+                        .frame_rate(20.0),
+                ),
+            );
+            self.ants.replace(Some(value));
+            self.revision.update(|r| *r = r.wrapping_add(1));
+        } else if !copied && running {
+            if let Some(value) = self.ants.with(|a| a.take()) {
+                value.stop();
+            }
+            self.revision.update(|r| *r = r.wrapping_add(1));
+        }
+    }
+
     /// Changes the model and draws again, then follows up: a recalculation
     /// to run, the keyboard focus, the editor's selection, dialogs.
     pub fn update<R>(&self, f: impl FnOnce(&mut GridModel) -> R) -> R {
@@ -402,6 +532,10 @@ impl Grid {
         if let Some(task) = self.model.with(|m| m.take_file_task()) {
             self.write(task);
         }
+        if let Some(task) = self.model.with(|m| m.take_clip_task()) {
+            self.clip(task);
+        }
+        self.march_ants();
         let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
             Some(e) if !m.hide_editor => {
                 let (a, c) = e.selection();
@@ -558,6 +692,7 @@ impl Grid {
             PointerShape::Normal => Cursor::Default,
             PointerShape::ColResize => Cursor::ColResize,
             PointerShape::RowResize => Cursor::RowResize,
+            PointerShape::Crosshair => Cursor::Crosshair,
         };
         if self.cursor.get_untracked() != cursor {
             self.cursor.set(cursor);
@@ -693,8 +828,10 @@ impl Grid {
                 let started = Instant::now();
                 let scene = m.scene();
                 let looks = &m.looks;
-                let drawing = painter(&scene, &palette, &mut |key, size| {
-                    looks.borrow_mut().css(key, size).to_owned()
+                let drawing = grid.ants.with(|ants| {
+                    painter(&scene, &palette, ants.as_ref(), &mut |key, size| {
+                        looks.borrow_mut().css(key, size).to_owned()
+                    })
                 });
                 if let Some(stats) = &mut m.stats {
                     stats.record.push(started.elapsed());
@@ -792,8 +929,15 @@ impl Grid {
             grid.release_at(x, y);
         })
         .on_key_down(move |e: &KeyEvent| {
-            if let Some(input) = canvas_input(e) {
-                grid.send(input);
+            let m = e.modifiers;
+            if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyV" {
+                grid.paste_special_menu();
+                return;
+            }
+            match canvas_input(e) {
+                Some(Input::Paste { special, .. }) => grid.paste(special),
+                Some(input) => grid.send(input),
+                None => {}
             }
         })
     }

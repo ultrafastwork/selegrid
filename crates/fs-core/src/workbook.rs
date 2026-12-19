@@ -15,6 +15,7 @@ use fs_calc::{
     CalcError, CellArea, CellSnapshot, Engine, Exported, IronCalcEngine, SaveSnapshot, ValueKind,
 };
 
+use crate::command::{Edit, EditDone, EditKind};
 use crate::navigation::SheetData;
 
 /// A cell on a sheet: (sheet, row, column).
@@ -50,6 +51,8 @@ pub struct RecalcOutcome {
     pub failed: Option<String>,
     /// What the job's [`Exporter`] made, if it had one.
     pub exported: Option<Result<Exported, String>>,
+    /// The edit the job made first, for [`crate::History::finish`].
+    pub edit: Option<EditDone>,
 }
 
 /// A recalculation to run on a worker thread: [`RecalcJob::run`], then
@@ -59,6 +62,8 @@ pub struct RecalcJob {
     /// Recalculate (a save of an unchanged workbook doesn't need to).
     evaluate: bool,
     export: Option<Exporter>,
+    /// An edit to make first.
+    edit: Option<Edit>,
 }
 
 /// A finished [`RecalcJob`].
@@ -69,12 +74,33 @@ pub struct RecalcDone {
     took: Duration,
     panic: Option<String>,
     exported: Option<Result<Exported, String>>,
+    edit: Option<EditDone>,
 }
 
 impl RecalcJob {
     /// Recalculates, then exports if asked. A panic in the engine or the
     /// exporter is caught, so the workbook always comes back.
     pub fn run(mut self) -> RecalcDone {
+        let edit = self.edit.take().map(|Edit { mut command, kind }| {
+            let engine = std::mem::replace(&mut self.engine, Box::new(Calculating));
+            let mut wb = Workbook::from_engine(engine);
+            let result = catch_unwind(AssertUnwindSafe(|| match kind {
+                EditKind::Run | EditKind::Redo => command.apply(&mut wb),
+                EditKind::Undo => command.revert(&mut wb),
+            }))
+            .unwrap_or_else(|payload| {
+                Err(CalcError::from(format!(
+                    "it failed: {}",
+                    fs_calc::panic_message(payload.as_ref())
+                )))
+            });
+            self.engine = wb.engine;
+            EditDone {
+                command,
+                kind,
+                result,
+            }
+        });
         let started = Instant::now();
         let mut circular = None;
         let mut panic = None;
@@ -106,6 +132,7 @@ impl RecalcJob {
             took,
             panic,
             exported,
+            edit,
         }
     }
 }
@@ -211,6 +238,18 @@ impl Workbook {
         self.start_job(self.dirty, Some(export))
     }
 
+    /// Takes the engine out to make `edit` and recalculate after it, on a
+    /// worker thread; gives the edit back when the engine is already out.
+    pub fn start_edit(&mut self, edit: Edit) -> Result<RecalcJob, Edit> {
+        match self.start_job(true, None) {
+            Some(mut job) => {
+                job.edit = Some(edit);
+                Ok(job)
+            }
+            None => Err(edit),
+        }
+    }
+
     fn start_job(&mut self, evaluate: bool, export: Option<Exporter>) -> Option<RecalcJob> {
         if self.calculating {
             return None;
@@ -224,6 +263,7 @@ impl Workbook {
             engine,
             evaluate,
             export,
+            edit: None,
         })
     }
 
@@ -240,11 +280,13 @@ impl Workbook {
                 new_circular: None,
                 failed: Some(format!("Recalculation failed: {panic}")),
                 exported: done.exported,
+                edit: done.edit,
             };
         }
         let Some(circular) = done.circular else {
             return RecalcOutcome {
                 exported: done.exported,
+                edit: done.edit,
                 ..RecalcOutcome::default()
             };
         };
@@ -258,6 +300,7 @@ impl Workbook {
             new_circular,
             failed: None,
             exported: done.exported,
+            edit: done.edit,
         }
     }
 

@@ -8,6 +8,9 @@ use nsh_core::prelude::*;
 
 pub use crate::model::CELL_FONT;
 
+/// The length of a marching ant (and of the gap after it), in points.
+pub const ANT_DASH: f32 = 4.0;
+
 /// The color of `role` in light and dark appearance.
 fn adaptive(role: Role) -> AdaptiveColor {
     match role {
@@ -70,11 +73,13 @@ fn bounds(r: &Rect) -> Bounds<Points> {
     }
 }
 
-/// Records `scene` as a canvas drawing; `font` gives the CSS font of a
-/// cell font key at a size.
+/// Records `scene` as a canvas drawing; `ants` moves the copied cells'
+/// dashes (still without it); `font` gives the CSS font of a cell font key
+/// at a size.
 pub fn painter(
     scene: &Scene,
     palette: &Palette,
+    ants: Option<&AnimatedValue>,
     font: &mut dyn FnMut(u32, f64) -> String,
 ) -> Painter {
     let mut p = Painter::new()
@@ -170,6 +175,25 @@ pub fn painter(
                     current_font = Some(*f);
                 }
                 p = p.fill_text(text, *x as f32, *y as f32);
+            }
+            Item::Ants { rect } => {
+                // Excel's marching ants: dashes of the selection color
+                // moving round over a light line.
+                let inset = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0);
+                p = p
+                    .stroke_style(palette.color(Role::Background))
+                    .line_width(2.0)
+                    .stroke_rect(bounds(&inset))
+                    .stroke_style(palette.color(Role::SelectionBorder))
+                    .line_dash(&[Points(ANT_DASH), Points(ANT_DASH)]);
+                p = match ants {
+                    Some(offset) => p.line_dash_offset(offset),
+                    None => p.line_dash_offset(0.0),
+                };
+                p = p
+                    .stroke_rect(bounds(&inset))
+                    .line_dash(&[])
+                    .line_dash_offset(0.0);
             }
             Item::PushClip(rect) => {
                 p = p.save().begin_path().rect(bounds(rect)).clip();

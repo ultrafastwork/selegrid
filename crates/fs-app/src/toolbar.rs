@@ -329,6 +329,23 @@ pub fn format_bar(grid: Grid) -> impl IntoElement {
         .gap_1()
         .border_b(px(1.0))
         .border_color(move || theme().border)
+        .child(tool(
+            fixed("Cut"),
+            || false,
+            move || {
+                grid.send(Input::Copy { cut: true });
+                grid.focus.focus();
+            },
+        ))
+        .child(tool(
+            fixed("Copy"),
+            || false,
+            move || {
+                grid.send(Input::Copy { cut: false });
+                grid.focus.focus();
+            },
+        ))
+        .child(menu(fixed("Paste ▾"), move || grid.paste_items()))
         .child(painter)
         .child(divider())
         .child(menu(

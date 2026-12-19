@@ -12,10 +12,18 @@
 #       bold, number format). Fails on any difference.
 #       -Only xml|html|text puts just that format on the clipboard (with the
 #       text, as programs always do) and checks expected-<format>.tsv.
+#       -AsIs pastes what is on the clipboard already (put there by the app's
+#       own code: `cargo run -p fs-app --example clipboard_live -- put <folder>`).
+#   ./scripts/excel-clipboard.ps1 dump <folder> -Run '<command>'
+#       Runs <command> while Excel's copy is still on the clipboard (Excel
+#       renders its formats on request), e.g. the app's reader:
+#       -Run 'cargo run -q -p fs-app --example clipboard_live -- get <folder>'.
 param(
     [Parameter(Mandatory)][ValidateSet('dump', 'paste')][string]$Mode,
     [Parameter(Mandatory)][string]$Folder,
-    [ValidateSet('all', 'xml', 'html', 'text')][string]$Only = 'all'
+    [ValidateSet('all', 'xml', 'html', 'text')][string]$Only = 'all',
+    [switch]$AsIs,
+    [string]$Run
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -103,6 +111,10 @@ try {
             [IO.File]::WriteAllBytes((Join-Path $Folder 'xmlss.xml'), $bytes)
         }
         Write-Host "Saved to $Folder"
+        if ($Run) {
+            Invoke-Expression $Run
+            if ($LASTEXITCODE -ne 0) { Write-Host "FAIL $Run" -ForegroundColor Red; $failed++ }
+        }
     } else {
         $data = [System.Windows.Forms.DataObject]::new()
         $text = [IO.File]::ReadAllText((Join-Path $Folder 'text.txt'))
@@ -116,7 +128,7 @@ try {
         if ((Test-Path $xmlPath) -and ($Only -in 'all', 'xml')) {
             $data.SetData('XML Spreadsheet', [IO.MemoryStream]::new([IO.File]::ReadAllBytes($xmlPath)))
         }
-        [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+        if (-not $AsIs) { [System.Windows.Forms.Clipboard]::SetDataObject($data, $true) }
         $ws.Activate()
         $ws.Range('A1').Select() | Out-Null
         $ws.Paste()

@@ -2,8 +2,6 @@
 //! show, rows ended by CRLF, fields holding a tab, a line break or a
 //! leading quote put in quotes.
 
-use std::collections::HashMap;
-
 use fs_calc::{BlockData, ForeignBlock, ForeignCell, ForeignInput};
 
 use super::{shown, used_size};
@@ -11,27 +9,38 @@ use super::{shown, used_size};
 /// The block as text.
 pub fn write_text(data: &BlockData) -> String {
     let (rows, cols) = used_size(data);
-    let mut grid: HashMap<(u32, u32), String> = HashMap::with_capacity(data.cells.len());
-    for c in &data.cells {
-        let text = shown(c, data.looks.get(&c.style));
-        if !text.is_empty() {
-            grid.insert((c.row, c.col), text);
-        }
+    // The cells come row by row; any out of order are sorted first.
+    let in_order = data
+        .cells
+        .windows(2)
+        .all(|w| (w[0].row, w[0].col) < (w[1].row, w[1].col));
+    let mut order: Vec<usize> = (0..data.cells.len()).collect();
+    if !in_order {
+        order.sort_by_key(|&i| (data.cells[i].row, data.cells[i].col));
     }
-    let mut out = String::with_capacity(grid.values().map(|t| t.len() + 1).sum::<usize>() + 2);
+    let mut out = String::with_capacity(data.cells.len() * 8 + rows as usize * 2);
+    let mut next = order.iter().map(|&i| &data.cells[i]).peekable();
     for r in 0..rows {
         for c in 0..cols {
             if c > 0 {
                 out.push('\t');
             }
-            if let Some(t) = grid.get(&(r, c)) {
-                if t.contains(['\t', '\n', '\r']) || t.starts_with('"') {
-                    out.push('"');
-                    out.push_str(&t.replace('"', "\"\""));
-                    out.push('"');
-                } else {
-                    out.push_str(t);
-                }
+            while next
+                .peek()
+                .is_some_and(|cell| (cell.row, cell.col) < (r, c))
+            {
+                next.next();
+            }
+            let Some(cell) = next.next_if(|cell| cell.row == r && cell.col == c) else {
+                continue;
+            };
+            let t = shown(cell, data.looks.get(&cell.style));
+            if t.contains(['\t', '\n', '\r']) || t.starts_with('"') {
+                out.push('"');
+                out.push_str(&t.replace('"', "\"\""));
+                out.push('"');
+            } else {
+                out.push_str(&t);
             }
         }
         out.push_str("\r\n");

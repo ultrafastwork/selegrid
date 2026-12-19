@@ -19,6 +19,11 @@ use crate::selection::CellRange;
 use crate::workbook::Workbook;
 use crate::{MAX_COLS, MAX_ROWS};
 
+/// How many cells  holds.
+pub(crate) fn area_cells(a: &CellArea) -> u64 {
+    u64::from(a.bottom - a.top + 1) * u64::from(a.right - a.left + 1)
+}
+
 /// Why a paste can't be made, in Excel's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteRefused {
@@ -270,6 +275,10 @@ impl Command for PasteCells {
         self.label
     }
 
+    fn cells(&self) -> u64 {
+        area_cells(&self.target)
+    }
+
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         let before = Before::take(wb, self.sheet, &[self.target])?;
         if let Err(err) = self.write(wb) {
@@ -451,6 +460,10 @@ impl Command for PasteForeign {
         }
     }
 
+    fn cells(&self) -> u64 {
+        area_cells(&self.target)
+    }
+
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         let before = Before::take(wb, self.sheet, &[self.target])?;
         if let Err(err) = self.write(wb) {
@@ -554,6 +567,10 @@ impl MoveCells {
 impl Command for MoveCells {
     fn label(&self) -> &'static str {
         "Paste"
+    }
+
+    fn cells(&self) -> u64 {
+        area_cells(&self.from)
     }
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {

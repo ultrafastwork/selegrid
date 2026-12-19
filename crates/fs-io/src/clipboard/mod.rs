@@ -37,14 +37,20 @@ pub struct Formats {
 /// would turn them down.
 pub const RICH_LIMIT: usize = 1_000_000;
 
-/// Everything for the clipboard.
+/// Everything for the clipboard, the three formats side by side on their
+/// own threads.
 pub fn write_all(data: &BlockData) -> Formats {
     let rich = data.cells.len() <= RICH_LIMIT;
-    Formats {
-        text: write_text(data),
-        html: rich.then(|| write_html(data)),
-        xml: rich.then(|| write_xml(data)),
-    }
+    std::thread::scope(|s| {
+        let html = s.spawn(|| rich.then(|| write_html(data)));
+        let xml = s.spawn(|| rich.then(|| write_xml(data)));
+        let text = write_text(data);
+        Formats {
+            text,
+            html: html.join().unwrap_or(None),
+            xml: xml.join().unwrap_or(None),
+        }
+    })
 }
 
 /// The rows and columns that hold something (a whole column copied holds

@@ -15,7 +15,7 @@ pub mod selection;
 pub mod workbook;
 
 pub use address::{CellRef, ParseAddressError};
-pub use command::{Command, History, SetCells};
+pub use command::{Command, Edit, EditDone, EditKind, History, SetCells};
 pub use edit::{CellEditor, EditMode};
 pub use fs_calc::Exported;
 pub use fs_calc::{MAX_COLS, MAX_ROWS};

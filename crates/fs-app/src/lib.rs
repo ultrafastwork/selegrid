@@ -16,6 +16,7 @@ use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 
 pub mod bench;
+pub mod clipboard;
 pub mod document;
 pub mod editing;
 pub mod files;
@@ -25,6 +26,7 @@ pub mod looks;
 pub mod model;
 pub mod paint;
 pub mod startup;
+pub mod system_clipboard;
 pub mod toolbar;
 
 use files::Files;

@@ -270,6 +270,11 @@ pub enum Item {
         role: Role,
         font: Option<(u32, f64)>,
     },
+    /// The copied cells' outline: dashes that march (the painter moves
+    /// them).
+    Ants {
+        rect: Rect,
+    },
     /// Clips what follows to `rect`, until the matching [`Item::PopClip`].
     PushClip(Rect),
     /// Rotates what follows by `degrees` counterclockwise around (`x`,
@@ -354,13 +359,22 @@ impl Block {
 }
 
 /// The selection as the grid draws it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SelectionView {
     pub blocks: Vec<Block>,
     pub active: (u32, u32),
     /// The references of the formula being edited, outlined in color.
     pub refs: Vec<RefOutline>,
+    /// The cells copied or cut (the marching ants).
+    pub copied: Option<Block>,
+    /// Draw the fill handle at the selection's bottom-right corner.
+    pub fill_handle: bool,
+    /// Where a fill-handle drag would fill (source and target together).
+    pub fill_preview: Option<Block>,
 }
+
+/// The fill handle's size, in view points.
+pub const FILL_HANDLE: f64 = 6.0;
 
 /// A reference of the formula being edited, as the grid outlines it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1319,13 +1333,29 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
         }
     }
     if selection.blocks.len() == 1 {
-        // One block: a thick border around it.
-        if let Some(rect) = block_rect(&selection.blocks[0], pane) {
+        // One block: a thick border around it, and the fill handle at its
+        // bottom-right corner when that is in this pane.
+        let block = &selection.blocks[0];
+        if let Some(rect) = block_rect(block, pane) {
             items.push(Item::Outline {
                 rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
                 role: Role::SelectionBorder,
                 width: 2.0,
             });
+            let corner_shown = pane.rows.last().is_some_and(|l| l.index >= block.bottom)
+                && pane.cols.last().is_some_and(|l| l.index >= block.right);
+            if selection.fill_handle && corner_shown {
+                let (x, y) = (rect.right(), rect.bottom());
+                let h = FILL_HANDLE;
+                items.push(Item::Fill {
+                    rect: Rect::new(x - h / 2.0 - 1.0, y - h / 2.0 - 1.0, h + 2.0, h + 2.0),
+                    role: Role::Background,
+                });
+                items.push(Item::Fill {
+                    rect: Rect::new(x - h / 2.0, y - h / 2.0, h, h),
+                    role: Role::SelectionBorder,
+                });
+            }
         }
     } else if let Some(cell) = active {
         // Several blocks: a thin border around the active cell.
@@ -1343,6 +1373,25 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
                 width: if r.pointed { 2.0 } else { 1.0 },
             });
         }
+    }
+    if let Some(rect) = selection.fill_preview.and_then(|b| block_rect(&b, pane)) {
+        let (x0, y0, x1, y1) = (rect.x, rect.y, rect.right() - 1.0, rect.bottom() - 1.0);
+        items.push(Item::Strokes {
+            role: Role::FrozenLine,
+            width: 1.0,
+            dash: &[3.0, 3.0],
+            segments: vec![
+                [x0, y0, x1, y0],
+                [x1, y0, x1, y1],
+                [x1, y1, x0, y1],
+                [x0, y1, x0, y0],
+            ],
+        });
+    }
+    if let Some(rect) = selection.copied.and_then(|b| block_rect(&b, pane)) {
+        items.push(Item::Ants {
+            rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
+        });
     }
 }
 
@@ -1597,6 +1646,7 @@ mod tests {
             }],
             active: (row, col),
             refs: Vec::new(),
+            ..SelectionView::default()
         }
     }
 
@@ -1701,6 +1751,7 @@ mod tests {
             }],
             active: (2, 2),
             refs: Vec::new(),
+            ..SelectionView::default()
         };
         let scene = build(&layout(), &vp(), &mut cells, &sel, None);
         let tints: Vec<Rect> = scene
@@ -1744,6 +1795,7 @@ mod tests {
             }],
             active: (1, 2),
             refs: Vec::new(),
+            ..SelectionView::default()
         };
         let scene = build(&layout(), &vp(), &mut cells, &sel, None);
         let header_text = |label: &str| {
