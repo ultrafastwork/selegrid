@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use fs_calc::CellArea;
 use fs_calc::style::FormatChange;
-use fs_core::format::{FormatCells, Formatting};
+use fs_core::format::{FormatCells, Formatting, MergeKind};
+
+use crate::formatting::FormatAction;
 use fs_io::FileFormat;
 
 use crate::document::{Handoff, OpenedFile, WriteTarget};
@@ -106,6 +108,8 @@ pub enum Input {
     OpenFailed(String),
     /// File > New.
     NewWorkbook,
+    /// A formatting button or shortcut.
+    Format(FormatAction),
 }
 
 impl Input {
@@ -164,6 +168,8 @@ pub enum Alert {
     SaveFailed(String),
     /// Opening a file failed.
     OpenFailed(String),
+    /// Merging would keep only the upper-left value: OK merges.
+    MergeLosesValues(MergeKind),
 }
 
 impl Alert {
@@ -189,6 +195,10 @@ impl Alert {
             Alert::Failed(why) => ("FastSpreadsheet couldn't recalculate", why.clone()),
             Alert::SaveFailed(why) => ("FastSpreadsheet couldn't save the file", why.clone()),
             Alert::OpenFailed(why) => ("FastSpreadsheet couldn't open the file", why.clone()),
+            Alert::MergeLosesValues(_) => (
+                "Merging cells only keeps the upper-left value and discards other values.",
+                String::new(),
+            ),
         }
     }
 }
@@ -268,6 +278,7 @@ impl GridModel {
                 }
             }
             Input::ToggleFreeze => self.toggle_freeze(),
+            Input::Format(action) => self.format_action(action),
             Input::Type(text) => self.type_text(&text),
             Input::EditKey(key) => self.edit_key(key),
             Input::EditorText { text } => {

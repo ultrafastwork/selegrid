@@ -19,11 +19,13 @@ pub mod bench;
 pub mod document;
 pub mod editing;
 pub mod files;
+pub mod formatting;
 pub mod grid;
 pub mod looks;
 pub mod model;
 pub mod paint;
 pub mod startup;
+pub mod toolbar;
 
 use files::Files;
 use fs_core::Workbook;
@@ -198,6 +200,7 @@ pub fn App() -> impl IntoElement {
                     }
                 })
                 .child(toolbar(grid, files))
+                .child(toolbar::format_bar(grid))
                 .child(grid.formula_bar())
                 .child(grid.view())
                 .child(status_bar(grid))

@@ -1,0 +1,449 @@
+//! The Home tab's formatting strip: font, alignment, number, styles. The
+//! buttons send [`FormatAction`]s to the model through the input queue, so
+//! they wait for a running recalculation like typing does.
+
+use fs_calc::style::{Color, FormatChange, HAlign, Underline, VAlign};
+use fs_core::format::{BorderPreset, MergeKind, codes};
+use nsh_base::{AlertDialogInput, alert_dialog, theme};
+use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::prelude::*;
+
+use crate::editing::Input;
+use crate::formatting::FormatAction;
+use crate::grid::Grid;
+
+/// The fonts the font menu offers (Windows 11 has them all).
+pub const FONTS: [&str; 14] = [
+    "Aptos",
+    "Arial",
+    "Calibri",
+    "Calibri Light",
+    "Cambria",
+    "Candara",
+    "Consolas",
+    "Courier New",
+    "Georgia",
+    "Segoe UI",
+    "Tahoma",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+];
+
+/// Excel's font size list.
+pub const SIZES: [f64; 16] = [
+    8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
+];
+
+/// Excel's Standard Colors.
+pub const STANDARD_COLORS: [(&str, u32); 10] = [
+    ("Dark Red", 0xC0_00_00),
+    ("Red", 0xFF_00_00),
+    ("Orange", 0xFF_C0_00),
+    ("Yellow", 0xFF_FF_00),
+    ("Light Green", 0x92_D0_50),
+    ("Green", 0x00_B0_50),
+    ("Light Blue", 0x00_B0_F0),
+    ("Blue", 0x00_70_C0),
+    ("Dark Blue", 0x00_20_60),
+    ("Purple", 0x70_30_A0),
+];
+
+/// The theme's colors, as Excel's color menus name them.
+const THEME_COLORS: [(&str, u32); 10] = [
+    ("White, Background 1", 0),
+    ("Black, Text 1", 1),
+    ("Background 2", 2),
+    ("Text 2", 3),
+    ("Accent 1", 4),
+    ("Accent 2", 5),
+    ("Accent 3", 6),
+    ("Accent 4", 7),
+    ("Accent 5", 8),
+    ("Accent 6", 9),
+];
+
+/// Excel's Orientation menu: name and rotation.
+const ORIENTATIONS: [(&str, u32); 6] = [
+    ("Angle Counterclockwise", 45),
+    ("Angle Clockwise", 135),
+    ("Vertical Text", 255),
+    ("Rotate Text Up", 90),
+    ("Rotate Text Down", 180),
+    ("No Rotation", 0),
+];
+
+fn send(grid: Grid, action: FormatAction) {
+    grid.send(Input::Format(action));
+    grid.focus.focus();
+}
+
+/// A strip button; `on` shows it pressed.
+fn tool(
+    label: impl Fn() -> SharedString + 'static,
+    on: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(move || {
+            if on() {
+                theme().accent
+            } else {
+                theme().background
+            }
+        })
+        .hover(|s| s.bg(theme().accent))
+        .on_press(on_press)
+        .child(text(label).text_sm())
+}
+
+/// A button that opens a menu.
+fn menu(
+    label: impl Fn() -> SharedString + 'static,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
+) -> View {
+    tool(
+        label,
+        || false,
+        move || {
+            // The menu needn't be awaited; choices run their own handlers.
+            drop(popup_menu(items()));
+        },
+    )
+}
+
+fn fixed(s: &'static str) -> impl Fn() -> SharedString + 'static {
+    move || SharedString::from(s)
+}
+
+/// A thin line between groups.
+fn divider() -> View {
+    view().w(px(1.0)).h(px(18.0)).bg(move || theme().border)
+}
+
+/// "Automatic"/"No Fill", the theme colors, the standard colors.
+fn color_items(grid: Grid, fill: bool) -> Vec<MenuItem> {
+    let set = move |color: Option<Color>| {
+        let change = if fill {
+            FormatChange::Fill(color)
+        } else {
+            FormatChange::FontColor(color.unwrap_or(Color::Auto))
+        };
+        send(grid, FormatAction::Set(change));
+    };
+    let mut items = vec![
+        MenuItem::new(if fill { "No Fill" } else { "Automatic" }).on_select(move || set(None)),
+        MenuItem::separator(),
+    ];
+    let theme_items = THEME_COLORS.iter().map(|&(name, index)| {
+        MenuItem::new(name).on_select(move || set(Some(Color::Theme { index, tint: 0.0 })))
+    });
+    items.push(MenuItem::submenu(
+        "Theme Colors",
+        theme_items.collect::<Vec<_>>(),
+    ));
+    for &(name, rgb) in &STANDARD_COLORS {
+        items
+            .push(MenuItem::new(name).on_select(move || set(Some(Color::Argb(0xFF00_0000 | rgb)))));
+    }
+    items
+}
+
+/// Asks for a number format code (More Number Formats...).
+fn ask_number_format(grid: Grid, task: Stored<Option<Spawned<()>>>) {
+    let current = grid.read(|m| m.active_look().number_format_code);
+    task.replace(Some(grid.spawn_task(async move {
+        let answer = alert_dialog()
+            .title("Format Cells")
+            .description("Type the number format code, as in Excel's Custom category.")
+            .input(
+                AlertDialogInput::new()
+                    .default_value(current)
+                    .select_text_on_focus(true)
+                    .required(true),
+            )
+            .action("ok", "OK")
+            .cancel("cancel", "Cancel")
+            .close_on_escape(true)
+            .show()
+            .await;
+        match answer {
+            Ok(r) if r.action.as_deref() == Some("ok") => {
+                if let Some(code) = r.value {
+                    send(
+                        grid,
+                        FormatAction::Set(FormatChange::NumberFormat(code.to_string())),
+                    );
+                }
+            }
+            Ok(_) => grid.focus.focus(),
+            Err(err) => log::error!("could not show the number format dialog: {err}"),
+        }
+    })));
+}
+
+/// The formatting strip.
+pub fn format_bar(grid: Grid) -> impl IntoElement {
+    let task = stored(None::<Spawned<()>>);
+    let look = move || grid.read(|m| m.active_look());
+    let font_items = move || {
+        let current = grid.read(|m| m.active_look().font.name);
+        FONTS
+            .iter()
+            .map(|&name| {
+                MenuItem::new(name)
+                    .checked(name == current)
+                    .on_select(move || {
+                        send(
+                            grid,
+                            FormatAction::Set(FormatChange::FontName(name.to_owned())),
+                        )
+                    })
+            })
+            .collect()
+    };
+    let size_items = move || {
+        let current = grid.read(|m| m.active_look().font.size);
+        SIZES
+            .iter()
+            .map(|&size| {
+                MenuItem::new(format!("{size}"))
+                    .checked((size - current).abs() < 0.01)
+                    .on_select(move || send(grid, FormatAction::Set(FormatChange::FontSize(size))))
+            })
+            .collect()
+    };
+    let border_items = move || {
+        BorderPreset::ALL
+            .iter()
+            .map(|&(preset, name)| {
+                MenuItem::new(name).on_select(move || send(grid, FormatAction::Borders(preset)))
+            })
+            .collect()
+    };
+    let merge_items = move || {
+        vec![
+            MenuItem::new("Merge & Center")
+                .on_select(move || send(grid, FormatAction::Merge(MergeKind::Center))),
+            MenuItem::new("Merge Across")
+                .on_select(move || send(grid, FormatAction::Merge(MergeKind::Across))),
+            MenuItem::new("Merge Cells")
+                .on_select(move || send(grid, FormatAction::Merge(MergeKind::Cells))),
+            MenuItem::new("Unmerge Cells").on_select(move || send(grid, FormatAction::Unmerge)),
+        ]
+    };
+    let orientation_items = move || {
+        let current = grid.read(|m| m.active_look().alignment.rotation);
+        ORIENTATIONS
+            .iter()
+            .map(|&(name, r)| {
+                MenuItem::new(name)
+                    .checked(r == current && r != 0)
+                    .on_select(move || send(grid, FormatAction::Set(FormatChange::Rotation(r))))
+            })
+            .collect()
+    };
+    let number_items = move || {
+        let current = grid.read(|m| m.active_look().number_format_code);
+        let mut items: Vec<MenuItem> = codes::MENU
+            .iter()
+            .map(|&(name, code)| {
+                MenuItem::new(name)
+                    .checked(code == current)
+                    .on_select(move || {
+                        send(
+                            grid,
+                            FormatAction::Set(FormatChange::NumberFormat(code.to_owned())),
+                        );
+                    })
+            })
+            .collect();
+        items.push(MenuItem::separator());
+        items.push(
+            MenuItem::new("More Number Formats...")
+                .on_select(move || ask_number_format(grid, task)),
+        );
+        items
+    };
+    let style_items = move || {
+        let names = grid.read(|m| m.workbook.engine().cell_style_names());
+        names
+            .into_iter()
+            .map(|name| {
+                let label = name.clone();
+                MenuItem::new(label)
+                    .on_select(move || send(grid, FormatAction::Style(name.clone())))
+            })
+            .collect()
+    };
+    let format_name = move || {
+        let code = grid.read(|m| m.active_look().number_format_code);
+        let name = codes::MENU
+            .iter()
+            .find(|(_, c)| *c == code)
+            .map_or("Custom", |(n, _)| n);
+        SharedString::from(format!("{name} ▾"))
+    };
+    let painter = view()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(move || {
+            if grid.read(|m| m.painting()) {
+                theme().accent
+            } else {
+                theme().background
+            }
+        })
+        .hover(|s| s.bg(theme().accent))
+        .on_press_down(move |e: &PressEvent| {
+            send(
+                grid,
+                FormatAction::PainterStart {
+                    keep: e.clicks >= 2,
+                },
+            );
+        })
+        .child(text("Format Painter").text_sm());
+    let act = move |a: FormatAction| move || send(grid, a.clone());
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .border_b(px(1.0))
+        .border_color(move || theme().border)
+        .child(painter)
+        .child(divider())
+        .child(menu(
+            move || SharedString::from(format!("{} ▾", look().font.name)),
+            font_items,
+        ))
+        .child(menu(
+            move || SharedString::from(format!("{} ▾", look().font.size)),
+            size_items,
+        ))
+        .child(tool(
+            fixed("B"),
+            move || look().font.bold,
+            act(FormatAction::Bold),
+        ))
+        .child(tool(
+            fixed("I"),
+            move || look().font.italic,
+            act(FormatAction::Italic),
+        ))
+        .child(tool(
+            fixed("U"),
+            move || look().font.underline == Underline::Single,
+            act(FormatAction::Underline(Underline::Single)),
+        ))
+        .child(tool(
+            fixed("UU"),
+            move || look().font.underline == Underline::Double,
+            act(FormatAction::Underline(Underline::Double)),
+        ))
+        .child(tool(
+            fixed("S"),
+            move || look().font.strike,
+            act(FormatAction::Strike),
+        ))
+        .child(menu(fixed("Borders ▾"), border_items))
+        .child(menu(fixed("Fill ▾"), move || color_items(grid, true)))
+        .child(menu(fixed("Font Color ▾"), move || {
+            color_items(grid, false)
+        }))
+        .child(divider())
+        .child(tool(
+            fixed("Top"),
+            move || look().alignment.vertical == VAlign::Top,
+            act(FormatAction::VAlign(VAlign::Top)),
+        ))
+        .child(tool(
+            fixed("Middle"),
+            move || look().alignment.vertical == VAlign::Center,
+            act(FormatAction::VAlign(VAlign::Center)),
+        ))
+        .child(tool(
+            fixed("Bottom"),
+            move || look().alignment.vertical == VAlign::Bottom,
+            act(FormatAction::VAlign(VAlign::Bottom)),
+        ))
+        .child(tool(
+            fixed("Left"),
+            move || look().alignment.horizontal == HAlign::Left,
+            act(FormatAction::Align(HAlign::Left)),
+        ))
+        .child(tool(
+            fixed("Center"),
+            move || look().alignment.horizontal == HAlign::Center,
+            act(FormatAction::Align(HAlign::Center)),
+        ))
+        .child(tool(
+            fixed("Right"),
+            move || look().alignment.horizontal == HAlign::Right,
+            act(FormatAction::Align(HAlign::Right)),
+        ))
+        .child(menu(fixed("Orientation ▾"), orientation_items))
+        .child(tool(
+            fixed("Indent −"),
+            || false,
+            act(FormatAction::Indent(-1)),
+        ))
+        .child(tool(
+            fixed("Indent +"),
+            || false,
+            act(FormatAction::Indent(1)),
+        ))
+        .child(tool(
+            fixed("Wrap Text"),
+            move || look().alignment.wrap,
+            act(FormatAction::Wrap),
+        ))
+        .child(menu(fixed("Merge ▾"), merge_items))
+        .child(divider())
+        .child(menu(format_name, number_items))
+        .child(tool(
+            fixed("$"),
+            || false,
+            act(FormatAction::Set(FormatChange::NumberFormat(
+                codes::ACCOUNTING.to_owned(),
+            ))),
+        ))
+        .child(tool(
+            fixed("%"),
+            || false,
+            act(FormatAction::Set(FormatChange::NumberFormat(
+                codes::PERCENT.to_owned(),
+            ))),
+        ))
+        .child(tool(
+            fixed(","),
+            || false,
+            act(FormatAction::Set(FormatChange::NumberFormat(
+                codes::COMMA.to_owned(),
+            ))),
+        ))
+        .child(tool(
+            fixed(".0 +"),
+            || false,
+            act(FormatAction::Decimals(true)),
+        ))
+        .child(tool(
+            fixed(".00 −"),
+            || false,
+            act(FormatAction::Decimals(false)),
+        ))
+        .child(divider())
+        .child(menu(fixed("Cell Styles ▾"), style_items))
+        .child(tool(
+            fixed("Clear Formats"),
+            || false,
+            act(FormatAction::Set(FormatChange::Clear)),
+        ))
+}

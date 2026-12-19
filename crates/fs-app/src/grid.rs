@@ -19,9 +19,12 @@ use nsh_core::element::input;
 use nsh_core::keymap::{Keystroke, OverFocused, When};
 use nsh_core::prelude::*;
 
-use crate::editing::{CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
+use crate::editing::{Alert, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
+use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{Palette, painter};
+use fs_calc::style::{FormatChange, Underline};
+use fs_core::format::BorderPreset;
 
 /// The canvas's text measurer, in points.
 pub fn measure(font: &str, text: &str) -> f64 {
@@ -118,6 +121,7 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
     let mods = mods_of(m);
     let key = |k| Some(Input::Key(k, mods));
     let nav = |k| key(GridKey::Nav(k));
+    let format = |a| Some(Input::Format(a));
     let plain = !m.ctrl && !m.alt;
     match e.key.as_ref() {
         "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
@@ -145,13 +149,37 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
         "F2" if plain && !m.shift => key(GridKey::StartEdit),
         "Delete" if plain && !m.shift => key(GridKey::Delete),
         "Backspace" if plain && !m.shift => key(GridKey::Backspace),
+        "Escape" if plain && !m.shift => Some(Input::Format(FormatAction::PainterCancel)),
         _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
             // By the physical key, as Excel does on other layouts.
             "KeyA" => key(GridKey::SelectAll),
             "KeyZ" => key(GridKey::Undo),
             "KeyY" => key(GridKey::Redo),
+            "KeyB" | "Digit2" => format(FormatAction::Bold),
+            "KeyI" | "Digit3" => format(FormatAction::Italic),
+            "KeyU" | "Digit4" => format(FormatAction::Underline(Underline::Single)),
+            "Digit5" => format(FormatAction::Strike),
             _ => None,
         },
+        _ if m.ctrl && !m.alt && m.shift => {
+            // Ctrl+Shift+~ ! # $ % @ ^ & _, by the US layout's keys.
+            let c = match e.code.as_ref() {
+                "Backquote" => '~',
+                "Digit1" => '!',
+                "Digit2" => '@',
+                "Digit3" => '#',
+                "Digit4" => '$',
+                "Digit5" => '%',
+                "Digit6" => '^',
+                "Digit7" => return format(FormatAction::Borders(BorderPreset::Outside)),
+                "Minus" => return format(FormatAction::Borders(BorderPreset::None)),
+                _ => return None,
+            };
+            let code = shortcut_code(c)?;
+            format(FormatAction::Set(FormatChange::NumberFormat(
+                code.to_owned(),
+            )))
+        }
         _ => None,
     }
 }
@@ -448,6 +476,21 @@ impl Grid {
         while let Some(alert) = self.model.with(|m| m.alerts.pop_front()) {
             let (title, body) = alert.text();
             let mut dialog = alert_dialog().title(title).action("ok", "OK");
+            if let Alert::MergeLosesValues(kind) = alert {
+                let answer = dialog
+                    .cancel("cancel", "Cancel")
+                    .close_on_escape(true)
+                    .show()
+                    .await;
+                match answer {
+                    Ok(r) if r.action.as_deref() == Some("ok") => {
+                        self.send(Input::Format(FormatAction::MergeConfirmed(kind)));
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::error!("could not show the dialog {title:?}: {err}"),
+                }
+                continue;
+            }
             if !body.is_empty() {
                 dialog = dialog.description(body);
             }

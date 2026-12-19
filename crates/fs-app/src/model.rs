@@ -19,6 +19,7 @@ use fs_render::scene::{
     SelectionView, TextLook,
 };
 
+use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
 
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
@@ -260,6 +261,8 @@ pub struct GridModel {
     /// Typing whose wrap and row height wait for the recalculation it
     /// started: the cell, and whether the text had line breaks.
     pub(crate) pending_fit: Option<(CellRef, bool)>,
+    /// The format painter, armed.
+    pub(crate) painter: Option<Painter>,
     /// Input held while the engine recalculates.
     pub(crate) queue: VecDeque<Input>,
     /// A recalculation for the view to run on a worker thread.
@@ -324,6 +327,7 @@ impl GridModel {
             hide_editor: false,
             tab_origin: None,
             pending_fit: None,
+            painter: None,
             queue: VecDeque::new(),
             job: None,
             calc_since: None,
@@ -796,6 +800,7 @@ impl GridModel {
                     DEFAULT_ROW_HEIGHT_PT,
                 )));
             }
+            Some(Drag::Select) => self.paint_selection(),
             _ => {}
         }
     }
