@@ -1,15 +1,23 @@
-//! Hears the Alt key (or F10) tapped alone, for the ribbon's key tips.
+//! Hears the Alt key (or F10) tapped alone, for the ribbon's key tips, and
+//! gives popup menus their underlined letters.
 //!
 //! Windows answers a lone Alt by entering its menu mode, which swallows the
 //! next key and beeps at letters no menu bar has; NSH 0.10.1 has no way to
 //! turn that off. So the window is subclassed, as NSH itself does for its
 //! own messages: the request (`WM_SYSCOMMAND` with `SC_KEYMENU`) is taken
 //! and handed to the ribbon. Alt+Space (the window's menu) still goes to
-//! Windows. This is the app's only unsafe code.
+//! Windows.
+//!
+//! NSH also writes every `&` of a menu item as `&&`, so an item can't have
+//! an access key. Labels carry [`ACCESS_KEY`] instead, which becomes the
+//! `&` when Windows is about to show the menu.
+//!
+//! This is the app's only unsafe code.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use nsh_platform_windows::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -17,8 +25,22 @@ use nsh_platform_windows::windows::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
 };
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
-    SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND,
+    GetMenuItemCount, GetMenuStringW, HMENU, MENUITEMINFOW, MF_BYPOSITION, MIIM_STRING, SC_KEYMENU,
+    SetMenuItemInfoW, WM_INITMENUPOPUP, WM_NCDESTROY, WM_SYSCOMMAND,
 };
+use nsh_platform_windows::windows::core::PWSTR;
+
+/// Before a menu label's access key (a private-use character no label
+/// has).
+pub const ACCESS_KEY: char = '\u{E000}';
+
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// Whether menus may use [`ACCESS_KEY`]: nothing would replace it before
+/// [`listen`] worked.
+pub fn access_keys_work() -> bool {
+    LISTENING.load(Ordering::Relaxed)
+}
 
 /// Our subclass's id on the window.
 const SUBCLASS: usize = 0x4653; // "FS"
@@ -70,7 +92,47 @@ pub fn listen() -> bool {
     let Some(window) = nsh_platform_windows::presenting_window() else {
         return false;
     };
-    subclass(window)
+    let works = subclass(window);
+    LISTENING.store(works, Ordering::Relaxed);
+    works
+}
+
+/// A menu text (without its NUL) with [`ACCESS_KEY`] as `&`, if it has one.
+fn with_access_key(text: &[u16]) -> Option<Vec<u16>> {
+    let marker = ACCESS_KEY as u16;
+    text.contains(&marker).then(|| {
+        text.iter()
+            .map(|&c| if c == marker { u16::from(b'&') } else { c })
+            .chain(Some(0))
+            .collect()
+    })
+}
+
+/// Gives the items of `menu` their access keys.
+#[allow(unsafe_code)]
+fn underline(menu: HMENU) {
+    // SAFETY: plain calls on the menu Windows is about to show, with
+    // buffers that outlive them; `text` is NUL-terminated.
+    unsafe {
+        let count = u32::try_from(GetMenuItemCount(Some(menu))).unwrap_or(0);
+        let mut buffer = [0u16; 512];
+        for i in 0..count {
+            let length = GetMenuStringW(menu, i, Some(&mut buffer), MF_BYPOSITION);
+            let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
+            let Some(mut text) = with_access_key(&buffer[..length]) else {
+                continue;
+            };
+            let info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING,
+                dwTypeData: PWSTR(text.as_mut_ptr()),
+                ..Default::default()
+            };
+            if let Err(err) = SetMenuItemInfoW(menu, i, true, &info) {
+                log::warn!("could not set a menu item's letter: {err}");
+            }
+        }
+    }
 }
 
 #[allow(unsafe_code)]
@@ -97,6 +159,9 @@ unsafe extern "system" fn alt_proc(
         }
         return LRESULT(0);
     }
+    if msg == WM_INITMENUPOPUP {
+        underline(HMENU(wparam.0 as *mut _));
+    }
     if msg == WM_NCDESTROY {
         // SAFETY: removes the subclass `subclass` installed; a failure
         // means it is gone already.
@@ -110,6 +175,16 @@ unsafe extern "system" fn alt_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_key_markers_become_ampersands() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(
+            with_access_key(&wide("Merge && \u{E000}Center\tX")),
+            Some(wide("Merge && &Center\tX\0"))
+        );
+        assert_eq!(with_access_key(&wide("Plain")), None);
+    }
 
     #[test]
     fn takes_alt_but_leaves_the_window_menu() {

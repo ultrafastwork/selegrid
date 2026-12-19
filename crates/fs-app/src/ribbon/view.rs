@@ -172,6 +172,7 @@ fn control_view(
     };
     let part = move || {
         view()
+            .label(control.label)
             .flex_row()
             .items_center()
             .h(px(BUTTON))
@@ -234,6 +235,7 @@ fn control_view(
             }
             shell.child(button).child(
                 part()
+                    .label(format!("{} options", control.label))
                     .w(px(ARROW))
                     .justify_center()
                     .rounded(px(4.0))
@@ -610,16 +612,21 @@ fn flyout_box(ribbon: Ribbon, flyout: &Flyout) -> impl IntoElement {
 
 /// The tabs, the buttons, what folded groups open, and the prompt strip.
 pub fn ribbon_view(ribbon: Ribbon) -> impl IntoElement {
+    // Bottom to top, so that the tabs' key tips are painted over the buttons.
     view()
-        .flex_col()
+        .flex_col_reverse()
         .on_layout(move |b: &Bounds<Points>| {
             if (ribbon.width.get_untracked() - b.size.width.0).abs() > 0.5 {
                 ribbon.width.set(b.size.width.0);
                 ribbon.flyout.set(None);
             }
         })
-        .child(tab_row(ribbon))
+        .child(when(
+            move || ribbon.prompt.with(|p| p.is_some()),
+            move || prompt_strip(ribbon),
+        ))
         .child(when(move || !ribbon.collapsed.get(), move || body(ribbon)))
+        .child(tab_row(ribbon))
         .child(when(
             move || ribbon.collapsed.get() && ribbon.peek.get(),
             move || {
@@ -647,10 +654,6 @@ pub fn ribbon_view(ribbon: Ribbon) -> impl IntoElement {
                 .into_iter()
                 .collect::<Vec<_>>()
         }))
-        .child(when(
-            move || ribbon.prompt.with(|p| p.is_some()),
-            move || prompt_strip(ribbon),
-        ))
 }
 
 /// The strip that asks for a value: Enter applies, Escape cancels. (NSH

@@ -18,6 +18,7 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::actions::{Action, RibbonState};
+use crate::alt_key;
 use crate::editing::{Alert, Input};
 use crate::files::Files;
 use crate::find_bar::Panel;
@@ -283,7 +284,8 @@ impl Ribbon {
     }
 
     fn item(self, entry: &Entry) -> MenuItem {
-        let label = native_label(entry);
+        let mark = alt_key::access_keys_work().then_some(alt_key::ACCESS_KEY);
+        let label = native_label(entry, mark);
         let item = match &entry.does {
             Does::Separator => return MenuItem::separator(),
             Does::Run(cmd) => {
@@ -619,12 +621,13 @@ fn letter_of(e: &KeyEvent) -> Option<char> {
     }
 }
 
-/// An entry's label for a Windows menu: its key tip underlined (`&`), its
-/// shortcut at the right.
-fn native_label(entry: &Entry) -> String {
+/// An entry's label for a Windows menu: `mark` before its key tip's
+/// letter, its shortcut at the right. NSH escapes `&` in items, but not in
+/// submenus' labels.
+fn native_label(entry: &Entry, mark: Option<char>) -> String {
     let mut label = String::with_capacity(entry.label.len() + 8);
     // The letter at a word's start before one inside a word.
-    let mark = entry.key.and_then(|k| {
+    let place = entry.key.and_then(|k| {
         let at = |starts: bool| {
             let mut before = ' ';
             entry.label.char_indices().find_map(|(i, c)| {
@@ -636,10 +639,10 @@ fn native_label(entry: &Entry) -> String {
         at(true).or_else(|| at(false))
     });
     for (i, c) in entry.label.char_indices() {
-        if Some(i) == mark {
-            label.push('&');
+        if Some(i) == place {
+            label.extend(mark);
         }
-        if c == '&' {
+        if c == '&' && matches!(entry.does, Does::Sub(_)) {
             label.push('&');
         }
         label.push(c);
@@ -660,9 +663,8 @@ mod tests {
         fn check(entries: &[Entry]) {
             for e in entries {
                 if let Some(k) = e.key {
-                    let label = native_label(e);
-                    let plain = label.replace("&&", "");
-                    assert!(plain.contains('&'), "{k} isn't in {label:?}");
+                    let label = native_label(e, Some('_'));
+                    assert!(label.contains('_'), "{k} isn't in {label:?}");
                 }
                 if let Does::Sub(sub) = &e.does {
                     check(sub);
@@ -681,9 +683,9 @@ mod tests {
     #[test]
     fn ampersands_and_shortcuts_in_native_labels() {
         let entries = Menu::Merge.entries(&MenuContext::default());
-        assert_eq!(native_label(&entries[0]), "Merge && &Center");
+        assert_eq!(native_label(&entries[0], Some('_')), "Merge & _Center");
         let entries = Menu::FillCells.entries(&MenuContext::default());
-        assert_eq!(native_label(&entries[0]), "&Down\tCtrl+D");
+        assert_eq!(native_label(&entries[0], Some('_')), "_Down\tCtrl+D");
     }
 
     #[test]
