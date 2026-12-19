@@ -118,12 +118,19 @@ impl Files {
             .map_or(AUTOSAVE_EVERY, Duration::from_secs);
         let grid = self.grid;
         let timer = grid.spawn_task(async move {
+            // Checked often, so the copy is made at the first pause in
+            // typing once `every` has passed.
+            let mut last = Instant::now();
             loop {
-                timer(every).await;
+                timer(every.min(Duration::from_secs(5))).await;
+                if last.elapsed() < every {
+                    continue;
+                }
                 let due =
                     grid.recovery.with(|r| r.is_some()) && grid.model.with(|m| m.needs_autosave());
                 if due {
                     grid.send(Input::Autosave);
+                    last = Instant::now();
                 }
             }
         });

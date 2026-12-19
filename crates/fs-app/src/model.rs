@@ -227,6 +227,10 @@ pub struct GridModel {
     pub opening: Option<String>,
     /// A file opened while the engine was out, put in when it is back.
     pub(crate) pending_open: Option<OpenedFile>,
+    /// When input last came (AutoRecover waits for a pause).
+    pub(crate) last_input: Instant,
+    /// The last export took long (AutoRecover waits for a longer pause).
+    pub(crate) slow_export: bool,
 }
 
 impl GridModel {
@@ -270,6 +274,8 @@ impl GridModel {
             saving: None,
             opening: None,
             pending_open: None,
+            last_input: Instant::now(),
+            slow_export: false,
         }
     }
 
@@ -399,9 +405,10 @@ impl GridModel {
         if self.navigator.end_mode {
             parts.push("End Mode".to_owned());
         }
-        if self
-            .calc_since
-            .is_some_and(|t| t.elapsed() >= crate::editing::CALCULATING_HINT)
+        if self.exporting.is_none()
+            && self
+                .calc_since
+                .is_some_and(|t| t.elapsed() >= crate::editing::CALCULATING_HINT)
         {
             parts.push("Calculating...".to_owned());
         }

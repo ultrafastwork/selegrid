@@ -217,6 +217,12 @@ impl GridModel {
     /// Takes in what the view heard. While the engine recalculates (or
     /// held input waits), input waits too, except a resize.
     pub fn input(&mut self, input: Input) {
+        if !matches!(
+            input,
+            Input::Autosave | Input::Written { .. } | Input::Resize(..)
+        ) {
+            self.last_input = Instant::now();
+        }
         if input.skips_the_queue() || !self.is_busy() {
             self.dispatch(input);
             return;

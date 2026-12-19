@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fs_core::Workbook;
 use fs_io::{FileFormat, Kept, Opened};
@@ -18,6 +19,12 @@ use crate::model::GridModel;
 
 /// The app's name, in the title bar after the workbook's.
 pub const APP_NAME: &str = "FastSpreadsheet";
+
+/// An AutoRecover copy waits for this long without input.
+pub const AUTOSAVE_PAUSE: Duration = Duration::from_secs(5);
+/// Or this long, when the last export took over [`SLOW_EXPORT`].
+pub const AUTOSAVE_PAUSE_SLOW: Duration = Duration::from_secs(30);
+pub const SLOW_EXPORT: Duration = Duration::from_secs(2);
 
 /// The file a workbook came from or goes to.
 #[derive(Debug, Clone)]
@@ -86,6 +93,7 @@ pub(crate) struct Exporting {
     target: WriteTarget,
     format: FileFormat,
     changes: u64,
+    started: Instant,
 }
 
 /// How the last save went, for the view's Save flows to wait on.
@@ -170,12 +178,21 @@ impl GridModel {
         self.doc.recovered || self.history.changes() != self.doc.saved_changes
     }
 
-    /// Whether the AutoRecover copy is behind the workbook.
+    /// Whether the AutoRecover copy is behind the workbook, and the user
+    /// has paused long enough for it: input waits while the engine
+    /// exports, which takes seconds on a big workbook (then the pause must
+    /// be longer).
     pub fn needs_autosave(&self) -> bool {
+        let pause = if self.slow_export {
+            AUTOSAVE_PAUSE_SLOW
+        } else {
+            AUTOSAVE_PAUSE
+        };
         self.is_dirty()
             && self.history.changes() != self.doc.autosaved_changes
             && self.editor.is_none()
             && !self.is_busy()
+            && self.last_input.elapsed() >= pause
     }
 
     /// Where Save (`save_as`: Save As) writes.
@@ -268,6 +285,7 @@ impl GridModel {
             target,
             format,
             changes: self.history.changes(),
+            started: Instant::now(),
         });
         self.send_job(job);
     }
@@ -277,6 +295,7 @@ impl GridModel {
         let Some(export) = self.exporting.take() else {
             return;
         };
+        self.slow_export = export.started.elapsed() > SLOW_EXPORT;
         match result {
             Ok(bytes) => {
                 self.file_task = Some(FileTask {
@@ -597,6 +616,14 @@ mod tests {
         let mut m = model();
         assert!(!m.needs_autosave());
         typed(&mut m, "1");
+        assert!(!m.needs_autosave(), "the user is still typing");
+        let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+        m.last_input = ago(10).unwrap_or_else(Instant::now);
+        assert!(m.needs_autosave());
+        // After a slow export, a longer pause.
+        m.slow_export = true;
+        assert!(!m.needs_autosave());
+        m.last_input = ago(60).unwrap_or_else(Instant::now);
         assert!(m.needs_autosave());
         m.input(Input::Autosave);
         settle(&mut m);
