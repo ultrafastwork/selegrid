@@ -125,6 +125,30 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   cancels itself; we run follow-ups in a loop inside one task (recalculations, dialogs).
 - Worker: `blocking(f).await` gives `Result<R, JoinError>`; `R` must be `Send` (our `RecalcJob` owns the engine).
   `set_timeout(duration, f) -> Spawned<()>`.
+
+## Learned from the on-screen check (2026-12-19, 0.10.1)
+
+- **Tasks belong to the owner they start under.** `spawn`, `set_timeout` and `request_animation_frame` made inside
+  a key binding's handler belong to that binding's owner: when the binding goes (our editing keys live inside
+  `when(editing, ..)`), the task is cancelled. Enter started the recalculation from the Enter binding, the edit
+  ended, the task died and the grid stayed "calculating" forever. Keep `Owner::current()` from where the component
+  is made and start long-lived tasks with `owner.run(|| spawn(..))` (`Grid::owner`).
+- **A press is a tap, not a drag.** Once the pointer moves more than `PRESS_SLOP` (10 pt) from where it went down,
+  NSH cancels the press: `on_press_up` fires *with the button still down* and no `on_press_up` comes at the real
+  release. For a drag, listen to `on_pan_start` / `on_pan_end` (that makes the element a pan candidate; a pan starts
+  after `PAN_SLOP`, 6 pt, before the press is cancelled). `on_pan_end` comes when the button goes up anywhere, even
+  outside the window; `PanEvent` has `origin` (window points, where it went down) and `translation`. Mouse moves
+  keep coming to `on_mouse_move` during a pan. Our canvas ends a drag at `on_press_up` only if no pan started.
+  (`on_mouse_up` also exists, but fires only over the element.)
+- **Window title**: set it on the window element (`app_window().title(..)`); `AppOptions::title` alone left the
+  title bar and taskbar entry empty.
+- **Canvas text with a line break draws nothing**: `fill_text` with `\n` in it shows no text. We strip breaks
+  before drawing (Excel's look with Wrap Text off).
+- A `multiline(true)` input grows with its lines unless it has a fixed height; the formula bar is `.h(px(22.0))`.
+- Computer-use testing: the grid canvas takes only real input (the tool's background clicks are refused), so the
+  check needs full-screen control. The tool types non-ASCII and long strings through the clipboard (Ctrl+V), which
+  the grid doesn't handle until paste exists.
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

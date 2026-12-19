@@ -57,7 +57,7 @@ impl CellSource for SheetCells<'_> {
         }
         let text = self.engine.display_value(self.sheet, row, col).ok()?;
         Some(CellText {
-            text,
+            text: one_line(text),
             align: default_align(kind),
         })
     }
@@ -79,6 +79,16 @@ fn default_align(kind: ValueKind) -> Align {
         ValueKind::Number => Align::Right,
         ValueKind::Boolean | ValueKind::Error => Align::Center,
         ValueKind::Text | ValueKind::Empty => Align::Left,
+    }
+}
+
+/// A cell's text as Excel draws it with Wrap Text off: on one line, line
+/// breaks left out. (The canvas draws nothing for text with a break in it.)
+fn one_line(text: String) -> String {
+    if text.contains(['\n', '\r']) {
+        text.chars().filter(|c| !matches!(c, '\n' | '\r')).collect()
+    } else {
+        text
     }
 }
 
@@ -990,6 +1000,13 @@ mod tests {
 
     fn c(row: u32, col: u32) -> CellRef {
         CellRef { row, col }
+    }
+
+    #[test]
+    fn line_breaks_are_not_drawn() {
+        assert_eq!(one_line("line one\ntwo".to_owned()), "line onetwo");
+        assert_eq!(one_line("a\r\nb".to_owned()), "ab");
+        assert_eq!(one_line("plain".to_owned()), "plain");
     }
 
     const NONE: Mods = Mods {

@@ -52,6 +52,10 @@ pub struct Grid {
     /// The dialogs shown one after another.
     alerts: Stored<Option<Spawned<()>>>,
     alert_open: Stored<bool>,
+    /// The owner the grid was made under. Tasks start under it: an input
+    /// handler may run under a key binding that ends with the edit, and
+    /// its owner would cancel them.
+    owner: Owner,
 }
 
 /// The keys the canvas takes before the platform's own defaults (focus
@@ -187,6 +191,7 @@ impl Grid {
             hint: stored(None),
             alerts: stored(None),
             alert_open: stored(false),
+            owner: Owner::current(),
         }
     }
 
@@ -255,35 +260,39 @@ impl Grid {
     /// Runs `job` on a worker thread, then the recalculations that the
     /// input waiting for it starts.
     fn run_recalc(self, job: RecalcJob) {
-        let grid = self;
         self.recalc_running.replace(true);
-        self.recalc.replace(Some(spawn(async move {
-            let mut job = job;
-            loop {
-                grid.hint
-                    .replace(Some(set_timeout(CALCULATING_HINT, move || {
-                        grid.revision.update(|r| *r = r.wrapping_add(1));
-                    })));
-                match blocking(move || job.run()).await {
-                    Ok(done) => grid.update(|m| m.finish_recalc(done)),
-                    Err(err) => {
-                        // `run` catches panics, so this is a shutdown; the
-                        // engine is gone with the worker.
-                        log::error!("the recalculation worker ended: {err}");
-                        grid.update(|m| {
-                            m.message = Some(format!("Recalculation stopped: {err}"));
-                        });
-                        break;
-                    }
-                }
-                match grid.model.with(|m| m.take_job()) {
-                    Some(next) => job = next,
-                    None => break,
+        let task = self.owner.run(|| spawn(self.recalc_loop(job)));
+        self.recalc.replace(Some(task));
+    }
+
+    async fn recalc_loop(self, mut job: RecalcJob) {
+        let grid = self;
+        loop {
+            let hint = grid.owner.run(|| {
+                set_timeout(CALCULATING_HINT, move || {
+                    grid.revision.update(|r| *r = r.wrapping_add(1));
+                })
+            });
+            grid.hint.replace(Some(hint));
+            match blocking(move || job.run()).await {
+                Ok(done) => grid.update(|m| m.finish_recalc(done)),
+                Err(err) => {
+                    // `run` catches panics, so this is a shutdown; the
+                    // engine is gone with the worker.
+                    log::error!("the recalculation worker ended: {err}");
+                    grid.update(|m| {
+                        m.message = Some(format!("Recalculation stopped: {err}"));
+                    });
+                    break;
                 }
             }
-            grid.hint.replace(None);
-            grid.recalc_running.replace(false);
-        })));
+            match grid.model.with(|m| m.take_job()) {
+                Some(next) => job = next,
+                None => break,
+            }
+        }
+        grid.hint.replace(None);
+        grid.recalc_running.replace(false);
     }
 
     /// Shows the model's dialogs one after another, then gives the
@@ -292,29 +301,31 @@ impl Grid {
         if self.alert_open.with(|o| *o) || self.model.with(|m| m.alerts.is_empty()) {
             return;
         }
-        let grid = self;
         self.alert_open.replace(true);
-        self.alerts.replace(Some(spawn(async move {
-            while let Some(alert) = grid.model.with(|m| m.alerts.pop_front()) {
-                let (title, body) = alert.text();
-                let mut dialog = alert_dialog().title(title).action("ok", "OK");
-                if !body.is_empty() {
-                    dialog = dialog.description(body);
-                }
-                if let Err(err) = dialog.close_on_escape(true).show().await {
-                    log::error!("could not show the dialog {title:?}: {err}");
-                }
+        let task = self.owner.run(|| spawn(self.alert_loop()));
+        self.alerts.replace(Some(task));
+    }
+
+    async fn alert_loop(self) {
+        while let Some(alert) = self.model.with(|m| m.alerts.pop_front()) {
+            let (title, body) = alert.text();
+            let mut dialog = alert_dialog().title(title).action("ok", "OK");
+            if !body.is_empty() {
+                dialog = dialog.description(body);
             }
-            grid.alert_open.replace(false);
-            let in_bar = grid.model.with(|m| match &m.editor {
-                Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
-                _ => None,
-            });
-            match in_bar {
-                Some(in_bar) => grid.editor_input(in_bar).focus(),
-                None => grid.focus.focus(),
+            if let Err(err) = dialog.close_on_escape(true).show().await {
+                log::error!("could not show the dialog {title:?}: {err}");
             }
-        })));
+        }
+        self.alert_open.replace(false);
+        let in_bar = self.model.with(|m| match &m.editor {
+            Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
+            _ => None,
+        });
+        match in_bar {
+            Some(in_bar) => self.editor_input(in_bar).focus(),
+            None => self.focus.focus(),
+        }
     }
 
     /// Starts the drag auto-scroll if the pointer is past an edge and it
@@ -327,24 +338,38 @@ impl Grid {
         }
     }
 
+    /// Asks for the auto-scroll's next frame.
+    fn auto_scroll_tick(self, last: Option<Instant>) {
+        let frame = self
+            .owner
+            .run(|| request_animation_frame(move |now: Instant| self.auto_scroll_frame(last, now)));
+        self.auto_scroll.replace(Some(frame));
+    }
+
     /// One frame of the auto-scroll: scrolls by the time since the last
     /// frame, then asks for the next while the pointer stays out.
-    fn auto_scroll_tick(self, last: Option<Instant>) {
-        let grid = self;
-        self.auto_scroll
-            .replace(Some(request_animation_frame(move |now: Instant| {
-                // The first frame scrolls a 60 Hz frame's worth.
-                let dt = last.map_or(1.0 / 60.0, |l| {
-                    now.saturating_duration_since(l).as_secs_f64().min(0.1)
-                });
-                grid.send(Input::AutoScroll(dt));
-                let more = grid.model.with(|m| m.auto_scroll_speed() != (0.0, 0.0));
-                if more {
-                    grid.auto_scroll_tick(Some(now));
-                } else {
-                    grid.auto_scroll.replace(None);
-                }
-            })));
+    fn auto_scroll_frame(self, last: Option<Instant>, now: Instant) {
+        // The first frame scrolls a 60 Hz frame's worth.
+        let dt = last.map_or(1.0 / 60.0, |l| {
+            now.saturating_duration_since(l).as_secs_f64().min(0.1)
+        });
+        self.send(Input::AutoScroll(dt));
+        let more = self.model.with(|m| m.auto_scroll_speed() != (0.0, 0.0));
+        if more {
+            self.auto_scroll_tick(Some(now));
+        } else {
+            self.auto_scroll.replace(None);
+        }
+    }
+    /// The mouse button went up at (`x`, `y`) on the canvas: ends a drag
+    /// and its auto-scroll.
+    fn release_at(self, x: f64, y: f64) {
+        if self.model.with(|m| m.drag.is_some()) {
+            self.send(Input::Release(x, y));
+        }
+        self.auto_scroll.replace(None);
+        let shape = self.model.with(|m| m.pointer_shape(x, y));
+        self.set_cursor(shape);
     }
 
     fn set_cursor(self, shape: PointerShape) {
@@ -469,8 +494,17 @@ impl Grid {
     }
 
     /// The grid's canvas.
+    ///
+    /// A press ends at `on_press_up` only if the pointer stayed put: NSH
+    /// cancels a press that moves past its slop (sending `on_press_up` with
+    /// the button still down) and starts a pan instead, whose `on_pan_end`
+    /// comes when the button goes up, inside the window or out.
     fn canvas(self) -> impl IntoElement {
         let grid = self;
+        // A pan runs (the press was cancelled).
+        let panning = stored(false);
+        // The canvas's top-left corner in the window, for a pan's points.
+        let origin = stored((0.0_f64, 0.0_f64));
         canvas(move || {
             grid.revision.get();
             let palette = Palette::current();
@@ -514,6 +548,9 @@ impl Grid {
         })
         .on_press_down(move |e: &PressEvent| {
             let (x, y) = point(e.position);
+            let (px, py) = point(e.page_position);
+            origin.replace((px - x, py - y));
+            panning.replace(false);
             grid.model.with(|m| {
                 m.input(Input::Press {
                     x,
@@ -554,13 +591,21 @@ impl Grid {
             }
         })
         .on_press_up(move |e: &PressEvent| {
-            let (x, y) = point(e.position);
-            if grid.model.with(|m| m.drag.is_some()) {
-                grid.send(Input::Release(x, y));
+            if panning.with(|p| *p) {
+                return;
             }
-            grid.auto_scroll.replace(None);
-            let shape = grid.model.with(|m| m.pointer_shape(x, y));
-            grid.set_cursor(shape);
+            let (x, y) = point(e.position);
+            grid.release_at(x, y);
+        })
+        .on_pan_start(move |_: &PanEvent| {
+            panning.replace(true);
+        })
+        .on_pan_end(move |e: &PanEvent| {
+            panning.replace(false);
+            let (ox, oy) = origin.with(|o| *o);
+            let x = f64::from(e.origin.x.0 + e.translation.x.0) - ox;
+            let y = f64::from(e.origin.y.0 + e.translation.y.0) - oy;
+            grid.release_at(x, y);
         })
         .on_key_down(move |e: &KeyEvent| {
             if let Some(input) = canvas_input(e) {
@@ -640,7 +685,10 @@ impl Grid {
                     .border_color(move || theme().border)
                     .text_sm()
                     .multiline(true)
-                    .max_h(px(120.0))
+                    // One line high, as Excel's formula bar: growing with a
+                    // cell's lines would move the grid under the pointer.
+                    // More lines scroll inside it.
+                    .h(px(22.0))
                     .auto_correct(false)
                     .value(move || grid.read(|m| m.formula_bar_text()))
                     .on_change(move |text: &str| {

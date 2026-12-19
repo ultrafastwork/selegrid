@@ -3,8 +3,20 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M2 — Editing and formulas: built, checkpoint passed, waiting for the owner's on-screen check (M0's, M1's and
-M2's, all in `onscreen-checks.md`).
+M2 — Editing and formulas: built, checkpoint passed. Claude did the M0/M1/M2 on-screen checks with the
+computer-use tools on 2026-12-19 and fixed four bugs (below); what only the owner can judge is left unticked in
+`onscreen-checks.md`. Next: M3.
+
+## On-screen check by Claude (2026-12-19)
+Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and what's left for the owner). Fixed:
+- **Enter left the grid stuck "calculating"**: the recalculation task was started under the Enter key binding's
+  owner and cancelled when editing ended. Tasks now start under the grid's owner.
+- **Drag-select stopped at the first move** (broken since M1, only unit-tested): NSH cancels a press that moves
+  10 pt and sends `on_press_up` early; the canvas took that as the release. Drags now end at `on_pan_end`.
+  Releasing outside the canvas (status bar) also stops the auto-scroll.
+- **A cell with Alt+Enter line breaks drew nothing**: it now shows on one line (Excel with Wrap Text off).
+- **The formula bar grew with a multi-line cell** and moved the grid under the pointer: it stays one line high.
+- **The window had no title** (title bar, taskbar, Alt+Tab): it's "FastSpreadsheet" now.
 
 ## Done
 - **M2 (2026-12-19)**
@@ -93,13 +105,15 @@ M2's, all in `onscreen-checks.md`).
 - Text overflow only comes from cells on screen: a long text in a column scrolled off to the left doesn't spill in.
 - Numbers wider than their column don't show `####` yet (number formats, M4).
 - Gridlines under overflowing text are hidden even inside a selection (Excel too, mostly; cosmetic).
-- Drag auto-scroll when the pointer leaves the window: NSH's behaviour isn't verified; we treat a leave as "past the
-  nearest edge" (on-screen check below).
+- Drag auto-scroll when the pointer leaves the window: we treat a leave as "past the nearest edge"; letting go
+  outside the window ends it through `on_pan_end` (verified on the status bar, not outside the window: the testing
+  tool won't move the pointer over the desktop).
 - Ctrl+Page Up/Down (switch sheets) does nothing until sheets arrive (M5).
 - After undoing a size change, IronCalc keeps the old default size as a custom one (`engine-gaps.md` #16).
 - Memory: 1.18 GB for the 1,000,000 × 10 benchmark sheet, all IronCalc storage (`engine-gaps.md` #14; M3 target).
 - No headless UI test file (`*.test.tsx`) yet: the grid's and editor's behaviour is tested in `GridModel` without
-  NSH; the NSH wiring (focus, key bindings, text boxes) needs the on-screen check.
+  NSH; the NSH wiring (focus, key bindings, text boxes, pointer events) was checked on screen by Claude on
+  2026-12-19. All four bugs found were in that wiring, so an NSH-level test of it is worth adding (M3 or later).
 - `nsh run` (NSH's hot-restart dev host) not tried yet; `cargo run -p fs-app` works.
 - Cold start was measured from `main` to the first frame callback, plus launch-to-exit with hyperfine. A true
   first-boot cold start (empty file cache) wasn't measured.
@@ -168,7 +182,9 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
 ## Open questions for the owner
 (none)
 
-The M0 and M1 on-screen checks were not done before M2 started; all three checklists are in `onscreen-checks.md`.
+The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The lines left unticked in
+`onscreen-checks.md` (light/dark, smoothness, wheel notch, touchpad, IME and non-ASCII typing, a few untried
+corners) are the owner's when convenient.
 
 ## Decisions made with the owner
 - (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins
@@ -180,7 +196,7 @@ The M0 and M1 on-screen checks were not done before M2 started; all three checkl
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Apply the owner's notes from the M0/M1/M2 on-screen checks (`onscreen-checks.md`) and any answers.
+1. Apply the owner's notes, if any, from the unticked lines of `onscreen-checks.md`, and any answers.
 2. Check for a newer NSH ("Version" in `nsh-notes.md`).
 3. M3 (files) from `.agents/plans/roadmap.md`: open/save .xlsx and .csv on a worker thread, keep or warn about
    what IronCalc drops, and measure the 50 MB file and 1M-cell memory targets. Re-measure recalculation on real

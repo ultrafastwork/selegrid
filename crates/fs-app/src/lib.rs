@@ -83,6 +83,10 @@ fn first_workbook() -> Option<(IronCalcEngine, String)> {
     }
 }
 
+/// The main window's title, shown on the taskbar and in Alt+Tab. NSH
+/// leaves it empty unless the window element sets it.
+pub const APP_TITLE: &str = "FastSpreadsheet";
+
 /// The application's root component: the main window's content.
 #[component]
 pub fn App() -> impl IntoElement {
@@ -92,7 +96,7 @@ pub fn App() -> impl IntoElement {
         // Without an engine there is nothing to show but the error; an
         // empty engine failing means a broken build, not user data.
         None => {
-            return app_window().id("main").content(move || {
+            return app_window().id("main").title(APP_TITLE).content(move || {
                 view()
                     .flex_1()
                     .p_6()
@@ -132,7 +136,7 @@ pub fn App() -> impl IntoElement {
         }
     })));
 
-    app_window().id("main").content(move || {
+    app_window().id("main").title(APP_TITLE).content(move || {
         view()
             .flex_1()
             .flex_col()

@@ -4,92 +4,108 @@ What only a person can check, per milestone. Run the app with `cargo run -p fs-a
 `D:\cargo-target\dev-release\fs-app.exe`). Tick a line when it behaves as described; write down anything that
 doesn't, with what you saw. The owner's results go into `progress.md`.
 
-Status: M0 not checked, M1 not checked, M2 not checked.
+Status (2026-12-19): Claude went through M0, M1 and M2 with the computer-use tools on the `dev-release` build and
+fixed what broke (listed in `progress.md`, "On-screen check by Claude"). `[x]` = Claude saw it work; `[ ]` = still
+for the owner, with a note on what is left. The owner hasn't checked anything yet.
+
+What the tools can't judge, so the owner still checks: light/dark switching, smoothness, wheel notch size and
+touchpads, IME and non-ASCII typing (the tool types those through the clipboard, and paste comes later).
 
 ## M0 — Skeleton
 
-- [ ] The app opens a window of about 1200 × 800 within half a second, with no console errors (dev build shows logs).
-- [ ] The window can be moved, resized, minimized, maximized, and closed with the X and with Alt+F4.
-- [ ] Switching Windows between light and dark mode recolors the window.
-- [ ] The taskbar shows one FastSpreadsheet button (app id `dev.fastspreadsheet.app`).
+- [x] The app opens a window of about 1200 × 800 within half a second, with no console errors (dev build shows logs).
+      (First frame 196 ms in the debug build.)
+- [x] The window can be moved, resized, minimized, maximized, and closed with the X and with Alt+F4.
+- [ ] Switching Windows between light and dark mode recolors the window. (Owner: needs a system setting.)
+- [x] The taskbar shows one FastSpreadsheet button (app id `dev.fastspreadsheet.app`). (One process, one window;
+      the title was empty until the 2026-12-19 fix.)
 
 (M0's engine-check text `=SUM(2, 40) = 42` was replaced by the grid in M1; M2's check of formulas covers it.)
 
 ## M1 — Grid
 
-- [ ] The grid looks like Excel's: Calibri 11, column letters and row numbers, light gridlines, A1 with a green
-      border, the toolbar's Freeze Panes button and the status bar.
+- [x] The grid looks like Excel's: Calibri 11, column letters and row numbers, light gridlines, A1 with a green
+      border, the toolbar's Freeze Panes button and the status bar. (Checked in dark mode.)
 - [ ] Wheel scrolls three rows per notch; Shift+wheel scrolls sideways; a touchpad scrolls smoothly both ways.
-- [ ] Click selects a cell; drag selects a block (status/name box shows "3R x 2C" while dragging); dragging past
-      any edge, or out of the window, keeps scrolling that way until you come back or let go.
+      (Claude: wheel and sideways scrolling move the grid; the notch size and touchpads are for the owner.)
+- [x] Click selects a cell; drag selects a block (status/name box shows "3R x 2C" while dragging); dragging past
+      any edge, or out of the window, keeps scrolling that way until you come back or let go. (Was broken; fixed.
+      Owner: try letting go outside the window while it scrolls, which the tool can't do.)
 - [ ] Shift+click extends; Ctrl+click adds more blocks; clicking a column or row header selects it, dragging over
       headers selects several, Shift/Ctrl work on headers too; the corner box selects everything.
-- [ ] Keys: arrows, Shift+arrows, Ctrl+arrows (jumps to the data edge), Page Up/Down, Alt+Page Up/Down, Home,
+      (Claude: all but Shift/Ctrl on headers.)
+- [x] Keys: arrows, Shift+arrows, Ctrl+arrows (jumps to the data edge), Page Up/Down, Alt+Page Up/Down, Home,
       Ctrl+Home, Ctrl+End, End then an arrow ("End Mode" in the status bar), Ctrl+A (region, then all),
       Shift+Space (rows), Ctrl+Space (columns).
 - [ ] Dragging a column header's right edge shows a guide line and resizes on release; same for row edges;
-      with several whole columns selected, resizing one resizes all of them.
-- [ ] Double-clicking a column edge fits the column to its widest text (type a long text in M2 to try it).
-- [ ] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing.
-- [ ] Freeze Panes freezes rows above and columns left of the active cell (thin lines); scrolling keeps them in
+      with several whole columns selected, resizing one resizes all of them. (Claude: column edges; rows and
+      several columns are for the owner.)
+- [x] Double-clicking a column edge fits the column to its widest text (type a long text in M2 to try it).
+- [ ] Ctrl+Z / Ctrl+Y undo and redo size changes and freezing. (Claude: size changes; freezing is for the owner.)
+- [x] Freeze Panes freezes rows above and columns left of the active cell (thin lines); scrolling keeps them in
       place; the button turns into Unfreeze Panes.
 - [ ] Scrolling looks smooth (the scroll benchmark measures 60 fps; your eyes are the real check).
 - [ ] Alt still opens nothing odd, and Alt+F4 still closes the window (the grid doesn't swallow it).
+      (Claude: Alt+F4 closes it; a lone Alt is for the owner.)
 
 ## M2 — Editing and formulas
 
 Basic typing
-- [ ] Click a cell and type `hello`: the text appears in the cell (in a box over it) and in the formula bar; the
+- [x] Click a cell and type `hello`: the text appears in the cell (in a box over it) and in the formula bar; the
       status bar says "Enter". Enter stores it and moves down; Tab moves right; Shift+Enter up; Shift+Tab left.
-- [ ] Type a few cells with Tab, then Enter: the next row starts back in the column where you started.
+      (Enter left the grid stuck at first; fixed.)
+- [x] Type a few cells with Tab, then Enter: the next row starts back in the column where you started.
 - [ ] Select a block (say B2:C4) and keep pressing Enter: the active cell walks down each column inside the
-      block, then wraps to the next column; Tab walks across rows.
-- [ ] Escape while typing throws the text away and the cell keeps what it had.
-- [ ] Typing a long text makes the box grow to the right; Alt+Enter starts a second line (the box grows down).
-- [ ] Space on a selected cell starts typing with a space.
+      block, then wraps to the next column; Tab walks across rows. (Unit-tested; not tried on screen.)
+- [x] Escape while typing throws the text away and the cell keeps what it had.
+- [x] Typing a long text makes the box grow to the right; Alt+Enter starts a second line (the box grows down).
+      (Stored, such a cell shows on one line, as Excel's with Wrap Text off; it was blank before the fix.)
+- [x] Space on a selected cell starts typing with a space.
 
 Editing what's there
-- [ ] F2 on a filled cell edits it with the caret at the end ("Edit" in the status bar); arrows move the caret;
+- [x] F2 on a filled cell edits it with the caret at the end ("Edit" in the status bar); arrows move the caret;
       F2 again switches to "Enter", where arrows store and move.
-- [ ] Double-clicking a cell edits it.
-- [ ] Clicking in the formula bar edits the active cell there, caret where you clicked; Enter stores it.
-      The ✓ button stores without moving, ✗ cancels.
-- [ ] Backspace on a cell starts editing it from empty; Delete clears every filled cell of the selection
+- [x] Double-clicking a cell edits it.
+- [x] Clicking in the formula bar edits the active cell there, caret where you clicked; Enter stores it.
+      The ✓ button stores without moving, ✗ cancels. (The bar now stays one line high, as Excel's.)
+- [x] Backspace on a cell starts editing it from empty; Delete clears every filled cell of the selection
       (Ctrl+Z brings them back).
 
 Formulas
-- [ ] `=1+2` shows 3; the formula bar shows `=1+2` while the cell is selected.
-- [ ] Error values: `=1/0` → #DIV/0!, `=NOSUCH(1)` → #NAME?, `=SQRT(-1)` → #NUM!, `=1+"a"` → #VALUE!,
+- [x] `=1+2` shows 3; the formula bar shows `=1+2` while the cell is selected.
+- [x] Error values: `=1/0` → #DIV/0!, `=NOSUCH(1)` → #NAME?, `=SQRT(-1)` → #NUM!, `=1+"a"` → #VALUE!,
       `=INDEX(B1:B2,5)` → #REF!.
-- [ ] Put 10 in A1 and `=A1*2` in B1; change A1 to 20: B1 shows 40 straight away.
-- [ ] `=1+` then Enter: a dialog "There's a problem with this formula." appears; after OK you are still editing.
-- [ ] `=SUM(1,2` then Enter stores `=SUM(1,2)` (parenthesis closed) and shows 3.
+- [x] Put 10 in A1 and `=A1*2` in B1; change A1 to 20: B1 shows 40 straight away.
+- [x] `=1+` then Enter: a dialog "There's a problem with this formula." appears; after OK you are still editing.
+- [x] `=SUM(1,2` then Enter stores `=SUM(1,2)` (parenthesis closed) and shows 3.
 
 Pointing and references
-- [ ] Type `=` then click B3: `=B3` appears, B3 gets a colored outline, the status bar says "Point". Drag from B3
+- [x] Type `=` then click B3: `=B3` appears, B3 gets a colored outline, the status bar says "Point". Drag from B3
       to C5: it becomes `=B3:C5`. The selection itself doesn't move.
-- [ ] Type `=` then press Up and Shift+Right: the reference follows the arrows.
-- [ ] After `=A1+B2`, A1 and B2 have outlines of two different colors (blue, red), matching their order.
-- [ ] With the caret on or after a reference, F4 cycles `A1` → `$A$1` → `A$1` → `$A1` → `A1`.
+- [x] Type `=` then press Up and Shift+Right: the reference follows the arrows.
+- [x] After `=A1+B2`, A1 and B2 have outlines of two different colors (blue, red), matching their order.
+- [x] With the caret on or after a reference, F4 cycles `A1` → `$A$1` → `A$1` → `$A1` → `A1`.
 - [ ] After typing `=A1+`, clicking a cell adds a reference; after `=A1`, clicking another cell stores the formula
-      and selects the clicked cell.
-- [ ] Select B1:B3, type `=A1*10` and press Ctrl+Enter: B2 holds `=A2*10`, B3 `=A3*10`. One Ctrl+Z undoes all three.
+      and selects the clicked cell. (Claude: the first half.)
+- [x] Select B1:B3, type `=A1*10` and press Ctrl+Enter: B2 holds `=A2*10`, B3 `=A3*10`. One Ctrl+Z undoes all three.
 
 Circular references
 - [ ] In A1 type `=B1`, in B1 type `=A1`: Excel's circular-reference warning appears once, both cells show 0, and
       the status bar says "Circular References: A1" (or B1). Fixing a formula makes it go away.
+      (Claude: all but the last sentence.)
 
 Undo, name box, recalculation
-- [ ] Ctrl+Z / Ctrl+Y undo and redo typing, Delete, and Ctrl+Enter fills, and the dependent formulas follow.
-- [ ] The name box shows the active cell. Type `C5:D9` there and press Enter: that block is selected. Type
+- [x] Ctrl+Z / Ctrl+Y undo and redo typing, Delete, and Ctrl+Enter fills, and the dependent formulas follow.
+- [x] The name box shows the active cell. Type `C5:D9` there and press Enter: that block is selected. Type
       `nonsense` and Enter: "Reference isn't valid." appears.
-- [ ] Fill a big sheet with formulas (e.g. type `B1:B100000` in the name box, then `=A1*2` and Ctrl+Enter; Ctrl+Enter
+- [x] Fill a big sheet with formulas (e.g. type `B1:B100000` in the name box, then `=A1*2` and Ctrl+Enter; Ctrl+Enter
       fills at most 100,000 cells) and type into A1: the grid never freezes; if a recalculation takes long, the status bar says
       "Calculating..." and what you typed meanwhile appears afterwards, in order.
 
 Keyboard focus (NSH wiring we couldn't test without a window)
-- [ ] While a cell is edited, Enter, Tab, Escape, F2, F4, Ctrl+Enter and Alt+Enter act as above (the text box
+- [x] While a cell is edited, Enter, Tab, Escape, F2, F4, Ctrl+Enter and Alt+Enter act as above (the text box
       doesn't eat them), and Tab never moves the focus to the toolbar.
-- [ ] Typing quickly right after starting (e.g. `hello` fast) loses no letter and keeps the order.
-- [ ] Emoji and accented letters (`é`, `😀`) type correctly, and the caret stays in the right place.
-- [ ] After a dialog closes, typing goes back to the cell being edited (or to the grid).
+- [ ] Typing quickly right after starting (e.g. `hello` fast) loses no letter and keeps the order. (Claude's
+      typing came through whole; a person typing fast is the real check.)
+- [ ] Emoji and accented letters (`é`, `😀`) type correctly, and the caret stays in the right place. (Owner.)
+- [x] After a dialog closes, typing goes back to the cell being edited (or to the grid).
