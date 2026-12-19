@@ -7,6 +7,7 @@
 pub mod address;
 pub mod command;
 pub mod edit;
+pub mod format;
 pub mod navigation;
 pub mod selection;
 pub mod workbook;

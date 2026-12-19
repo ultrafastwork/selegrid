@@ -307,6 +307,29 @@ impl SheetData for SheetView<'_> {
     fn used_extent(&self) -> Option<(u32, u32)> {
         self.workbook.used_extent(self.sheet)
     }
+
+    fn merges(&self) -> Vec<crate::CellRange> {
+        self.workbook.merges(self.sheet)
+    }
+}
+
+impl Workbook {
+    /// The merged areas of `sheet` (none while recalculating).
+    pub fn merges(&self, sheet: u32) -> Vec<crate::CellRange> {
+        if self.calculating {
+            return Vec::new();
+        }
+        self.engine
+            .merged_areas(sheet)
+            .into_iter()
+            .map(|a| crate::CellRange {
+                top: a.top,
+                left: a.left,
+                bottom: a.bottom,
+                right: a.right,
+            })
+            .collect()
+    }
 }
 
 /// Stands in for the engine while it recalculates: refuses everything.

@@ -438,6 +438,144 @@ impl Selection {
     }
 }
 
+/// The merged area holding `cell`.
+pub fn merge_at(merges: &[CellRange], cell: CellRef) -> Option<CellRange> {
+    merges.iter().find(|m| m.contains(cell)).copied()
+}
+
+/// `range` grown until no merged area sticks out of it.
+pub fn grow_over_merges(mut range: CellRange, merges: &[CellRange]) -> CellRange {
+    loop {
+        let mut grown = range;
+        for m in merges {
+            let overlaps = m.top <= grown.bottom
+                && grown.top <= m.bottom
+                && m.left <= grown.right
+                && grown.left <= m.right;
+            if overlaps {
+                grown.top = grown.top.min(m.top);
+                grown.left = grown.left.min(m.left);
+                grown.bottom = grown.bottom.max(m.bottom);
+                grown.right = grown.right.max(m.right);
+            }
+        }
+        if grown == range {
+            return range;
+        }
+        range = grown;
+    }
+}
+
+/// One step from `cell`; from inside a merged area, from its far side.
+fn step_from(cell: CellRef, rows: i64, cols: i64, merges: &[CellRange]) -> CellRef {
+    let base = match merge_at(merges, cell) {
+        Some(m) => CellRef {
+            row: if rows > 0 {
+                m.bottom
+            } else if rows < 0 {
+                m.top
+            } else {
+                cell.row
+            },
+            col: if cols > 0 {
+                m.right
+            } else if cols < 0 {
+                m.left
+            } else {
+                cell.col
+            },
+        },
+        None => cell,
+    };
+    offset(base, rows, cols)
+}
+
+impl Selection {
+    /// After a click, a jump or an extension: merged areas are selected
+    /// whole, and a merged area alone is selected from its top-left cell
+    /// (Excel's).
+    pub fn fit_merges(&mut self, merges: &[CellRange]) {
+        if merges.is_empty() {
+            return;
+        }
+        let last = self.last();
+        let grown = match self.extend {
+            Extend::Cells => grow_over_merges(last, merges),
+            // Whole rows (columns) only grow by rows (columns).
+            Extend::Rows => {
+                let g = grow_over_merges(last, merges);
+                CellRange::rows(g.top, g.bottom)
+            }
+            Extend::Cols => {
+                let g = grow_over_merges(last, merges);
+                CellRange::cols(g.left, g.right)
+            }
+        };
+        self.set_last(grown);
+        if let Some(m) = merge_at(merges, self.active)
+            && (last.is_single_cell() || grown == m)
+        {
+            let corner = CellRef {
+                row: m.top,
+                col: m.left,
+            };
+            self.active = corner;
+            self.anchor = corner;
+            self.focus = corner;
+        }
+    }
+
+    /// An arrow key with merged areas: steps out of the active cell's area
+    /// and selects the whole area it lands in.
+    pub fn move_by_in(&mut self, rows: i64, cols: i64, merges: &[CellRange]) {
+        let to = step_from(self.active, rows, cols, merges);
+        self.select_cell(to);
+        self.fit_merges(merges);
+    }
+
+    /// A Shift+arrow with merged areas.
+    pub fn extend_by_in(&mut self, rows: i64, cols: i64, merges: &[CellRange]) {
+        let (rows, cols) = match self.extend {
+            Extend::Cells => (rows, cols),
+            Extend::Rows => (rows, 0),
+            Extend::Cols => (0, cols),
+        };
+        let to = step_from(self.focus, rows, cols, merges);
+        self.extend_to(to);
+        self.fit_merges(merges);
+    }
+
+    /// [`Selection::advance`] with merged areas: a merged area alone moves
+    /// on like one cell, and the cells it hides are skipped.
+    pub fn advance_in(&mut self, step: Advance, merges: &[CellRange]) {
+        if self.ranges.len() == 1 && merge_at(merges, self.active) == Some(self.last()) {
+            let (rows, cols) = match step {
+                Advance::Down => (1, 0),
+                Advance::Up => (-1, 0),
+                Advance::Right => (0, 1),
+                Advance::Left => (0, -1),
+            };
+            self.move_by_in(rows, cols, merges);
+            return;
+        }
+        let single = self.ranges.len() == 1 && self.last().is_single_cell();
+        self.advance(step);
+        if single {
+            self.fit_merges(merges);
+            return;
+        }
+        // Hidden cells are skipped (bounded: a block of hidden cells only).
+        for _ in 0..100_000 {
+            let hidden = merge_at(merges, self.active)
+                .is_some_and(|m| (m.top, m.left) != (self.active.row, self.active.col));
+            if !hidden {
+                break;
+            }
+            self.advance(step);
+        }
+    }
+}
+
 /// `cell` moved by (`rows`, `cols`), kept on the sheet.
 pub fn offset(cell: CellRef, rows: i64, cols: i64) -> CellRef {
     let clamp = |v: u32, d: i64, max: u32| {
@@ -637,5 +775,32 @@ mod tests {
         assert_eq!(s.active(), c(4, 2));
         assert_eq!(s.last(), range);
         assert_eq!(range.cell_count(), 9);
+    }
+
+    #[test]
+    fn merged_areas_move_and_select_whole() {
+        // B2:C3 merged.
+        let m = vec![CellRange::from_corners(c(2, 2), c(3, 3))];
+        let mut s = Selection::new(c(1, 2));
+        s.move_by_in(1, 0, &m);
+        assert_eq!((s.active(), s.last()), (c(2, 2), m[0]), "lands on the area");
+        s.move_by_in(1, 0, &m);
+        assert_eq!(s.active(), c(4, 2), "steps out of its far side");
+        s.select_cell(c(3, 3));
+        s.fit_merges(&m);
+        assert_eq!((s.active(), s.last()), (c(2, 2), m[0]), "a click inside");
+        s.move_by_in(0, 1, &m);
+        assert_eq!(s.active(), c(2, 4));
+        s.select_cell(c(1, 1));
+        s.extend_by_in(1, 1, &m);
+        assert_eq!(s.last(), CellRange::from_corners(c(1, 1), c(3, 3)));
+        s.extend_by_in(1, 0, &m);
+        assert_eq!(s.last(), CellRange::from_corners(c(1, 1), c(4, 3)));
+        // Enter inside a selection skips the hidden cells.
+        s.select_range(CellRange::from_corners(c(1, 2), c(4, 2)), c(1, 2));
+        s.advance_in(Advance::Down, &m);
+        assert_eq!(s.active(), c(2, 2));
+        s.advance_in(Advance::Down, &m);
+        assert_eq!(s.active(), c(4, 2));
     }
 }

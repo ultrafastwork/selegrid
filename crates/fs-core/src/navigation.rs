@@ -13,6 +13,11 @@ pub trait SheetData {
     /// The last row and column holding anything, or `None` when empty.
     /// Cells past it are blank, which bounds every scan.
     fn used_extent(&self) -> Option<(u32, u32)>;
+
+    /// The merged areas.
+    fn merges(&self) -> Vec<CellRange> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,12 +232,14 @@ impl Navigator {
         data: &dyn SheetData,
     ) {
         let end_mode = std::mem::take(&mut self.end_mode);
+        let merges = data.merges();
         let go = |sel: &mut Selection, to: CellRef| {
             if mods.shift {
                 sel.extend_to(to);
             } else {
                 sel.select_cell(to);
             }
+            sel.fit_merges(&merges);
         };
         let from = if mods.shift {
             sel.focus()
@@ -264,9 +271,9 @@ impl Navigator {
             NavKey::Arrow(dir) => {
                 let (rows, cols) = dir.step();
                 if mods.shift {
-                    sel.extend_by(rows, cols);
+                    sel.extend_by_in(rows, cols, &merges);
                 } else {
-                    sel.move_by(rows, cols);
+                    sel.move_by_in(rows, cols, &merges);
                 }
             }
             NavKey::PageUp | NavKey::PageDown => {
@@ -281,6 +288,7 @@ impl Navigator {
                 } else {
                     sel.move_by(rows, cols);
                 }
+                sel.fit_merges(&merges);
             }
         }
     }
