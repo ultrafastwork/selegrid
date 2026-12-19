@@ -448,6 +448,11 @@ pub trait Engine: Send {
         None
     }
 
+    /// A sheet's tab color as 0xRRGGBB, its theme applied.
+    fn sheet_color_rgb(&self, _sheet: u32) -> Option<u32> {
+        None
+    }
+
     fn set_sheet_color(
         &mut self,
         _sheet: u32,
@@ -1253,6 +1258,20 @@ impl Engine for IronCalcEngine {
 
     fn sheet_color(&self, sheet: u32) -> Option<SheetColor> {
         IronCalcEngine::sheet_color(self, sheet)
+    }
+
+    fn sheet_color_rgb(&self, sheet: u32) -> Option<u32> {
+        match IronCalcEngine::sheet_color(self, sheet)? {
+            SheetColor::Rgb(hex) => {
+                let hex = hex.trim_start_matches('#');
+                let hex = if hex.len() == 8 { &hex[2..] } else { hex };
+                u32::from_str_radix(hex, 16).ok()
+            }
+            SheetColor::Theme(index, tint) => self.styles.resolve(style::Color::Theme {
+                index: u32::try_from(index).ok()?,
+                tint,
+            }),
+        }
     }
 
     fn set_sheet_color(&mut self, sheet: u32, color: Option<SheetColor>) -> Result<(), CalcError> {

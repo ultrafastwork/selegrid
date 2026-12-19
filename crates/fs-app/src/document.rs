@@ -426,18 +426,6 @@ impl GridModel {
     pub(crate) fn file_status(&self) -> Option<String> {
         self.saving.as_ref().map(|name| format!("Saving {name}..."))
     }
-
-    /// Which sheet shows, when there are several (sheet tabs come in M6).
-    pub(crate) fn sheet_status(&self) -> Option<String> {
-        if self.workbook.is_calculating() {
-            return None;
-        }
-        let names = self.workbook.engine().sheet_names();
-        (names.len() > 1).then(|| {
-            let name = names.get(self.sheet as usize).cloned().unwrap_or_default();
-            format!("Sheet {name} ({} of {})", self.sheet + 1, names.len())
-        })
-    }
 }
 
 /// The file name of `path`, as dialogs and the status bar show it.

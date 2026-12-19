@@ -20,13 +20,16 @@ pub mod clipboard;
 pub mod document;
 pub mod editing;
 pub mod files;
+pub mod find_bar;
 pub mod formatting;
 pub mod grid;
 pub mod looks;
 pub mod model;
 pub mod paint;
+pub mod sheets;
 pub mod startup;
 pub mod system_clipboard;
+pub mod tabs;
 pub mod toolbar;
 
 use files::Files;
@@ -156,6 +159,13 @@ pub fn App() -> impl IntoElement {
     shortcut("shift+f12", move || files.save(false));
     shortcut("f12", move || files.save(true));
 
+    // Find and Replace, Go To.
+    let panel = signal(None::<find_bar::Panel>);
+    shortcut("ctrl+f", move || panel.set(Some(find_bar::Panel::Find)));
+    shortcut("ctrl+h", move || panel.set(Some(find_bar::Panel::Replace)));
+    shortcut("ctrl+g", move || panel.set(Some(find_bar::Panel::GoTo)));
+    shortcut("f5", move || panel.set(Some(find_bar::Panel::GoTo)));
+
     // Time to the first frame (for `--startup-bench`), then the scroll
     // benchmark if asked, else the files (recent, AutoRecover, the one on
     // the command line).
@@ -205,7 +215,9 @@ pub fn App() -> impl IntoElement {
                 .child(toolbar(grid, files))
                 .child(toolbar::format_bar(grid))
                 .child(grid.formula_bar())
+                .child(find_bar::panels(grid, panel))
                 .child(grid.view())
+                .child(tabs::sheet_tabs(grid))
                 .child(status_bar(grid))
         })
 }

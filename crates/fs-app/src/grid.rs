@@ -26,6 +26,8 @@ use crate::editing::{Alert, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{ANT_DASH, Palette, painter};
+use crate::sheets::{ContextKind, LineAction, SheetAction};
+use fs_calc::Axis;
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
 
@@ -625,6 +627,23 @@ impl Grid {
                 }
                 continue;
             }
+            if let Alert::DeleteSheet { index, .. } = alert {
+                let answer = dialog
+                    .description(body)
+                    .destructive("delete", "Delete")
+                    .cancel("cancel", "Cancel")
+                    .close_on_escape(true)
+                    .show()
+                    .await;
+                match answer {
+                    Ok(r) if r.action.as_deref() == Some("delete") => {
+                        self.send(Input::Sheet(SheetAction::Delete(index)));
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::error!("could not show the dialog {title:?}: {err}"),
+                }
+                continue;
+            }
             if !body.is_empty() {
                 dialog = dialog.description(body);
             }
@@ -928,10 +947,17 @@ impl Grid {
             let y = f64::from(e.origin.y.0 + e.translation.y.0) - oy;
             grid.release_at(x, y);
         })
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            let (x, y) = point(e.position);
+            grid.context_menu(x, y);
+        })
         .on_key_down(move |e: &KeyEvent| {
             let m = e.modifiers;
             if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyV" {
                 grid.paste_special_menu();
+                return;
+            }
+            if grid.structure_key(e) {
                 return;
             }
             match canvas_input(e) {
@@ -940,6 +966,131 @@ impl Grid {
                 None => {}
             }
         })
+    }
+
+    /// Excel's structure keys on the grid: Ctrl+Plus / Ctrl+Minus insert or
+    /// delete (asking which lines for a cell selection), Ctrl+9 / Ctrl+0 hide
+    /// rows or columns and Ctrl+Shift+9 / 0 unhide them, Shift+F11 inserts a
+    /// sheet. Whether the key was one.
+    fn structure_key(self, e: &KeyEvent) -> bool {
+        let m = e.modifiers;
+        let code = e.code.as_ref();
+        let lines = |a: LineAction| Some(Input::Lines(a));
+        let input = match (m.ctrl, m.shift, m.alt) {
+            (true, _, false) if code == "NumpadAdd" || (m.shift && code == "Equal") => {
+                self.lines_command(true);
+                return true;
+            }
+            (true, false, false) if code == "Minus" || code == "NumpadSubtract" => {
+                self.lines_command(false);
+                return true;
+            }
+            (true, false, false) if code == "Digit9" => lines(LineAction::Hide(Axis::Rows)),
+            (true, false, false) if code == "Digit0" => lines(LineAction::Hide(Axis::Cols)),
+            (true, true, false) if code == "Digit9" => lines(LineAction::Unhide(Axis::Rows)),
+            (true, true, false) if code == "Digit0" => lines(LineAction::Unhide(Axis::Cols)),
+            (false, true, false) if e.key.as_ref() == "F11" => {
+                Some(Input::Sheet(SheetAction::InsertBefore))
+            }
+            _ => None,
+        };
+        match input {
+            Some(input) => {
+                self.send(input);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Insert (or Delete) on the selection: whole rows or columns at once,
+    /// else a menu asks which, as Excel's dialog does.
+    pub fn lines_command(self, insert: bool) {
+        let grid = self;
+        let make = move |axis: Axis| {
+            if insert {
+                LineAction::Insert(axis)
+            } else {
+                LineAction::Delete(axis)
+            }
+        };
+        match self.model.with(|m| m.selected_axis()) {
+            Some(axis) => self.send(Input::Lines(make(axis))),
+            None => drop(popup_menu(vec![
+                MenuItem::new("Entire row").on_select(move || {
+                    grid.send(Input::Lines(make(Axis::Rows)));
+                    grid.focus.focus();
+                }),
+                MenuItem::new("Entire column").on_select(move || {
+                    grid.send(Input::Lines(make(Axis::Cols)));
+                    grid.focus.focus();
+                }),
+            ])),
+        }
+    }
+
+    /// A right-click on the grid: Excel's menu for cells, rows or columns.
+    fn context_menu(self, x: f64, y: f64) {
+        let grid = self;
+        if self.model.with(|m| m.is_busy()) {
+            return;
+        }
+        let kind = self.update(|m| m.context_press(x, y));
+        let send = move |input: Input| {
+            move || {
+                grid.send(input.clone());
+                grid.focus.focus();
+            }
+        };
+        let mut items = vec![
+            MenuItem::new("Cut\tCtrl+X").on_select(send(Input::Copy { cut: true })),
+            MenuItem::new("Copy\tCtrl+C").on_select(send(Input::Copy { cut: false })),
+            MenuItem::submenu("Paste Options", grid.paste_items()),
+            MenuItem::separator(),
+        ];
+        match kind {
+            ContextKind::Rows | ContextKind::Cols => {
+                let axis = if kind == ContextKind::Rows {
+                    Axis::Rows
+                } else {
+                    Axis::Cols
+                };
+                items.extend([
+                    MenuItem::new("Insert").on_select(send(Input::Lines(LineAction::Insert(axis)))),
+                    MenuItem::new("Delete").on_select(send(Input::Lines(LineAction::Delete(axis)))),
+                    MenuItem::new("Clear Contents")
+                        .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
+                    MenuItem::separator(),
+                    MenuItem::new("Hide").on_select(send(Input::Lines(LineAction::Hide(axis)))),
+                    MenuItem::new("Unhide").on_select(send(Input::Lines(LineAction::Unhide(axis)))),
+                ]);
+            }
+            ContextKind::Cells => {
+                let line = |label: &'static str, a: LineAction| {
+                    MenuItem::new(label).on_select(send(Input::Lines(a)))
+                };
+                items.extend([
+                    MenuItem::submenu(
+                        "Insert",
+                        vec![
+                            line("Entire row", LineAction::Insert(Axis::Rows)),
+                            line("Entire column", LineAction::Insert(Axis::Cols)),
+                        ],
+                    ),
+                    MenuItem::submenu(
+                        "Delete",
+                        vec![
+                            line("Entire row", LineAction::Delete(Axis::Rows)),
+                            line("Entire column", LineAction::Delete(Axis::Cols)),
+                        ],
+                    ),
+                    MenuItem::new("Clear Contents")
+                        .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
+                ]);
+            }
+            ContextKind::Nothing => return,
+        }
+        drop(popup_menu(items));
     }
 
     /// The row above the grid: the name box, cancel and enter buttons,

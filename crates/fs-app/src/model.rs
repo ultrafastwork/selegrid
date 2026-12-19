@@ -3,7 +3,7 @@
 //! without a window.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use fs_calc::style::FormatChange;
@@ -23,6 +23,7 @@ use fs_render::scene::{
 use crate::clipboard::{ClipTask, CopyMode};
 use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
+use crate::sheets::{SheetTab, SheetView, tabs_of};
 
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
@@ -50,6 +51,9 @@ pub const MAX_REFIT_ROWS: usize = 10_000;
 /// Edits writing more cells than this (a paste, a fill, their undo) run on
 /// the recalculation worker: 50,000 typed cells take about 50 ms.
 pub const WORKER_CELLS: u64 = 50_000;
+
+/// The most hidden lines an arrow steps over (past it, it stops on one).
+const MAX_HIDDEN_STEPS: u32 = 100_000;
 
 /// How close (points) to the view's bottom or right edge a drag starts to
 /// scroll, besides past it.
@@ -351,6 +355,12 @@ pub struct GridModel {
     pub(crate) pending_open: Option<OpenedFile>,
     /// When input last came (AutoRecover waits for a pause).
     pub(crate) last_input: Instant,
+    /// The sheet tabs, as of the last change.
+    pub(crate) tabs: Vec<SheetTab>,
+    /// The active sheet's name: it stays active when sheets move.
+    pub(crate) active_name: String,
+    /// What each sheet showed when left, by its name (lowercase).
+    pub(crate) views: HashMap<String, SheetView>,
     /// The last export took long (AutoRecover waits for a longer pause).
     pub(crate) slow_export: bool,
 }
@@ -360,7 +370,15 @@ impl GridModel {
     pub fn new(workbook: Workbook, sheet: u32, measure: Measure) -> Self {
         let layout = layout_of(workbook.engine(), sheet);
         let looks = RefCell::new(Looks::new(workbook.engine()));
+        let tabs = tabs_of(workbook.engine());
+        let active_name = tabs
+            .get(sheet as usize)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
         Self {
+            tabs,
+            active_name,
+            views: HashMap::new(),
             looks,
             workbook,
             history: History::new(),
@@ -552,7 +570,6 @@ impl GridModel {
             parts.push(format!("Opening {name}..."));
         }
         parts.extend(self.file_status());
-        parts.extend(self.sheet_status());
         if self.navigator.end_mode {
             parts.push("End Mode".to_owned());
         }
@@ -575,7 +592,8 @@ impl GridModel {
     }
 
     /// Reads the sheet's sizes and frozen panes again (after a command).
-    fn reload_layout(&mut self) {
+    pub(crate) fn reload_layout(&mut self) {
+        self.sync_sheets();
         self.layout = layout_of(self.workbook.engine(), self.sheet);
         self.viewport = self.layout.clamp_scroll(self.viewport);
     }
@@ -609,6 +627,9 @@ impl GridModel {
             (EditKind::Undo, _) => "Undoing...",
             (EditKind::Redo, _) => "Redoing...",
             (_, "Fill") => "Filling...",
+            (_, "Insert Rows" | "Insert Columns") => "Inserting...",
+            (_, "Delete Rows" | "Delete Columns" | "Delete Sheet") => "Deleting...",
+            (_, "Replace") => "Replacing...",
             _ => "Pasting...",
         });
         self.freeze_view();
@@ -632,6 +653,9 @@ impl GridModel {
         let kind = done.kind;
         match self.history.finish(done) {
             Ok(()) => self.message = None,
+            Err(err) if kind == EditKind::Run && crate::sheets::is_structure(label) => {
+                self.alerts.push_back(Alert::Refused(err.to_string()));
+            }
             Err(err) => {
                 self.message = Some(match kind {
                     EditKind::Run => format!("{label} failed: {err}"),
@@ -1365,7 +1389,14 @@ impl GridModel {
         }
         let vp = self.fitted_viewport();
         match key {
-            GridKey::Nav(NavKey::PageUp | NavKey::PageDown) if mods.ctrl => return false,
+            GridKey::Nav(NavKey::PageUp | NavKey::PageDown) if mods.ctrl && !mods.shift => {
+                let step = if key == GridKey::Nav(NavKey::PageUp) {
+                    -1
+                } else {
+                    1
+                };
+                self.sheet_action(crate::sheets::SheetAction::Step(step));
+            }
             GridKey::Nav(nav) => {
                 let ctx = self.nav_context(&vp);
                 let (top, left) = self.layout.top_left(&vp);
@@ -1377,6 +1408,29 @@ impl GridModel {
                 };
                 self.navigator
                     .key(&mut self.selection, nav, nav_mods, &ctx, &data);
+                // Arrows step over hidden rows and columns, as in Excel.
+                if let NavKey::Arrow(_) = nav
+                    && !mods.ctrl
+                {
+                    for _ in 0..MAX_HIDDEN_STEPS {
+                        let at = if mods.shift {
+                            self.selection.focus()
+                        } else {
+                            self.selection.active()
+                        };
+                        if self.layout.rows.size(at.row) > 0.0
+                            && self.layout.cols.size(at.col) > 0.0
+                        {
+                            break;
+                        }
+                        let before = self.selection.clone();
+                        self.navigator
+                            .key(&mut self.selection, nav, nav_mods, &ctx, &data);
+                        if self.selection == before {
+                            break;
+                        }
+                    }
+                }
                 // A page key scrolls the view by a page too.
                 let sign = |n: u32| match nav {
                     NavKey::PageDown => i64::from(n),
@@ -1800,8 +1854,10 @@ mod tests {
         m.key(GridKey::Nav(NavKey::PageUp), NONE);
         assert_eq!(m.selection.active(), c(1, 1));
         assert_eq!(m.viewport.scroll_y, 0.0);
-        // Ctrl+Page keys switch sheets in Excel: not ours yet.
-        assert!(!m.key(GridKey::Nav(NavKey::PageDown), CTRL));
+        // Ctrl+Page keys switch sheets (one sheet here: it stays).
+        assert!(m.key(GridKey::Nav(NavKey::PageDown), CTRL));
+        assert_eq!(m.sheet, 0);
+        assert_eq!(m.selection.active(), c(1, 1));
     }
 
     #[test]

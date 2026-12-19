@@ -247,7 +247,11 @@ impl GridModel {
                     .push_back(Alert::Paste(PasteRefused::SizeMismatch));
                 return;
             }
-            let mv = MoveCells::new(copy.sheet, copy.range, (sel.top, sel.left));
+            let mv = if copy.sheet == self.sheet {
+                MoveCells::new(copy.sheet, copy.range, (sel.top, sel.left))
+            } else {
+                MoveCells::between(copy.sheet, copy.range, self.sheet, (sel.top, sel.left))
+            };
             let target = mv.target_range();
             if target.bottom > fs_calc::MAX_ROWS || target.right > fs_calc::MAX_COLS {
                 self.alerts

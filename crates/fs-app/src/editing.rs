@@ -16,6 +16,8 @@ use fs_core::format::{FormatCells, Formatting, MergeKind};
 
 use crate::clipboard::PasteSpecial;
 use crate::formatting::FormatAction;
+use crate::sheets::{FindAction, LineAction, SheetAction};
+use fs_core::find::FindOptions;
 use fs_io::FileFormat;
 
 use crate::document::{Handoff, OpenedFile, WriteTarget};
@@ -132,6 +134,15 @@ pub enum Input {
         id: u64,
         result: Result<u32, String>,
     },
+    /// A sheet tab's command, or Ctrl+Page Up / Page Down.
+    Sheet(SheetAction),
+    /// Insert, delete, hide or unhide the selected rows or columns.
+    Lines(LineAction),
+    /// Find and Replace.
+    Find {
+        options: FindOptions,
+        action: FindAction,
+    },
 }
 
 impl Input {
@@ -198,6 +209,12 @@ pub enum Alert {
     MergeLosesValues(MergeKind),
     /// A paste or fill that can't be made.
     Paste(PasteRefused),
+    /// Deleting a sheet with something on it: Delete deletes.
+    DeleteSheet { index: u32, name: String },
+    /// Something Excel refuses, in its words.
+    Refused(String),
+    /// A message (Find's).
+    Info(String),
 }
 
 impl Alert {
@@ -228,6 +245,13 @@ impl Alert {
                 String::new(),
             ),
             Alert::Paste(why) => (why.message(), String::new()),
+            Alert::DeleteSheet { name, .. } => (
+                "Delete sheet",
+                format!(
+                    "The sheet \"{name}\" and everything on it will be deleted. You can undo this with Ctrl+Z. Do you want to continue?"
+                ),
+            ),
+            Alert::Refused(why) | Alert::Info(why) => ("FastSpreadsheet", why.clone()),
         }
     }
 }
@@ -387,6 +411,9 @@ impl GridModel {
             Input::Paste { special, ours } => self.paste(special, ours),
             Input::PasteForeign { block, special } => self.paste_foreign(&block, special),
             Input::ClipboardWritten { id, result } => self.clipboard_written(id, result),
+            Input::Sheet(action) => self.sheet_action(action),
+            Input::Lines(action) => self.line_action(action),
+            Input::Find { options, action } => self.find(&options, action),
         }
     }
 
@@ -875,18 +902,7 @@ impl GridModel {
 
     /// Return in the name box: selects the cell or range typed.
     fn go_to(&mut self, text: &str) {
-        match CellRange::parse(text) {
-            Ok(range) => {
-                self.tab_origin = None;
-                let corner = CellRef {
-                    row: range.top,
-                    col: range.left,
-                };
-                self.selection.select_range(range, corner);
-                self.reveal(corner);
-            }
-            Err(_) => self.alerts.push_back(Alert::InvalidReference),
-        }
+        self.go_to_reference(text);
     }
 
     // ----- Where the editor goes -----------------------------------------
