@@ -46,6 +46,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
     deliberately broken file fails it): our saved copies of the test workbook, and of a workbook Excel itself wrote
     with sparklines, a data bar, a hyperlink, a shape, print titles and a threaded comment, open without repairs
     and with every one of those still there.
+  - Found by that check and fixed: **a workbook with a circular reference saved into a file Excel refused** (IronCalc
+    writes `#CIRC!`). Saves now write 0 there (`#ERROR!`/`#N/IMPL` become `#N/A`) and ask Excel to recalculate.
   - `fs-app`: `document.rs` (file state and the model's side of New/Open/Save/AutoRecover, 10 tests), `files.rs`
     (File menu as a native popup: New, Open, Save, Save As, 10 recent files, Exit; Ctrl+N, Ctrl+O, Ctrl+F12, Ctrl+S,
     Shift+F12, F12; "Want to save your changes to 'Book1'?" before New, Open and closing, including the window's

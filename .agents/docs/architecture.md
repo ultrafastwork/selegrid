@@ -36,6 +36,30 @@ indexes in tab order. `fs_core::CellRef` parses and prints A1 addresses.
 - If something can't be kept, warn the user in the UI before saving.
 - CSV: detect delimiter and encoding (UTF-8 with or without BOM, and UTF-16, which Excel uses for "Unicode text").
 
+As built in M3:
+
+- `fs-io::open(path, progress)` runs on a worker (NSH `blocking`): IronCalc's importer through
+  `fs_calc::IronCalcEngine::from_xlsx` (in `catch_unwind`), plus `keep::Kept::read` on the same bytes. Saving is
+  two steps: the engine exports on the worker as part of its recalculation job (`Workbook::start_export` with
+  `fs_io::exporter`; the engine is out meanwhile, so input waits), then `fs_io::write_file` finishes the file without
+  the engine and replaces the target through a temporary file.
+- **Keeping what IronCalc drops** (`fs-io/src/keep.rs`, our own instead of `umya-spreadsheet`): IronCalc writes per
+  sheet only `dimension`, `sheetViews`, `cols`, `sheetData`, `mergeCells`, `conditionalFormatting`, `hyperlinks` and
+  its CF `extLst` entry. At open, every other top-level sheet element is copied as text (relationship ids renamed to
+  `fsN`), with the `extLst` entries other than conditional formats, the sheet's relationships (except hyperlinks,
+  which IronCalc writes) and every part they reach (drawings, media, charts, comments, VML, tables, printer
+  settings, threaded comments and the workbook's `persons` part). At save, they are spliced into IronCalc's sheet XML
+  in `CT_Worksheet` order, namespace declarations added to the root, relationships and content types merged. Sheets
+  are matched by `sheetId`. What can't be kept this way is listed in `Kept::lost` for a warning before saving.
+  The same pass replaces IronCalc-only error values (`#CIRC!` → 0, `#ERROR!`/`#N/IMPL` → `#N/A`), which Excel
+  refuses, and sets `fullCalcOnLoad`.
+- A sheet's cells are skipped by text search when reading its other parts (`xml::top`): parsing them cost seconds.
+- `fs-app/src/document.rs`: the file behind the workbook and the model's side of New/Open/Save/AutoRecover
+  (tested); `files.rs`: the async flows with dialogs; `grid.rs` writes exports on workers. Unsaved changes =
+  `History::changes()` differs from the count at the last save.
+- AutoRecover (`fs-io/recovery.rs`): one folder, a session id per running app holding `<id>.lock` without sharing;
+  a copy whose lock can be deleted belongs to an app that crashed.
+
 ## Grid rendering
 
 - The grid is one custom-drawn, virtualized surface, not a widget per cell. Draw only the visible cells.

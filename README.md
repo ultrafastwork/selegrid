@@ -4,13 +4,14 @@ A fast, native spreadsheet editor for Windows 11, aiming at Excel-level features
 multiple sheets, and faithful `.xlsx` round-tripping. Written in Rust, with an [NSH (Native Shell)](https://nsh.dev)
 UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 
-> **Status: early development.** Milestone M0 (setup) is done: the app opens a window and the formula engine is
-> wired in. There is no grid yet. See [the roadmap](.agents/plans/roadmap.md) and
+> **Status: early development.** Milestones M0–M3 are built: a fast grid (a million rows at 60 fps), editing and
+> formulas with background recalculation, and opening and saving .xlsx and .csv (keeping the parts the engine
+> doesn't handle). No formatting yet. See [the roadmap](.agents/plans/roadmap.md) and
 > [current progress](.agents/plans/progress.md).
 
 ## Goals
 
-- **Speed first.** Under 500 ms to an editable sheet (currently 177 ms to the first frame), smooth scrolling through
+- **Speed first.** Under 500 ms to an editable sheet (currently about 240 ms to the first frame), smooth scrolling through
   a million rows, recalculation off the UI thread.
 - **Excel habits.** Excel's shortcuts, fill series, paste rules and error values.
 - **No silent data loss.** Opening and saving never drops content without warning first.
@@ -42,7 +43,7 @@ about 270 crates. Rebuilds after an edit take 3–4 seconds.
 | `crates/fs-io` | `.xlsx` and `.csv` open and save, keeping what the engine drops. |
 | `crates/fs-render` | Grid layout math. No UI types. |
 | `crates/fs-app` | The NSH application. The only crate that imports NSH. |
-| `scripts/` | `check.ps1`, `build-times.ps1` |
+| `scripts/` | `check.ps1`, `build-times.ps1`, `excel-check.ps1` (opens files in Excel), `measure-open.ps1` |
 | `.agents/` | Plans, design docs and procedures for the AI agents that build this project ([AGENTS.md](AGENTS.md)) |
 
 Design notes: [architecture](.agents/docs/architecture.md), [performance targets](.agents/docs/performance.md),
