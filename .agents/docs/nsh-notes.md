@@ -25,8 +25,8 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 ## Upgrades
 
 - **0.9.0 → 0.10.1 (2026-12-19, start of M1).** Built without code changes. The APIs listed below are unchanged;
-  additions we may use: `on_drag_enter`/`on_drag_over`/`on_drag_leave`/`on_drop` (drag and drop, M8 images),
-  `on_aux_click` (middle click), `pass_secondary_press`, and the Windows app's `set_ui_scale` (zoom, M10).
+  additions we may use: `on_drag_enter`/`on_drag_over`/`on_drag_leave`/`on_drop` (drag and drop, M9 images),
+  `on_aux_click` (middle click), `pass_secondary_press`, and the Windows app's `set_ui_scale` (zoom, M11).
   Removed: `stays_open_on_press_outside` (unused). The `nsh::fps` line format is the same.
 
 ## What NSH is

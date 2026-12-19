@@ -4,8 +4,10 @@ Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
 M6 — Sheets and structure: built (2026-12-19, below), compared with Excel on copies of the owner's workbooks, and
-checked on screen by Claude with computer use (next section). Waiting for the owner before M7. Lines left for the
-owner: `onscreen-checks.md`, M6 section, unticked.
+checked on screen by Claude with computer use (next section). The owner has no time for on-screen checks, so Claude
+also did the lines left after M6 and the older ones a tool can do; 12 lines that need a person remain unticked in
+`onscreen-checks.md`. Next: M7 — Ribbon and menus (added to the roadmap at the owner's request; they chose
+Excel-style tabs over a Google Sheets-style menu bar).
 
 ## On-screen check of M6 by Claude (2026-12-19)
 - Seen working: sheet tabs (click, Ctrl+PgUp/PgDn, ◀ ▶ scrolling, + adding after the active sheet, double-click
@@ -18,9 +20,14 @@ owner: `onscreen-checks.md`, M6 section, unticked.
   Every menu now opens through `Grid::show_menu`, which drops the canvas's key capture until the menu closes
   (`nsh-notes.md`). This was there since M4's menus too.
 - **Fixed**: the delete-sheet warning had an extra OK button; it asks Delete or Cancel.
-- Left for the owner: dragging a tab, Find with Within: Workbook / Look in: Values, the Go To Names ▾ menu, Ctrl+Plus
-  and Ctrl+Minus on a part of a row (the Entire row / Entire column menu), unhiding, column operations by mouse.
-
+- Second pass (after the M6 commit): dragging a tab, hiding and unhiding a sheet, a rename and a delete followed by
+  formulas on another sheet (`=SUM(Sales!A2:A6)` → `=SUM(#REF!)` → back with Ctrl+Z), column insert and delete by
+  header menu and Ctrl+Plus / Ctrl+Minus, Ctrl+Shift+9, Find in Values across the workbook and its "couldn't find"
+  message, and a row insert and undo on big-50mb.xlsx (11.3M cells: 3 to 4 s each on the worker, the window drawing
+  "Inserting..." throughout). **Fixed**: a match on another sheet kept the first sheet's selected block around it.
+  Older lines also seen then: Shift/Ctrl on headers, resizing rows and several columns at once, undoing a freeze,
+  Enter walking a block, clicking after `=A1*10`, fixing a circular reference, the close prompt's Save, the Cut and
+  Copy buttons, dragging the fill handle right.
 ## M6 — Sheets and structure (2026-12-19)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade; NSH's alert dialog still has no text field
   on Windows, so the number format prompt stays our strip. No owner notes since the M5 check.
@@ -330,7 +337,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   hidden lines (plain arrows do).
 - (M6) A structure edit on a sheet of over 50,000 cells, a new sheet in a big workbook and searches over 100,000 cells
   run on the worker: the window keeps drawing but input waits for them (about 1 s for a row in a 1,000,000-row sheet,
-  3.7 s for the worst Find). The size check uses an estimate of the cells.
+  3 to 4 s on an 11.3M-cell sheet with a formula in every row, 3.7 s for the worst Find). The size check uses an estimate of the cells.
 - (M6) Excel's own sheet-delete prompt appears only for sheets with something on them, and can't be undone; ours can.- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
   tables, the Cut/Copy buttons.
 - (M5) Transposing another program's copy can't pin a mixed reference (`$B3`) where it pointed, as Excel does with its
@@ -344,7 +351,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M5) From other programs: "(5)" stays text (Excel reads -5, IronCalc's typing doesn't); a web table's own font
   isn't applied (only bold/italic/underline/colors on cells); Excel's richer formats (Biff12: comments, conditional
   formats, validation) aren't read, only XML Spreadsheet, HTML and text. Pictures and files on the clipboard paste
-  nothing ("nothing on the clipboard to paste"); images are M8.
+  nothing ("nothing on the clipboard to paste"); images are M9.
 - (M5) Copying more than 1,000,000 cells puts only text on the clipboard (HTML and XML Spreadsheet would be about
   130 MB and take seconds more); pasting it in Excel then types the values (no formulas or formats).
 - (M5) Ctrl+C itself takes about 0.12 s on the UI thread for 1,000,000 cells (the engine's copy of the cells and
@@ -585,7 +592,7 @@ M6 (dev-release; `structure_cost` in AGENTS.md):
   `%LOCALAPPDATA%\FastSpreadsheet\Recovery`. A recovered workbook opens unsaved under its name; Save asks where.
   Recent files: 10, in `%APPDATA%\FastSpreadsheet\recent.txt`.
 - (M3) Opening replaces the workbook in the window (one window for now). The File menu is a native popup menu
-  (no Backstage until the ribbon, M10).
+  (no Backstage until the ribbon, M7).
 - (M3 pass) Saved files are deflated at level 6 (Excel's size; the 50.6 MB file saves as 48.8 MB), on every core.
 - (M3 pass) **An opened .xlsx stays open, read-shared, while its workbook is open**, as Excel does: other programs
   can read it and replace it, not write to it (Excel opens it read-only). Saving copies the kept parts from it. A
@@ -608,7 +615,7 @@ M6 (dev-release; `structure_cost` in AGENTS.md):
   `#,##0.00`. Ctrl+Shift+& / _ add and remove the outline border.
 - (M4) Format buttons and shortcuts go through the input queue (they wait for a running recalculation, like typing)
   and do nothing while a cell is edited.
-- (M4) The toolbar is a strip of word buttons and native drop-down menus until the ribbon (M10).
+- (M4) The toolbar is a strip of word buttons and native drop-down menus until the ribbon (M7).
 - (M5) **New dependency `clipboard-win`** (fs-app, Windows only): NSH can't write Excel's `XML Spreadsheet` (how
   formulas travel) or read HTML; the crate is small, maintained and keeps the unsafe Win32 calls out of our code.
 - (M5) **Edits over 50,000 cells run on the recalculation worker** (with their undo and redo), input waiting meanwhile
@@ -618,7 +625,7 @@ M6 (dev-release; `structure_cost` in AGENTS.md):
 - (M5) A paste prefers our own copy while the clipboard still holds it (sequence number), else reads the clipboard:
   XML Spreadsheet (formulas), then HTML, then text. Text in our HTML that would read as a number gets Excel's `@`
   format, so "007" stays "007" in Excel.
-- (M5) Ctrl+Alt+V opens a menu at the pointer with the common Paste Special choices (no dialog until M10's ribbon).
+- (M5) Ctrl+Alt+V opens a menu at the pointer with the common Paste Special choices (no dialog until M7's ribbon).
 - (M5) The fill handle answers within 4 pt of the selection's corner; Ctrl while dragging turns one number into a
   series and anything else into copies, as in Excel.
 ## Open questions for the owner
@@ -646,4 +653,4 @@ corners) are the owner's when convenient.
 2. Apply the owner's notes from the on-screen checks (M6 section first, then the older unticked lines).
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, see whether its key hook still
    takes keys from open menus (`Grid::show_menu` works around it).
-4. M7 (data tools: sort, AutoFilter, conditional formatting, data validation) from `.agents/plans/roadmap.md`.
+4. M7 (ribbon and menus, Excel-style tabs: the owner's choice) from `.agents/plans/roadmap.md`, then M8 (data tools).

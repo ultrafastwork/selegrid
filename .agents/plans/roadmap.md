@@ -44,22 +44,39 @@ Work one milestone at a time. A milestone is done when its items work, the `mile
 - Insert and delete rows and columns with reference updates, hide and unhide.
 - Find and replace, Go To.
 
-## M7 — Data tools
+## M7 — Ribbon and menus (added 2026-12-19 at the owner's request; was part of M10)
+The owner chose Excel-style tabs over a Google Sheets-style menu bar: the toolbar today is two rows of word buttons,
+and sheets, Find, Insert and Data have no home but shortcuts and right-click. Done before data tools, images and
+charts so their commands land in the right tab from the start.
+- A tab row with Excel's names and order: File, Home, Insert, Formulas, Data, Review, View (a tab only when it
+  holds something; Page Layout comes with printing). One row of icon buttons per tab, in Excel's groups and order
+  (Home: Clipboard, Font, Alignment, Number, Styles, Cells, Editing), group names under or between them, separators,
+  tooltips with the shortcut. Icons drawn by us (SVG), crisp in light and dark mode and at high DPI.
+- Every command reachable today by shortcut or right-click gets its place: Insert/Delete/Format ▾ (rows, columns,
+  sheets, hide/unhide, row height, column width), Find & Select ▾ (Find, Replace, Go To), AutoSum ▾ and the
+  function library, Freeze Panes on View, Paste ▾ with Paste Special.
+- A narrow window folds groups into ▾ buttons and then an overflow ⋯, as Excel's ribbon does; the grid never loses
+  rows to a second toolbar line. Double-clicking a tab (or Ctrl+F1) collapses the ribbon to its tab row.
+- File opens a Backstage-like page or menu (New, Open, Save, Save As, recent files, Exit) instead of a word button.
+- A Quick Access Toolbar (Save, Undo, Redo) in or under the title bar, as in Excel.
+- Alt shows key tips and Excel's sequences work (Alt+H, B, A for All Borders; Alt+W, F, F for Freeze Panes).
+- The ribbon costs no frame time while scrolling (it isn't rebuilt by grid changes) and startup stays under 500 ms.
+## M8 — Data tools
 - Sort and AutoFilter.
 - Conditional formatting: value rules, color scales, data bars.
 - Data validation (lists).
 
-## M8 — Images
+## M9 — Images
 - Insert PNG, JPEG, GIF, SVG, and WebP from a file or the clipboard.
 - Move and resize with handles, anchored to cells.
 - Keep images in .xlsx on save and load.
 
-## M9 — Charts
+## M10 — Charts
 - Column, bar, line, pie, and scatter charts from a selection.
 - Editable title and series, saved to .xlsx where possible.
 
-## M10 — Polish
-- Ribbon-style toolbar, right-click menus, Excel keyboard shortcuts.
+## M11 — Polish
+- The rest of Excel's keyboard shortcuts and right-click menus.
 - Zoom, print, and export to PDF.
 - Dark mode following Windows, high-DPI and multi-monitor support.
 - Installer.
