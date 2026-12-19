@@ -29,8 +29,9 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 - Fast optimized build for performance checks: `cargo build --profile dev-release`
 - Run the app: `cargo run -p fs-app` (dev build shows logs in the console with `$env:RUST_LOG='info'`). Details in `.agents/docs/nsh-notes.md`.
 - Startup time: `fs-app.exe --startup-bench <file>` appends the ms from process start to the first frame to `<file>`, then quits.
-- Scrolling: `fs-app.exe --scroll-bench <file>` (options `--bench-rows N`, default 1,000,000; `--bench-cols N`, default 10; `--window-size WxH`) fills a sheet, scrolls it in three phases and writes frame gaps and grid costs to `<file>` (NSH's fps log to `<file>.fps.log`), then quits. Use the `dev-release` build in `D:\cargo-target\dev-release`.
+- Scrolling: `fs-app.exe --scroll-bench <file>` (options `--bench-rows N`, default 1,000,000; `--bench-cols N`, default 10; `--bench-formatted`, a format on every cell; `--window-size WxH`) fills a sheet, scrolls it in three phases and writes frame gaps and grid costs to `<file>` (NSH's fps log to `<file>.fps.log`), then quits. Use the `dev-release` build in `D:\cargo-target\dev-release`.
 - Autofit cost on 1M rows: `cargo test -p fs-app --profile dev-release -- --ignored --nocapture autofit_cost`.
+- A formatted frame's cost by part (display, style lookup, scene): `cargo test -p fs-app --profile dev-release -- --ignored --nocapture formatted_frame_cost`.
 - Recalculation cost (M2 target, 10,000 dependents): engine `cargo test -p fs-calc --profile dev-release -- --ignored --nocapture recalc_cost`; typing through the grid model `cargo test -p fs-app --profile dev-release -- --ignored --nocapture edit_recalc_cost`.
 - Files (M3): `./scripts/excel-check.ps1 a.xlsx [b.xlsx ...]` opens files in the installed Excel (hidden, COM) and
   fails on any it can't open or has to repair; run it on saved copies after changing `fs-io`.

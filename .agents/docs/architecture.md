@@ -5,7 +5,7 @@
 ```
 crates/
   fs-core     # Workbook model wrapper, selection, commands, undo/redo. No UI dependencies.
-  fs-calc     # Thin adapter over IronCalc: formulas, recalculation, number formats.
+  fs-calc     # Adapter over IronCalc: formulas, recalculation; our .xlsx reader/writer and style model.
   fs-io       # .xlsx/.csv open and save, plus the parts IronCalc doesn't keep (images, charts, unknown parts).
   fs-render   # Grid layout math: visible range, row/col offsets, hit-testing, text-measurement cache. No NSH types.
   fs-app      # NSH application: window, grid view, formula bar, toolbar, dialogs.
@@ -123,6 +123,37 @@ As built in M1:
 - `fs-app/src/grid.rs` holds no logic: it translates events, moves the keyboard focus between the canvas and the
   two text boxes (in-cell editor over the canvas, formula bar), copies selections the model sets into them
   (`ElementRef::set_selection`, in UTF-16 units), runs recalculation jobs and shows the model's dialogs.
+## Formatting (M4)
+
+- **Our own style model in `fs-calc`** (`style/`: `StyleBook`, parsed from and written to `xl/styles.xml`), because
+  IronCalc's drops what Excel files carry (half-point sizes, double/accounting underlines, super/subscript, pattern
+  and gradient fills, indent, rotation, shrink to fit; `engine-gaps.md` #5). It keeps every font, fill, border,
+  `cellXfs`/`cellStyleXfs` entry and named style, and the original theme part, as the file has them.
+- IronCalc keeps a **mirror** of the formats with the same `cellXfs` indexes but only what it needs to calculate
+  and type (number format, quote prefix): cells' style indexes mean the same in both. **The book only grows**: an
+  index never changes meaning while a workbook is open, so the grid caches each index's look
+  (`fs-app/src/looks.rs`) for the workbook's life.
+- Typing (`set_input`): IronCalc may pick a number format from what was typed (`5%`, `1/2/2026`, `$1`);
+  `sync_input_style` gives the cell our old format with IronCalc's number format (`#,##0%` read as Excel's `0%`).
+- Number formats are formatted by `fs-calc/src/style/numfmt.rs` (Excel's sections, colors, conditions, fractions,
+  `_x`, `*x` fill, `####` for values a date format can't show); General shortens numbers to fit a column as Excel
+  does (`general_fit`).
+- Saving: our writer replaces `xl/styles.xml` with `StyleBook::to_xml` (IronCalc's `<dxfs>` for conditional
+  formats spliced in) and `xl/theme/theme1.xml` with the original theme. `keep.rs` reports only rich text inside
+  cells as lost.
+- `fs-core/src/format.rs`: `FormatCells` (one undoable command for a change, a border preset or the painter's
+  copied block over cells, whole rows and whole columns: row and column formats are kept like Excel's, so
+  formatting column A doesn't touch a million cells), `MergeCells`/`UnmergeCells`, Excel's number format codes and
+  Increase/Decrease Decimal. Selection and arrows treat merged areas as one cell.
+- `fs-render` draws a cell's look (`TextLook`, `Decor`): fonts and sizes, colors, underline and strikethrough, fills,
+  Excel's 13 line styles (double as two lines), alignment, indent, wrap, shrink, rotation, merged areas. Borders are
+  grouped by style and color and touching segments joined, one stroke per group. Numbers are measured from cached
+  per-character widths (tabular digits), so scrolling new numbers doesn't call DirectWrite.
+- Rows without a height of their own fit their text after a font size, wrap, style or painter change and after typing
+  (Excel's "auto" height; `Engine::set_auto_row_height`), undone with the edit that caused it (`History::attach`).
+- The toolbar (`fs-app/src/toolbar.rs`) and shortcuts send `FormatAction`s through the input queue
+  (`fs-app/src/formatting.rs`, tested without a window).
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

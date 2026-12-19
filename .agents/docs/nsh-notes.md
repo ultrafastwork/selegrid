@@ -173,6 +173,26 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **Timers in a task**: `timer(duration).await` (a `Delay`); a polling loop of these waits on model state (our
   Save flows wait for `SaveState::Done`). `blocking(f)` returns a tokio `JoinHandle` (`Result<R, JoinError>`).
 
+## Learned while building formatting (M4, 0.10.1; none of it seen on screen yet)
+
+- **Canvas**: `Painter` has `save`/`restore`, `translate(x, y)`, `rotate(Radians(f32))` (clockwise, as Canvas 2D),
+  `scale`, `line_width`, `line_dash(&[Points])` (`&[]` turns dashes off again: the dash stays set otherwise),
+  `stroke_style`, `begin_path`/`move_to`/`line_to`/`stroke`. `font(&str)` takes CSS shorthand parsed by
+  `CanvasFont::parse`: `italic`/`bold`/numeric weights, then the size (`14.6667px`, `11pt`), then the family
+  (spaces allowed: `bold 20px Times New Roman`).
+- **Menus**: `MenuItem::submenu(label, items)` nests; `.checked(bool)` ticks an item; `.disabled(bool)`. Our
+  toolbar's drop-downs are native popup menus at the pointer (`popup_menu`); its answer is a future we drop.
+- **Text prompt**: `alert_dialog().input(AlertDialogInput::new().default_value(..).select_text_on_focus(true)
+  .required(true))`; the typed text comes back in `AlertDialogResult::value`. `.cancel(id, label)` adds the
+  cancel-role button.
+- **Toolbar text styles**: `font_weight(FontWeight::BOLD)`, `italic()`, `underline()`, `line_through()`;
+  `flex_wrap()` lets a row wrap onto more lines.
+- **Press counts**: `on_press_down(|e: &PressEvent| e.clicks)` is 2 on a double click (the format painter's
+  "keep painting").
+- **Paint cost** (scroll bench, 1918 × 1120 window): a sheet where every cell has a font, color, border or fill
+  costs Direct2D more to replay than plain cells (about 20 ms frames in the fast phases vs 16.7). Grouping texts by
+  font didn't change it; joining border segments helped a little. Text count and colors add up; no single item
+  kind is the cost.
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

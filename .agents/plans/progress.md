@@ -3,10 +3,45 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M3 — Files: built, then the **performance and fidelity pass** (2026-12-19, below). Waiting for the owner before M4,
-and for the owner's on-screen check of M3 (`onscreen-checks.md`, M3 section, now with the pass's lines). Nothing of
-M3 has been seen on screen yet; the file logic is tested in code and every saved file was checked in the installed
-Excel.
+M4 — Formatting: built (2026-12-19, below). Waiting for the owner before M5, and for the owner's on-screen check of
+M4 (`onscreen-checks.md`, M4 section). Nothing of M4 has been seen on screen yet: the formatting logic is tested in
+code, saved files were checked in the installed Excel, and speed was measured with the scroll bench.
+
+## M4 — Formatting (2026-12-19)
+- Start: the owner had no answers to give ("use the recommended answer for each"); there were no open questions.
+  NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade. The M3 on-screen check was done first (above).
+- **Our own style model in `fs-calc`** (`style/`, `architecture.md` "Formatting"; told to the owner as a design
+  change): styles.xml is read and written by us, so every format in a file survives (half-point sizes, double and
+  accounting underlines, super/subscript, pattern and gradient fills, indents, rotation, shrink to fit, themes,
+  named styles). IronCalc keeps a mirror with the same indexes for number formats. Number formats are formatted by
+  us (`numfmt.rs`: sections, conditions, colors, fractions, `_x`, `*x`, scientific, dates and times, `####`), and
+  General shortens numbers to fit the column like Excel.
+- `fs-core/src/format.rs`: one undoable `FormatCells` for every format change (cells, whole rows, whole columns
+  keep row/column formats like Excel's), Excel's 13 border presets, the painter's block (repeated over a bigger
+  target), Merge & Center / Merge Across / Merge Cells / Unmerge with Excel's "keeps the upper-left value" warning,
+  Excel's number format codes and Increase/Decrease Decimal. The selection, arrows, Enter/Tab and clicks treat
+  merged areas as one cell.
+- `fs-render` draws fonts, sizes, colors, underline/double underline, strikethrough, fills, all 13 line styles,
+  horizontal/vertical alignment, indent, wrap, shrink to fit, Fill alignment, rotation (and vertical text), merged
+  areas, spilling text both ways for centered text, and `####` / shortened General numbers.
+- `fs-app`: a formatting strip (`toolbar.rs`: painter, font, size, B I U UU S, borders, fill, font color, alignment,
+  orientation, indent, wrap, merge, number formats with a custom-code prompt, $ % , decimals, cell styles, Clear
+  Formats) and Excel's shortcuts (Ctrl+B/I/U/2/3/4/5, Ctrl+Shift+~ ! @ # $ % ^ & _). Toggles follow the active cell.
+  Rows without their own height fit bigger fonts and wrapped text, undone with the edit; Alt+Enter typing turns
+  Wrap Text on (`engine-gaps.md` #18 fixed); double-clicking a row edge fits its text; column autofit measures
+  each cell in its font.
+- `keep.rs` no longer reports formatting as lost (only rich text inside a cell). The owner's files: Workbook A.xlsx
+  still warns about its PivotTable, two files about rich text; the others open and save with nothing lost.
+- Speed: the scroll bench has `--bench-formatted` (a font, color, border or number format on every cell, banded
+  fills, 1,000 merged titles). Measuring it found two costs, both fixed: DirectWrite measuring every new
+  `#,##0.00` number while scrolling (numbers are now summed from cached character widths) and non-default fonts
+  always being measured (the cheap width bound now covers every font). Numbers in Measurements.
+- Proof: `excel-check.ps1` passes on all 16 saved copies; `excel-compare.ps1` finds every real file the same in
+  Excel (see Measurements for the big ones). New tests: fs-calc (formats kept through typing, Excel's number
+  formats, row/column formats, a full formatting round trip, General fitting), fs-core (format commands, borders,
+  painter, merges, decimals, merge-aware moves), fs-render (fills/borders order, merged text, `####`, wrapping,
+  centered spill, joined borders), fs-app (looks, bigger fonts grow the row and undo with it, Alt+Enter wraps,
+  toggles, number shortcuts, merge warning, painter), fs-io (every kept format round-trips, nothing reported lost).
 
 ## On-screen check of M3 by Claude (2026-12-19, before M4)
 The computer-use tools reached the app this time (full-screen control). Every M3 line was tried except dragging
@@ -166,6 +201,24 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M4) **Nothing of M4 was seen on screen** (toolbar, menus, dialogs, drawing of formats): the logic is tested in
+  code; M4 list in `onscreen-checks.md`.
+- (M4) **Scrolling a fully formatted sheet in a big window** (1918 × 1120, every cell formatted) runs at about
+  50 fps in the fast and jump phases (frame gap mean 20 ms; target 60 fps): the grid's own work is 3–4 ms, the
+  rest is Direct2D replaying more texts, colors and lines. At 1200 × 800, and at wheel speed in any size, it's
+  60 fps. Possible fixes: draw identical neighbouring fills as one rectangle, or ask NSH for cached text layouts
+  across frames (they are cached per text; jumps make every text new). Plain sheets are unchanged (60 fps).
+- (M4) No Format Cells dialog (Ctrl+1): custom number codes go through "More Number Formats..." (a text prompt);
+  there's no border color/style picker (Draw Borders), no "More Colors" or theme tints in the color menus, no
+  pattern fill picker, no protection settings, no New/Modify Cell Style. Fonts come from a fixed list of 14; sizes
+  from Excel's list (no typed size, no Increase/Decrease Font Size).
+- (M4) Not drawn as Excel does, but kept in the file: super/subscript (drawn as normal text), pattern fills (a
+  solid blend of their colors), gradients (a blend of their end colors), Center Across Selection (centered in its
+  own cell), Justify/Distributed (left aligned and wrapped). Rotated text is placed approximately.
+- (M4) Rich text (mixed formatting inside a cell) still keeps one format and is warned about; format shortcuts
+  and buttons do nothing while a cell is being edited (Excel formats the selected characters).
+- (M4) A format change fits at most 10,000 rows to their text (whole columns of a big sheet keep their heights).
+- (M4) The toolbar buttons are words, not icons; the pointer doesn't change while the format painter is armed.
 - (M3) **Nothing of M3 was seen on screen** (File menu, dialogs, close prompt, drop, recovery offer, progress in the
   status bar): the logic is tested in `GridModel` and `fs-io`, the NSH wiring isn't. M3 list in `onscreen-checks.md`.
 - (M3 pass) **Saving needs a copy of the workbook** while it writes (that is what lets input go on): the 50.6 MB
@@ -193,8 +246,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 
 - (M3) Lost on save, with a warning before saving: PivotTables, slicers/timelines, data
   connections, macros, chart sheets, macro/dialog sheets, pictures in cells/data types, mixed formatting inside a
-  cell, outlines (grouped rows/columns), some formatting (pattern and gradient fills, rotation, indents, shrink to
-  fit, half-point font sizes, super/subscript, double underlines), the 1904 date system, workbook structure
+  cell, outlines (grouped rows/columns), the 1904 date system, workbook structure
   protection, custom document properties, custom XML.
 - (M3) Lost without a warning (view settings, not content): zoom, page-layout view, the selected cells, which sheet
   tab was active (IronCalc marks the first visible one), window size, document title/subject in File > Info, the
@@ -216,7 +268,6 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M2) Clicking a row or column header while pointing in a formula commits the formula instead of inserting
   `2:2` / `B:B`; Ctrl+arrows and Page Up/Down don't point (plain and Shift+arrows do). Other sheets' references
   aren't outlined (one sheet until M5).
-- (M2) Multi-line text (Alt+Enter) doesn't grow the row height (`engine-gaps.md` #18; M4 wrapped text).
 - (M2) `=A1 B1` (Excel's intersection) is refused as a bad formula: IronCalc has no intersection operator.
 - (M2) A recalculation that turns out slow (> 8 ms) once sends the next ones to the worker; until it is measured
   fast again, each edit shows the previous values for that time (the grid is frozen, input waits).
@@ -229,13 +280,12 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - Autofit of a column with ~1M values takes 0.5–1.0 s on the engine thread (formats every value; `engine-gaps.md`
   #15). Fine for normal sheets; to fix with a column iterator in `fs-calc` or by moving it off-thread.
 - Resizing more than 1,000 selected whole columns/rows at once (e.g. select all, then drag) resizes only the dragged
-  one. Excel changes the sheet's default size there; we add that with formatting (M4).
-- Row autofit resets to the default height: there is no wrapped text or other font size until M4.
+  one. Excel changes the sheet's default size there; not done in M4 (formatting all columns uses the sheet's column
+  formats, sizes don't).
 - Freezing panes always freezes from row 1 / column A: if the view is scrolled when you freeze, Excel keeps the
   scrolled-off rows hidden; we show them in the frozen pane. With A1 active, Freeze Panes shows a hint instead of
   Excel's split-in-the-middle.
 - Text overflow only comes from cells on screen: a long text in a column scrolled off to the left doesn't spill in.
-- Numbers wider than their column don't show `####` yet (number formats, M4).
 - Gridlines under overflowing text are hidden even inside a selection (Excel too, mostly; cosmetic).
 - Drag auto-scroll when the pointer leaves the window: we treat a leave as "past the nearest edge"; letting go
   outside the window ends it through `on_pan_end` (verified on the status bar, not outside the window: the testing
@@ -296,6 +346,17 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M2 recalc, 10,000 dependents, after the M3 pass | median 4.4 ms (target 100 ms) |
 | 2026-12-19 | M3 pass, `fs-app.exe big-50mb.xlsx`: launch to the title showing the file, 5 runs (target < 5 s) | 2.99–3.31 s, peak 776–787 MB |
 | 2026-12-19 | M3 pass, while `fs-app` has the file open: write-open / read-open / Excel | refused / allowed / opens read-only |
+| 2026-12-19 | M4 scroll 1,000,000 × 10, every cell formatted (`--bench-formatted`), 1200 × 638 pt view, dev-release: frame gap mean / grid code mean, p95 (target 60 fps, grid < 16, ideally < 4 ms) | wheel 16.8 / 1.34, 1.88; fast 16.7 / 3.10, 3.83; jumps 16.7 / 2.07, 3.83 ms (before the measuring fix: fast 20.1 / 7.90 ms) |
+| 2026-12-19 | Same, plain cells (M4 build) | wheel 16.8 / 1.11; fast 16.7 / 2.79; jumps 16.7 / 2.25 ms |
+| 2026-12-19 | Same formatted, 1918 × 990 pt view | wheel 16.8 / 1.72; fast 20.4 / 4.16; jumps 20.0 / 3.34 ms (**about 50 fps: missed**, Direct2D replay; plain at this size: 16.7 in every phase) |
+| 2026-12-19 | M4 frame parts, 200,000 × 10 (`formatted_frame_cost`, measuring injected): display / style index per cell, scene per frame | plain 771 ns / 30 ns / 0.37 ms; formatted 1.01 µs / 20 ns / 0.53 ms |
+| 2026-12-19 | M4, 50.6 MB file (11.3M cells), `measure-open.ps1`, 2 runs: open (target < 5 s) / peak while opening | 1.89–2.10 s / 1.03× (721–736 vs 699–712 MB) |
+| 2026-12-19 | Same: save — input waits (target < 1 s) / writing after | 0.64–0.67 s / 1.51–1.61 s; 48.8 MB file |
+| 2026-12-19 | M4, 1M-cell file: open / peak while opening / input waits / write | 0.21–0.23 s / 1.39–1.42× / 0.05 s / 0.22 s |
+| 2026-12-19 | M4, owner's 212 MB picture workbook / 13 small workbooks: open | 0.38 s / 0.02–0.09 s (each, `open_file`) |
+| 2026-12-19 | Cold start to first frame, dev-release, M4 (target < 500 ms), 7 runs | median 260 ms (251–368) |
+| 2026-12-19 | M4 recalc, 10,000 dependents: engine / through the grid model (target 100 ms) | median 5.1 / 2.2 ms |
+| 2026-12-19 | M4 Excel cell-by-cell compare (`excel-compare.ps1`) of copies saved by the M4 build | all 14 real files (incl. the 212 MB picture workbook), the 1M-cell file and the 50.6 MB file (11,280,000 cells): same; `excel-check.ps1`: all 16 open without repair |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -355,6 +416,19 @@ most from NSH. Clean builds are rare because dependencies are cached; incrementa
   or crash right after saving can leave an empty or broken file in place of the old one, which breaks the rule that
   saving never loses content. Excel flushes too.
 
+- (M4) **Our own style model** instead of IronCalc's styles (`architecture.md` "Formatting"): IronCalc's model
+  can't hold half the formats in the owner's files. It lives in `fs-calc` (the only crate touching IronCalc) and
+  needed no new crate.
+- (M4) Toggle buttons (B, I, U, S, Wrap, alignment) follow the active cell, as Excel's. Center/Left/Right on a cell
+  that already has it goes back to General. Merge & Center on a merged cell unmerges.
+- (M4) Typing a line break (Alt+Enter) turns Wrap Text on, and rows without a height of their own fit their text
+  after typing and after font, wrap, style and painter changes, as Excel's auto height; this is part of the same undo
+  step. The format painter fills a single-cell target with the copied block's size, as Excel does.
+- (M4) "$" applies Accounting (Excel's button), Ctrl+Shift+$ Currency with two decimals; Ctrl+Shift+! is
+  `#,##0.00`. Ctrl+Shift+& / _ add and remove the outline border.
+- (M4) Format buttons and shortcuts go through the input queue (they wait for a running recalculation, like typing)
+  and do nothing while a cell is edited.
+- (M4) The toolbar is a strip of word buttons and native drop-down menus until the ribbon (M10).
 ## Open questions for the owner
 None open. Answers (2026-12-19):
 1. Real files: the owner gave `<owner's workbooks folder>` (copy, never edit in place). Done above.
@@ -376,8 +450,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after the M3 performance pass.
-2. Apply the owner's notes from the M3 on-screen check (and the older unticked lines).
-3. Check for a newer NSH ("Version" in `nsh-notes.md`).
-4. M4 (formatting) from `.agents/plans/roadmap.md`. Formatting changes must flow into what `keep.rs` reports as lost
-   (e.g. once we draw pattern fills, they stop being "lost" only if IronCalc keeps them) and into CSV/xlsx saves.
+1. Wait for the owner after M4.
+2. Apply the owner's notes from the on-screen checks (M4 section, and the older unticked lines).
+3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`).
+4. M5 (clipboard and fill) from `.agents/plans/roadmap.md`: paste must carry formats (`FormatCells` with
+   `Formatting::Paste` already repeats a copied block's formats), and Paste Special > Formats uses it.
