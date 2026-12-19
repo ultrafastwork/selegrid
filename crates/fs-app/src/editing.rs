@@ -5,9 +5,13 @@
 //! dialogs to show. Plain Rust, tested without a window.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fs_calc::CellArea;
+use fs_io::FileFormat;
+
+use crate::document::{Handoff, OpenedFile, WriteTarget};
 use fs_core::navigation::Direction;
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
@@ -80,6 +84,26 @@ pub enum Input {
     },
     /// Return in the name box.
     NameBox(String),
+    /// Save to `path` (the view asked where and warned already).
+    Save {
+        path: PathBuf,
+        format: FileFormat,
+    },
+    /// Make the AutoRecover copy if it is behind.
+    Autosave,
+    /// The view wrote an export (or failed to).
+    Written {
+        target: WriteTarget,
+        format: FileFormat,
+        result: Result<(), String>,
+        changes: u64,
+    },
+    /// A file was read: it replaces the workbook.
+    Opened(Handoff<OpenedFile>),
+    /// Opening a file failed (the message is for the user).
+    OpenFailed(String),
+    /// File > New.
+    NewWorkbook,
 }
 
 impl Input {
@@ -88,6 +112,16 @@ impl Input {
         matches!(
             self,
             Input::EditKey(EditKey::Commit(_) | EditKey::Fill | EditKey::Accept | EditKey::Cancel)
+        )
+    }
+
+    /// Whether it goes through at once, even while the engine is out or
+    /// input waits: it touches no cell, or must not wait behind input
+    /// typed for the workbook it replaces.
+    fn skips_the_queue(&self) -> bool {
+        matches!(
+            self,
+            Input::Resize(..) | Input::Written { .. } | Input::Opened(_) | Input::OpenFailed(_)
         )
     }
 }
@@ -124,6 +158,10 @@ pub enum Alert {
     Circular,
     /// The engine failed.
     Failed(String),
+    /// Saving failed.
+    SaveFailed(String),
+    /// Opening a file failed.
+    OpenFailed(String),
 }
 
 impl Alert {
@@ -147,6 +185,8 @@ impl Alert {
                     .to_owned(),
             ),
             Alert::Failed(why) => ("FastSpreadsheet couldn't recalculate", why.clone()),
+            Alert::SaveFailed(why) => ("FastSpreadsheet couldn't save the file", why.clone()),
+            Alert::OpenFailed(why) => ("FastSpreadsheet couldn't open the file", why.clone()),
         }
     }
 }
@@ -177,7 +217,7 @@ impl GridModel {
     /// Takes in what the view heard. While the engine recalculates (or
     /// held input waits), input waits too, except a resize.
     pub fn input(&mut self, input: Input) {
-        if matches!(input, Input::Resize(..)) || !self.is_busy() {
+        if input.skips_the_queue() || !self.is_busy() {
             self.dispatch(input);
             return;
         }
@@ -187,9 +227,10 @@ impl GridModel {
         self.queue.push_back(input);
     }
 
-    /// The engine is out recalculating, or input waits for it.
+    /// The engine is out recalculating, input waits for it, or a file is
+    /// being opened.
     pub fn is_busy(&self) -> bool {
-        self.workbook.is_calculating() || !self.queue.is_empty()
+        self.workbook.is_calculating() || !self.queue.is_empty() || self.opening.is_some()
     }
 
     fn dispatch(&mut self, input: Input) {
@@ -237,7 +278,36 @@ impl GridModel {
                 None => {}
             },
             Input::NameBox(text) => self.go_to(&text),
+            Input::Save { path, format } => self.start_save(path, format),
+            Input::Autosave => self.start_autosave(),
+            Input::Written {
+                target,
+                format,
+                result,
+                changes,
+            } => self.written(&target, format, result, changes),
+            Input::Opened(file) => {
+                let Some(file) = file.take() else { return };
+                self.opening = None;
+                if self.workbook.is_calculating() {
+                    // In when the engine is back (`finish_recalc`).
+                    self.pending_open = Some(file);
+                } else {
+                    self.open_file(file);
+                }
+            }
+            Input::OpenFailed(why) => {
+                self.opening = None;
+                self.alerts.push_back(Alert::OpenFailed(why));
+                self.replay_queue();
+            }
+            Input::NewWorkbook => self.new_workbook(),
         }
+    }
+
+    /// Commits the edit in progress for a save. Whether it ended.
+    pub(crate) fn commit_for_save(&mut self) -> bool {
+        self.commit(Commit::Stay)
     }
 
     // ----- Recalculation -------------------------------------------------
@@ -254,9 +324,23 @@ impl GridModel {
             self.recalculated(outcome);
             return;
         }
+        self.freeze_view();
+        if let Some(job) = self.workbook.start_recalc() {
+            self.send_job(job);
+        }
+    }
+
+    /// Keeps what the grid and the formula bar show, for while the engine
+    /// is out. Call before taking it out.
+    pub(crate) fn freeze_view(&mut self) {
         self.frozen_scene = Some(self.scene());
         self.frozen_content = self.formula_bar_text();
-        self.job = self.workbook.start_recalc();
+    }
+
+    /// Hands `job` (the engine, out of the workbook) to the view to run on
+    /// a worker thread; the grid shows the frozen view until it is back.
+    pub(crate) fn send_job(&mut self, job: RecalcJob) {
+        self.job = Some(job);
         self.calc_since = Some(Instant::now());
     }
 
@@ -269,12 +353,26 @@ impl GridModel {
     /// A worker thread finished the recalculation: puts the engine back
     /// and replays the input that waited.
     pub fn finish_recalc(&mut self, done: RecalcDone) {
-        let outcome = self.workbook.finish_recalc(done);
+        let mut outcome = self.workbook.finish_recalc(done);
         self.recalc_measured = true;
         self.calc_since = None;
         self.frozen_scene = None;
+        if let Some(exported) = outcome.exported.take() {
+            self.exported(exported);
+        }
         self.recalculated(outcome);
-        while !self.workbook.is_calculating() {
+        if let Some(file) = self.pending_open.take() {
+            // Input typed for the old workbook goes with it.
+            self.queue.clear();
+            self.open_file(file);
+            return;
+        }
+        self.replay_queue();
+    }
+
+    /// Replays the input that waited, until the engine goes out again.
+    pub(crate) fn replay_queue(&mut self) {
+        while !self.workbook.is_calculating() && self.opening.is_none() {
             let Some(input) = self.queue.pop_front() else {
                 break;
             };

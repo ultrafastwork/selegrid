@@ -179,6 +179,12 @@ impl Workbook {
         self.dirty
     }
 
+    /// Asks for a recalculation as if a cell changed (a file that asks to
+    /// be recalculated when opened).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
     /// The engine is out recalculating: don't read cells.
     pub fn is_calculating(&self) -> bool {
         self.calculating

@@ -16,6 +16,7 @@ use fs_render::scene::{
     SelectionView,
 };
 
+use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
 use fs_render::units::{
     DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
@@ -212,6 +213,20 @@ pub struct GridModel {
     pub(crate) frozen_content: String,
     /// Messages for the view to show in a dialog.
     pub alerts: VecDeque<Alert>,
+    /// The file behind the workbook.
+    pub doc: Document,
+    /// The export the engine is out doing, if any.
+    pub(crate) exporting: Option<Exporting>,
+    /// Exported bytes for the view to write.
+    pub(crate) file_task: Option<FileTask>,
+    /// How the last Save went.
+    pub save_state: SaveState,
+    /// The file being saved, for the status bar.
+    pub(crate) saving: Option<String>,
+    /// A file is being opened (its name): input waits, as Excel's does.
+    pub opening: Option<String>,
+    /// A file opened while the engine was out, put in when it is back.
+    pub(crate) pending_open: Option<OpenedFile>,
 }
 
 impl GridModel {
@@ -248,6 +263,13 @@ impl GridModel {
             frozen_scene: None,
             frozen_content: String::new(),
             alerts: VecDeque::new(),
+            doc: Document::new_book(),
+            exporting: None,
+            file_task: None,
+            save_state: SaveState::Idle,
+            saving: None,
+            opening: None,
+            pending_open: None,
         }
     }
 
@@ -369,6 +391,11 @@ impl GridModel {
     pub fn status(&self) -> String {
         let mode = self.editor.as_ref().map_or("Ready", |e| e.mode().label());
         let mut parts = vec![mode.to_owned()];
+        if let Some(name) = &self.opening {
+            parts.push(format!("Opening {name}..."));
+        }
+        parts.extend(self.file_status());
+        parts.extend(self.sheet_status());
         if self.navigator.end_mode {
             parts.push("End Mode".to_owned());
         }

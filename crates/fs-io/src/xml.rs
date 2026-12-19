@@ -93,8 +93,65 @@ pub fn local(name: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, l)| l)
 }
 
+/// Where the inside of a sheet's `sheetData` is (after its start tag, up
+/// to its end tag), found by searching the text: a sheet's cells are
+/// nearly all of a big file, nothing in them is needed, and parsing them
+/// costs seconds.
+fn cells_span(text: &str) -> Option<(usize, usize)> {
+    for (at, _) in text.match_indices("sheetData") {
+        let after_name = text[at + "sheetData".len()..].chars().next()?;
+        if !matches!(after_name, ' ' | '\t' | '\r' | '\n' | '>' | '/') {
+            continue;
+        }
+        // Back over a prefix (`x:`) to the `<`.
+        let head = &text[..at];
+        let prefix_len = head
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let lt = at.checked_sub(prefix_len + 1)?;
+        if text.as_bytes()[lt] != b'<' {
+            continue;
+        }
+        let qname = &text[lt + 1..at + "sheetData".len()];
+        let gt = at + text[at..].find('>')?;
+        if text[..gt].ends_with('/') {
+            return None;
+        }
+        let inner_start = gt + 1;
+        let close = format!("</{qname}>");
+        let inner_end = inner_start + text[inner_start..].find(&close)?;
+        return Some((inner_start, inner_end));
+    }
+    None
+}
+
 /// The root element and its direct children's spans.
 pub fn top(text: &str) -> Result<Top, String> {
+    let Some((cut, cut_end)) = cells_span(text) else {
+        return top_parsed(text);
+    };
+    let masked = format!("{}{}", &text[..cut], &text[cut_end..]);
+    let mut top = top_parsed(&masked)?;
+    let removed = cut_end - cut;
+    let fix = |p: &mut usize| {
+        if *p >= cut {
+            *p += removed;
+        }
+    };
+    fix(&mut top.root_tag.0);
+    fix(&mut top.root_tag.1);
+    fix(&mut top.root_end);
+    for child in &mut top.children {
+        fix(&mut child.start);
+        fix(&mut child.end);
+    }
+    Ok(top)
+}
+
+fn top_parsed(text: &str) -> Result<Top, String> {
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
     // The root's start tag span and attributes, once read.
@@ -436,6 +493,25 @@ mod tests {
         assert_eq!(&text[top.root_end..], "</w:worksheet>");
         assert_eq!(top.namespace("r"), Some("rel"));
         assert_eq!(top.prefixes_of("main"), ["w"]);
+        // Cells are skipped by their end tag, and what follows is found.
+        let sheet = r#"<w:worksheet xmlns:w="m"><w:sheetData><w:row><w:c/></w:row></w:sheetData><w:drawing a="1"/></w:worksheet>"#;
+        let top = match super::top(sheet) {
+            Ok(t) => t,
+            Err(e) => panic!("{e}"),
+        };
+        let spans: Vec<&str> = top
+            .children
+            .iter()
+            .map(|c| &sheet[c.start..c.end])
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                "<w:sheetData><w:row><w:c/></w:row></w:sheetData>",
+                r#"<w:drawing a="1"/>"#
+            ]
+        );
+        assert_eq!(&sheet[top.root_end..], "</w:worksheet>");
     }
 
     #[test]

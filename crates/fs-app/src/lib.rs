@@ -14,6 +14,7 @@ use nsh_core::element::desktop::{quit, window as app_window};
 use nsh_core::prelude::*;
 
 pub mod bench;
+pub mod document;
 pub mod editing;
 pub mod grid;
 pub mod model;
