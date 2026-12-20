@@ -40,6 +40,8 @@ pub struct KeyTips {
     pub level: Level,
     /// The keys typed so far at this level, uppercase.
     pub typed: String,
+    /// The tab of the selected chart is there.
+    pub chart: bool,
 }
 
 impl Default for KeyTips {
@@ -53,14 +55,19 @@ impl KeyTips {
         Self {
             level,
             typed: String::new(),
+            chart: false,
         }
     }
 
     /// Every key tip of the level and where it leads.
-    fn targets(level: Level) -> Vec<(&'static str, Target)> {
-        match level {
+    fn targets(&self) -> Vec<(&'static str, Target)> {
+        match self.level {
             Level::Tabs => std::iter::once((FILE_KEYS, Target::File))
-                .chain(TabId::ALL.into_iter().map(|(t, _, k)| (k, Target::Tab(t))))
+                .chain(
+                    TabId::every()
+                        .filter(|(t, ..)| self.chart || *t != TabId::Chart)
+                        .map(|(t, _, k)| (k, Target::Tab(t))),
+                )
                 .chain(
                     QUICK
                         .iter()
@@ -91,7 +98,7 @@ impl KeyTips {
     pub fn letter(&mut self, c: char) -> Step {
         let mut typed = self.typed.clone();
         typed.push(c.to_ascii_uppercase());
-        let targets = Self::targets(self.level);
+        let targets = self.targets();
         if let Some(&(_, target)) = targets.iter().find(|(k, _)| *k == typed) {
             self.typed.clear();
             if let Target::Tab(tab) = target {
@@ -165,6 +172,12 @@ mod tests {
 
     #[test]
     fn keys_that_lead_nowhere_are_ignored() {
+        let mut tips = KeyTips::default();
+        run(&mut tips, "jc");
+        assert_eq!(tips.level, Level::Tabs, "no chart is selected");
+        tips.chart = true;
+        run(&mut tips, "jc");
+        assert_eq!(tips.level, Level::Tab(TabId::Chart));
         let mut tips = KeyTips::default();
         assert_eq!(tips.letter('q'), Step::Wait);
         assert_eq!(tips.typed, "");

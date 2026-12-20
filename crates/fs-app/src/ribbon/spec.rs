@@ -9,6 +9,7 @@ use fs_core::fill::FillDirection;
 use fs_core::format::{BorderPreset, MergeKind, codes};
 
 use crate::actions::{Action, Freeze, RibbonState, SIZES};
+use crate::chart_edit::{ChartAction, ChartPage, ChartState};
 use crate::clipboard::{PasteKind, PasteSpecial};
 use crate::data::{ColumnKind, DataAction};
 use crate::editing::Input;
@@ -21,6 +22,7 @@ use crate::ribbon::icons::Icon;
 use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
 use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
 use crate::valid::ValidAction;
+use fs_calc::chart::{Kind as ChartKind, Side};
 use fs_calc::cond::BarStyle;
 use fs_calc::{CondKind, SheetColor};
 
@@ -168,6 +170,10 @@ fn data(action: DataAction) -> Cmd {
     Cmd::Send(Input::Data(action))
 }
 
+fn chart(action: ChartAction) -> Cmd {
+    Cmd::Send(Input::Chart(action))
+}
+
 fn filter(action: FilterAction) -> Cmd {
     data(DataAction::Filter(action))
 }
@@ -211,6 +217,8 @@ pub enum Menu {
     MoreFunctions,
     Names,
     Pictures,
+    ColumnChart,
+    ChartElement,
 }
 
 /// What a menu entry does.
@@ -578,6 +586,19 @@ impl Menu {
                 .iter()
                 .map(|&(category, name, k)| Entry::sub(name, k, function_entries(category)))
                 .collect(),
+            Menu::ColumnChart => vec![
+                Entry::new(
+                    "Clustered Column",
+                    'C',
+                    chart(ChartAction::Insert(ChartKind::Column)),
+                ),
+                Entry::new(
+                    "Clustered Bar",
+                    'B',
+                    chart(ChartAction::Insert(ChartKind::Bar)),
+                ),
+            ],
+            Menu::ChartElement => chart_element_entries(&state.chart.unwrap_or_default()),
             Menu::Pictures => vec![Entry::sub(
                 "Place over Cells",
                 'O',
@@ -603,6 +624,49 @@ impl Menu {
 }
 
 /// Home > Styles > Conditional Formatting, with Excel's key tips.
+fn chart_element_entries(now: &ChartState) -> Vec<Entry> {
+    let more = || {
+        let cmd = chart(ChartAction::Edit(ChartPage::Titles));
+        [Entry::separator(), Entry::new("More Options...", 'M', cmd)]
+    };
+    let mut axes = Vec::new();
+    for (label, k, across, on) in [
+        ("Primary Horizontal", 'H', true, now.across),
+        ("Primary Vertical", 'V', false, now.down),
+    ] {
+        if let Some(on) = on {
+            let cmd = chart(ChartAction::AxisTitle { across });
+            axes.push(Entry::new(label, k, cmd).checked(on));
+        }
+    }
+    if !axes.is_empty() {
+        axes.extend(more());
+    }
+    let mut title = vec![
+        Entry::new("None", 'N', chart(ChartAction::Title(false))).checked(!now.title),
+        Entry::new("Above Chart", 'A', chart(ChartAction::Title(true))).checked(now.title),
+    ];
+    title.extend(more());
+    let mut legend: Vec<Entry> = [
+        ("None", 'N', None),
+        ("Right", 'R', Some(Side::Right)),
+        ("Top", 'T', Some(Side::Top)),
+        ("Left", 'L', Some(Side::Left)),
+        ("Bottom", 'B', Some(Side::Bottom)),
+    ]
+    .into_iter()
+    .map(|(label, k, side)| {
+        Entry::new(label, k, chart(ChartAction::Legend(side))).checked(now.legend == side)
+    })
+    .collect();
+    legend.extend(more());
+    vec![
+        Entry::sub("Axis Titles", 'A', axes),
+        Entry::sub("Chart Title", 'C', title),
+        Entry::sub("Legend", 'L', legend),
+    ]
+}
+
 fn conditional_entries() -> Vec<Entry> {
     let rule = |action| data(DataAction::Rules(action));
     let more = |what| Entry::new("More Rules...", 'M', rule(RuleAction::New(what)));
@@ -945,6 +1009,8 @@ pub enum TabId {
     Formulas,
     Data,
     View,
+    /// Only while a chart is selected.
+    Chart,
 }
 
 impl TabId {
@@ -958,8 +1024,17 @@ impl TabId {
         (TabId::View, "View", "W"),
     ];
 
+    /// The tab that comes with a selected chart.
+    pub const CHART: (TabId, &'static str, &'static str) = (TabId::Chart, "Chart Design", "JC");
+
+    /// With the one that comes and goes.
+    pub fn every() -> impl Iterator<Item = (TabId, &'static str, &'static str)> {
+        Self::ALL.into_iter().chain([Self::CHART])
+    }
+
     pub fn groups(self) -> &'static [Group] {
         match self {
+            TabId::Chart => CHART,
             TabId::Home => HOME,
             TabId::Insert => INSERT,
             TabId::Formulas => FORMULAS,
@@ -1422,7 +1497,9 @@ static FORMULAS: &[Group] = &[
     },
 ];
 
-static INSERT: &[Group] = &[Group {
+static INSERT: &[Group] = &[ILLUSTRATIONS, CHARTS];
+
+const ILLUSTRATIONS: Group = Group {
     name: "Illustrations",
     icon: Icon::Pictures,
     keys: "ZI",
@@ -1435,7 +1512,75 @@ static INSERT: &[Group] = &[Group {
     )
     .labelled()
     .hint("Put pictures from your computer on the sheet.")],
-}];
+};
+
+const CHARTS: Group = Group {
+    name: "Charts",
+    icon: Icon::ColumnChart,
+    keys: "ZC",
+    folds: 0,
+    controls: &[
+        Control::new(
+            "Insert Column or Bar Chart",
+            "C1",
+            Icon::ColumnChart,
+            Kind::Drop(Menu::ColumnChart),
+        )
+        .hint("Compare values of a few categories."),
+        Control::new(
+            "Insert Line Chart",
+            "N1",
+            Icon::LineChart,
+            Kind::Button(|| chart(ChartAction::Insert(ChartKind::Line))),
+        )
+        .hint("Show how values change over time."),
+        Control::new(
+            "Insert Pie Chart",
+            "Q",
+            Icon::PieChart,
+            Kind::Button(|| chart(ChartAction::Insert(ChartKind::Pie))),
+        )
+        .hint("Show the shares of a whole."),
+        Control::new(
+            "Insert Scatter Chart",
+            "D",
+            Icon::ScatterChart,
+            Kind::Button(|| chart(ChartAction::Insert(ChartKind::Scatter))),
+        )
+        .hint("Show how one set of values goes with another."),
+    ],
+};
+
+static CHART: &[Group] = &[
+    Group {
+        name: "Chart Layouts",
+        icon: Icon::ChartElement,
+        keys: "ZL",
+        folds: 0,
+        controls: &[Control::new(
+            "Add Chart Element",
+            "A",
+            Icon::ChartElement,
+            Kind::Drop(Menu::ChartElement),
+        )
+        .labelled()
+        .hint("Show or hide the titles and the legend.")],
+    },
+    Group {
+        name: "Data",
+        icon: Icon::SelectData,
+        keys: "ZD",
+        folds: 0,
+        controls: &[Control::new(
+            "Select Data",
+            "E",
+            Icon::SelectData,
+            Kind::Button(|| chart(ChartAction::Edit(ChartPage::Data))),
+        )
+        .labelled()
+        .hint("Change the series: names, values, categories and order.")],
+    },
+];
 
 static DATA: &[Group] = &[SORT_FILTER, DATA_TOOLS];
 
@@ -1540,6 +1685,13 @@ mod tests {
             styles: vec!["Good".to_owned()],
             tabs: vec![tab(0, false), tab(1, true), tab(2, false)],
             names: vec!["Rate".to_owned()],
+            state: RibbonState {
+                chart: Some(ChartState {
+                    across: Some(false),
+                    ..ChartState::default()
+                }),
+                ..RibbonState::default()
+            },
             ..MenuContext::default()
         }
     }
@@ -1560,7 +1712,7 @@ mod tests {
 
     #[test]
     fn menus_have_entries_and_unique_keys() {
-        for (tab, name, _) in TabId::ALL {
+        for (tab, name, _) in TabId::every() {
             for control in tab.groups().iter().flat_map(|g| g.controls) {
                 if let Some(menu) = control.menu() {
                     check_menu(
@@ -1582,11 +1734,11 @@ mod tests {
                 }
             }
         };
-        let mut top: Vec<&str> = TabId::ALL.iter().map(|t| t.2).collect();
+        let mut top: Vec<&str> = TabId::every().map(|t| t.2).collect();
         top.push(FILE_KEYS);
         top.extend(QUICK.iter().map(|q| q.keys));
         check("tabs", &top);
-        for (tab, name, _) in TabId::ALL {
+        for (tab, name, _) in TabId::every() {
             let mut keys: Vec<&str> = tab
                 .groups()
                 .iter()
@@ -1601,9 +1753,7 @@ mod tests {
 
     /// The menu entry `keys` reaches, as in "HBA".
     fn at(keys: &str) -> String {
-        let tab = TabId::ALL
-            .into_iter()
-            .find_map(|(t, _, k)| keys.strip_prefix(k).map(|rest| (t, rest)));
+        let tab = TabId::every().find_map(|(t, _, k)| keys.strip_prefix(k).map(|rest| (t, rest)));
         let Some((tab, rest)) = tab else {
             panic!("no tab for {keys}");
         };
@@ -1637,6 +1787,15 @@ mod tests {
     fn excels_alt_sequences_reach_their_commands() {
         for (keys, label) in [
             ("NPOD", "This Device..."),
+            ("NC1C", "Clustered Column"),
+            ("NC1B", "Clustered Bar"),
+            ("NN1", "Insert Line Chart"),
+            ("NQ", "Insert Pie Chart"),
+            ("ND", "Insert Scatter Chart"),
+            ("JCACA", "Above Chart"),
+            ("JCAAH", "Primary Horizontal"),
+            ("JCALR", "Right"),
+            ("JCE", "Select Data"),
             ("HBA", "All Borders"),
             ("HBN", "No Border"),
             ("HBS", "Outside Borders"),

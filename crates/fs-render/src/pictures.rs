@@ -149,8 +149,16 @@ pub fn handle_direction(handle: Handle, degrees: f64) -> u8 {
 }
 
 /// `r` with `handle` dragged to (`x`, `y`): the opposite side stays (with
-/// `centered`, the middle does); a corner keeps the proportions.
-pub fn resized(r: &Rect, degrees: f64, handle: Handle, (x, y): (f64, f64), centered: bool) -> Rect {
+/// `centered`, the middle does); with `keep`, a corner keeps the
+/// proportions.
+pub fn resized(
+    r: &Rect,
+    degrees: f64,
+    handle: Handle,
+    (x, y): (f64, f64),
+    centered: bool,
+    keep: bool,
+) -> Rect {
     let (hx, hy) = (f64::from(handle.0), f64::from(handle.1));
     let (cx, cy) = middle(r);
     // From the point that stays to the pointer, unturned.
@@ -162,7 +170,7 @@ pub fn resized(r: &Rect, degrees: f64, handle: Handle, (x, y): (f64, f64), cente
     let at = local(r, degrees, x, y);
     let reach = (at.0 - stays.0, at.1 - stays.1);
     let whole = if centered { 2.0 } else { 1.0 };
-    let (w, h) = if handle.0 != 0 && handle.1 != 0 {
+    let (w, h) = if keep && handle.0 != 0 && handle.1 != 0 {
         // As far along the diagonal as the pointer is.
         let d = (hx * r.w, hy * r.h);
         let share = whole * (reach.0 * d.0 + reach.1 * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-9);
@@ -364,33 +372,38 @@ mod tests {
     fn corners_keep_the_proportions_and_sides_stretch() {
         // Twice as far along the diagonal.
         near(
-            resized(&R, 0.0, (1, 1), (260.0, 130.0), false),
+            resized(&R, 0.0, (1, 1), (260.0, 130.0), false, true),
             Rect::new(100.0, 50.0, 160.0, 80.0),
         );
         // The top left corner: the bottom right stays.
         near(
-            resized(&R, 0.0, (-1, -1), (140.0, 70.0), false),
+            resized(&R, 0.0, (-1, -1), (140.0, 70.0), false, true),
             Rect::new(140.0, 70.0, 40.0, 20.0),
         );
         near(
-            resized(&R, 0.0, (1, 0), (200.0, 0.0), false),
+            resized(&R, 0.0, (1, 0), (200.0, 0.0), false, true),
             Rect::new(100.0, 50.0, 100.0, 40.0),
         );
         near(
-            resized(&R, 0.0, (0, 1), (0.0, 100.0), true),
+            resized(&R, 0.0, (0, 1), (0.0, 100.0), true, true),
             Rect::new(100.0, 40.0, 80.0, 60.0),
         );
+        // A chart's corner goes where the pointer does.
+        near(
+            resized(&R, 0.0, (1, 1), (260.0, 70.0), false, false),
+            Rect::new(100.0, 50.0, 160.0, 20.0),
+        );
         // Past the side that stays: as small as it gets, never turned over.
-        let r = resized(&R, 0.0, (1, 0), (0.0, 0.0), false);
+        let r = resized(&R, 0.0, (1, 0), (0.0, 0.0), false, true);
         assert_eq!((r.x, r.w), (100.0, 1.0));
-        let r = resized(&R, 0.0, (1, 1), (0.0, 0.0), false);
+        let r = resized(&R, 0.0, (1, 1), (0.0, 0.0), false, true);
         assert!(r.w >= 1.0 && r.h >= 1.0 - 1e-9 && (r.w / r.h - 2.0).abs() < 1e-9);
     }
 
     #[test]
     fn a_turned_picture_keeps_its_far_side_in_place() {
         // On its side, its right edge is at the bottom: y = 110.
-        let r = resized(&R, 90.0, (1, 0), (140.0, 130.0), false);
+        let r = resized(&R, 90.0, (1, 0), (140.0, 130.0), false, true);
         assert!((r.w - 100.0).abs() < 1e-6 && (r.h - 40.0).abs() < 1e-6);
         let b = turned_bounds(&r, 90.0);
         near(b, Rect::new(120.0, 30.0, 40.0, 100.0));

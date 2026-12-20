@@ -14,6 +14,7 @@ use fs_core::navigation::{Direction, NavKey};
 use fs_core::{Advance, EditMode, RecalcJob};
 use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
+use crate::chart_edit::{ChartAction, ChartPage};
 use crate::charts::ChartJob;
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
 use crate::data::{DataAction, Dialog};
@@ -33,13 +34,14 @@ use crate::editing::{
 };
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
-use crate::paint::{ANT_DASH, Palette, painter};
-use crate::pictures::{Inserts, PictureAction, load};
+use crate::paint::{ANT_DASH, Palette, chart_painter, painter};
+use crate::pictures::{Inserts, PictureAction, PictureWrite, load};
 use crate::sheets::{ContextKind, LineAction, SheetAction};
 use crate::shelf;
 use crate::valid::ValidAction;
 use fs_calc::Axis;
-use fs_calc::drawing::Placement;
+use fs_calc::chart::Kind;
+use fs_calc::drawing::{Drawn, Media, NewImage, Piece, Placement};
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
 
@@ -775,6 +777,7 @@ impl Grid {
             ClipTask::WritePictures { id, pictures } => {
                 system_clipboard::newest(id);
                 let task = self.spawn_task(async move {
+                    let pictures = grid.with_chart_images(pictures).await;
                     let done =
                         blocking(move || system_clipboard::write_pictures(id, &pictures)).await;
                     let result = done.unwrap_or_else(|err| Err(err.to_string()));
@@ -811,6 +814,38 @@ impl Grid {
                 self.clip_read.replace(Some(task));
             }
         }
+    }
+
+    /// With images in place of the charts: light, as on paper, and sharp
+    /// when they are made larger.
+    async fn with_chart_images(self, mut pictures: PictureWrite) -> PictureWrite {
+        const SCALE: f64 = 2.0;
+        const LONGEST: f64 = 4_096.0;
+        let mut drawn = pictures.drawn.to_vec();
+        for (id, (items, (w, h))) in std::mem::take(&mut pictures.charts) {
+            let Some((d, _)) = drawn.iter_mut().find(|(d, _)| d.id == id) else {
+                continue;
+            };
+            let painter = self.model.with(|m| {
+                let looks = &m.looks;
+                chart_painter(&items, &Palette::light(), &mut |key, size| {
+                    looks.borrow_mut().css(key, size).to_owned()
+                })
+            });
+            let size = nsh_core::geometry::size(Points(w.ceil() as f32), Points(h.ceil() as f32));
+            let mut options = nsh_core::canvas::render::RenderOptions::default();
+            options.scale = Some(SCALE.min(LONGEST / w.max(h).max(1.0)) as f32);
+            match painter.render(size, options).await {
+                Ok(png) => {
+                    let image = Media::New(NewImage::new("png", png.to_vec()));
+                    let piece = Piece::whole(image, None);
+                    *d = Drawn::picture(&d.name, d.anchor, d.turn, piece);
+                }
+                Err(err) => log::error!("{} could not be drawn: {err:?}", d.name),
+            }
+        }
+        pictures.drawn = drawn.into();
+        pictures
     }
 
     /// Reads image files on a worker and puts them on the sheet: at `at` (a
@@ -1533,7 +1568,7 @@ impl Grid {
     /// Excel's structure keys on the grid: Ctrl+Plus / Ctrl+Minus insert or
     /// delete (asking which lines for a cell selection), Ctrl+9 / Ctrl+0 hide
     /// rows or columns and Ctrl+Shift+9 / 0 unhide them, Shift+F11 inserts a
-    /// sheet. Whether the key was one.
+    /// sheet, Alt+F1 a chart. Whether the key was one.
     fn structure_key(self, e: &KeyEvent) -> bool {
         let m = e.modifiers;
         let code = e.code.as_ref();
@@ -1551,6 +1586,10 @@ impl Grid {
             (true, false, false) if code == "Digit0" => lines(LineAction::Hide(Axis::Cols)),
             (true, true, false) if code == "Digit9" => lines(LineAction::Unhide(Axis::Rows)),
             (true, true, false) if code == "Digit0" => lines(LineAction::Unhide(Axis::Cols)),
+            // Excel's default chart.
+            (false, false, true) if e.key.as_ref() == "F1" => {
+                Some(Input::Chart(ChartAction::Insert(Kind::Column)))
+            }
             (false, true, false) if e.key.as_ref() == "F11" => {
                 Some(Input::Sheet(SheetAction::InsertBefore))
             }
@@ -1623,6 +1662,20 @@ impl Grid {
                 MenuItem::new("Delete\tDel")
                     .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
                 MenuItem::separator(),
+            ]);
+            if self.model.with(|m| m.chart_is_editable()) {
+                // The window takes the keyboard.
+                let open = |label: &'static str, page: ChartPage| {
+                    MenuItem::new(label)
+                        .on_select(move || grid.send(Input::Chart(ChartAction::Edit(page))))
+                };
+                items.extend([
+                    open("Edit Titles and Legend...", ChartPage::Titles),
+                    open("Select Data...", ChartPage::Data),
+                    MenuItem::separator(),
+                ]);
+            }
+            items.extend([
                 MenuItem::new("Bring to Front")
                     .on_select(send(Input::Picture(PictureAction::BringToFront))),
                 MenuItem::new("Send to Back")

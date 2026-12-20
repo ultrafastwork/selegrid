@@ -286,6 +286,11 @@ pub trait Engine: Send {
         None
     }
 
+    /// What a chart takes from the workbook's theme.
+    fn chart_theme(&self) -> chart::ChartTheme {
+        chart::ChartTheme::default()
+    }
+
     /// The cell style `name` as a [`FormatChange::NamedStyle`], added to
     /// the workbook from Excel's built-in ones if needed.
     fn named_style(&mut self, _name: &str) -> Option<FormatChange> {
@@ -2087,6 +2092,10 @@ impl Engine for IronCalcEngine {
 
     fn color_rgb(&self, color: style::Color) -> Option<u32> {
         self.styles.resolve(color)
+    }
+
+    fn chart_theme(&self) -> chart::ChartTheme {
+        chart::ChartTheme::of(&self.styles)
     }
 
     fn named_style(&mut self, name: &str) -> Option<FormatChange> {

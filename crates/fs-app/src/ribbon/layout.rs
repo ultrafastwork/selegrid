@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn never_wider_than_the_window_and_nothing_is_lost() {
-        for (tab, name, _) in TabId::ALL {
+        for (tab, name, _) in TabId::every() {
             let groups = tab.groups();
             for width in (120..2600).step_by(7) {
                 let width = width as f32;

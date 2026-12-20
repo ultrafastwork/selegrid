@@ -1341,6 +1341,8 @@ pub enum Named {
     Text(String),
     /// A reference, without `=`.
     Cells(String),
+    /// What Excel gives it: a title without a text of its own.
+    Auto,
 }
 
 /// A series as someone wants it.
@@ -1598,8 +1600,7 @@ fn titled(
         None => ns.element(&title_xml(upright), links)?,
     };
     let tx = match text {
-        Named::Cells(formula) => {
-            let f = escape(formula);
+        Named::Cells(_) | Named::Auto => {
             // Its style moves from the text to the title.
             if let Some(rich) = title.at(&["tx", "rich"]).cloned()
                 && title.child("txPr").is_none()
@@ -1619,6 +1620,11 @@ fn titled(
                     .collect();
                 title.put(&TITLE_ORDER, props);
             }
+            let Named::Cells(formula) = text else {
+                title.remove("tx");
+                return Ok(title);
+            };
+            let f = escape(formula);
             ns.element(
                 &format!("<c:tx><c:strRef><c:f>{f}</c:f></c:strRef></c:tx>"),
                 links,
@@ -1739,12 +1745,12 @@ fn change_series(
         let same_name = held.is_some_and(|s| match (&s.name, &want.name) {
             (Source::Text(t), Some(Named::Text(w))) => **t == **w,
             (name, Some(Named::Cells(f))) => says(name, &Some(f.clone())),
-            (Source::None, None) => true,
+            (Source::None, None | Some(Named::Auto)) => true,
             _ => false,
         });
         if !same_name {
             match &want.name {
-                None => e.remove("tx"),
+                None | Some(Named::Auto) => e.remove("tx"),
                 Some(Named::Text(t)) => {
                     let t = format!("<c:tx><c:v>{}</c:v></c:tx>", escape(t));
                     e.put(&SERIES_ORDER, ns.element(&t, links)?);

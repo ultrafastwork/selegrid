@@ -18,6 +18,7 @@ use fs_render::units::{
     MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_points_to_chars, row_points_to_pt,
 };
 
+use crate::chart_edit::ChartState;
 use crate::model::{GridModel, MAX_LINES_PER_RESIZE};
 use crate::sheets::LineAction;
 
@@ -88,6 +89,8 @@ pub struct RibbonState {
     pub can_undo: bool,
     pub can_redo: bool,
     pub editing: bool,
+    /// The selected chart, if one is that can be edited.
+    pub chart: Option<ChartState>,
 }
 
 impl Default for RibbonState {
@@ -113,6 +116,7 @@ impl Default for RibbonState {
             can_undo: false,
             can_redo: false,
             editing: false,
+            chart: None,
         }
     }
 }
@@ -128,6 +132,8 @@ pub struct RibbonKey {
     painting: bool,
     frozen: bool,
     editing: bool,
+    /// The selected chart and its version.
+    chart: Option<(u64, u64)>,
 }
 
 /// The next size up or down from `size`, as Increase/Decrease Font Size
@@ -187,6 +193,7 @@ impl GridModel {
             painting: self.painting(),
             frozen: self.is_frozen(),
             editing: self.editor.is_some(),
+            chart: self.picked_chart().map(|(id, c)| (id, c.version)),
         })
     }
 
@@ -219,6 +226,7 @@ impl GridModel {
             can_undo: self.history.undo_label().is_some(),
             can_redo: self.history.redo_label().is_some(),
             editing: self.editor.is_some(),
+            chart: self.chart_state(),
         }
     }
 

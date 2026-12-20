@@ -9,6 +9,7 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::modal;
 use nsh_core::prelude::*;
 
+use crate::chart_windows::chart_window;
 use crate::data::{DataAction, Dialog, SortSpec, data_rows};
 use crate::editing::Input;
 use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
@@ -33,6 +34,7 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
                 Dialog::Rule(draft) => rule_window(grid, *draft).into_element(),
                 Dialog::Rules(list) => rules_window(grid, *list).into_element(),
                 Dialog::Valid(draft) => validation_window(grid, *draft).into_element(),
+                Dialog::Chart(draft) => chart_window(grid, *draft).into_element(),
             })
             .into_iter()
             .collect::<Vec<_>>()

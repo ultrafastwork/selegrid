@@ -19,6 +19,7 @@ use nsh_core::prelude::*;
 
 use crate::actions::{Action, RibbonState};
 use crate::alt_key;
+use crate::chart_edit::ChartAction;
 use crate::editing::{Alert, Input};
 use crate::files::Files;
 use crate::find_bar::Panel;
@@ -84,6 +85,8 @@ pub struct Ribbon {
     menu: Stored<Vec<Entry>>,
     /// When a key was used here whose character may still come.
     used_key: Stored<Option<Instant>>,
+    /// The tab to go back to when a chart is let go.
+    before_chart: Stored<TabId>,
 }
 
 impl Ribbon {
@@ -116,7 +119,22 @@ impl Ribbon {
             borders: signal(BorderPreset::Bottom),
             menu: stored(Vec::new()),
             used_key: stored(None),
+            before_chart: stored(TabId::Home),
         };
+        // A chart's tab goes when the chart is let go; the one before it
+        // comes back.
+        let on_chart = computed(move || grid.ribbon.with(|s| s.chart.is_some()));
+        effect(move || {
+            if on_chart.get() {
+                return;
+            }
+            untracked(|| {
+                if tab.get_untracked() == TabId::Chart {
+                    tab.set(ribbon.before_chart.with(|b| *b));
+                    ribbon.dismiss();
+                }
+            });
+        });
         grid.set_hooks(Hooks {
             key: Rc::new(move |e| ribbon.key(e)),
             character: Rc::new(move || ribbon.eats_character()),
@@ -146,7 +164,17 @@ impl Ribbon {
         let grid = self.grid;
         let format = |change| grid.send(Input::Format(FormatAction::Set(change)));
         match cmd {
-            Cmd::Send(input) => grid.send(input),
+            Cmd::Send(input) => {
+                let inserts = matches!(input, Input::Chart(ChartAction::Insert(_)));
+                grid.send(input);
+                // Excel goes to the new chart's tab.
+                if inserts
+                    && !self.collapsed.get_untracked()
+                    && grid.ribbon.with_untracked(|s| s.chart.is_some())
+                {
+                    self.show_tab(TabId::Chart);
+                }
+            }
             Cmd::Paste(special) => grid.paste(special),
             Cmd::Painter => self.painter(1),
             Cmd::Fill(color) => {
@@ -350,7 +378,15 @@ impl Ribbon {
         }
         // From the name box or a strip, the keys go to the grid first.
         self.grid.focus.focus();
-        self.set_tips(Some(KeyTips::default()));
+        self.set_tips(Some(self.first_tips()));
+    }
+
+    /// The tabs' key tips.
+    fn first_tips(self) -> KeyTips {
+        KeyTips {
+            chart: self.grid.ribbon.with_untracked(|s| s.chart.is_some()),
+            ..KeyTips::default()
+        }
     }
 
     fn set_tips(self, tips: Option<KeyTips>) {
@@ -394,6 +430,10 @@ impl Ribbon {
     /// Shows `tab`'s buttons; while collapsed, over the grid.
     pub fn show_tab(self, tab: TabId) {
         self.flyout.set(None);
+        let was = self.tab.get_untracked();
+        if tab == TabId::Chart && was != TabId::Chart {
+            self.before_chart.replace(was);
+        }
         self.tab.set(tab);
         if self.collapsed.get_untracked() {
             self.peek.set(true);
@@ -443,7 +483,7 @@ impl Ribbon {
         if m.alt && !m.ctrl && self.grid.model.with(|m| m.editor.is_none()) {
             if let Some(c) = letter {
                 // Alt held with the first letter.
-                self.set_tips(Some(KeyTips::default()));
+                self.set_tips(Some(self.first_tips()));
                 self.step(c);
                 if self
                     .tips
@@ -731,7 +771,7 @@ mod tests {
                 }
             }
         }
-        for (tab, _, _) in TabId::ALL {
+        for (tab, _, _) in TabId::every() {
             for control in tab.groups().iter().flat_map(|g| g.controls) {
                 if let Some(menu) = control.menu() {
                     check(&menu.entries(&MenuContext::default()));

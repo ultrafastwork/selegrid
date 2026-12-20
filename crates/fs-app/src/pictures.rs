@@ -21,6 +21,7 @@ use fs_render::pictures::{
 use fs_render::scene::Rect;
 use fs_render::{Hit, SheetLayout, Viewport};
 
+use crate::charts::ChartItems;
 use crate::clipboard::ClipTask;
 use crate::document::{Handoff, display_name};
 use crate::editing::Alert;
@@ -90,6 +91,7 @@ struct Placed {
     /// Before it is turned.
     rect: Rect,
     turn: Turn,
+    chart: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,6 +136,8 @@ struct PictureCopy {
 /// What a worker draws for the clipboard.
 pub struct PictureWrite {
     pub drawn: Arc<[(Drawn, Frame)]>,
+    /// What the charts among them show, by number.
+    pub charts: Vec<(u64, ChartItems)>,
     pub kept: Arc<Kept>,
     pub source: Option<Arc<Source>>,
 }
@@ -178,7 +182,7 @@ impl Default for Pictures {
 /// The lines of the sheet on screen, in EMU.
 pub(crate) struct LayoutGrid<'a>(pub &'a SheetLayout);
 
-fn to_emu(points: f64) -> i64 {
+pub(crate) fn to_emu(points: f64) -> i64 {
     (points * EMU).round() as i64
 }
 
@@ -244,12 +248,13 @@ fn anchored(r: &Rect, turn: &Turn) -> Rect {
 }
 
 /// `to`, made smaller where it passes the sheet's top or left edge (an
-/// unturned picture's resize).
-fn on_sheet(was: &Rect, to: Rect, handle: Handle) -> Rect {
+/// unturned picture's resize), its proportions kept if it is to `keep`
+/// them.
+fn on_sheet(was: &Rect, to: Rect, handle: Handle, keep: bool) -> Rect {
     if to.x >= 0.0 && to.y >= 0.0 {
         return to;
     }
-    let corner = handle.0 != 0 && handle.1 != 0;
+    let corner = keep && handle.0 != 0 && handle.1 != 0;
     let share = |edge: f64, side: f64| (edge / side.max(1e-9)).min(1.0);
     let mut across = if to.x < 0.0 {
         share(to.right(), to.w)
@@ -302,6 +307,7 @@ impl GridModel {
                 id: d.id,
                 rect: rect_of(&d.frame(&grid)),
                 turn: turn_of(&d.turn),
+                chart: d.chart.is_some(),
             })
             .collect();
         let Pictures { picked, placed, .. } = &mut self.pictures;
@@ -358,6 +364,26 @@ impl GridModel {
         let drawn = self.drawn();
         let d = drawn.iter().find(|d| d.id == last)?;
         Some(d.name.to_string())
+    }
+
+    /// Nothing but charts are selected.
+    fn picked_charts(&self) -> bool {
+        self.picked().all(|p| p.chart)
+    }
+
+    /// What an edit of the selected ones is called.
+    fn named(&self, picture: &'static str, chart: &'static str) -> &'static str {
+        if self.picked_charts() { chart } else { picture }
+    }
+
+    /// The selected chart, when it is all that is selected.
+    pub fn picked_chart(&self) -> Option<(u64, Arc<Chart>)> {
+        let [id] = self.pictures.picked[..] else {
+            return None;
+        };
+        let drawn = self.drawn();
+        let d = drawn.iter().find(|d| d.id == id)?;
+        Some((id, d.chart.clone()?))
     }
 
     /// The placement all selected pictures have.
@@ -674,9 +700,11 @@ impl GridModel {
         } else {
             to
         };
-        let mut r = resized(&held.rect, degrees, handle, to, mods.ctrl);
+        // A chart's corners go anywhere, unless Shift is held.
+        let keep = !held.chart || mods.shift;
+        let mut r = resized(&held.rect, degrees, handle, to, mods.ctrl, keep);
         if degrees == 0.0 && !mods.ctrl {
-            r = on_sheet(&held.rect, r, handle);
+            r = on_sheet(&held.rect, r, handle, keep);
         }
         let share = (r.w / held.rect.w.max(1e-9), r.h / held.rect.h.max(1e-9));
         self.picked()
@@ -723,23 +751,40 @@ impl GridModel {
                         moved(d, dx, dy, &grid)
                     })
                     .collect();
-                self.add_pictures("Copy Picture", copies);
+                let label = self.named("Copy Picture", "Copy Chart");
+                self.add_pictures(label, copies);
             }
             What::Move => {
                 let new = changed(&drawn, ids, |d| {
                     let (dx, dy) = by(d);
                     moved(d, dx, dy, &grid)
                 });
-                self.set_pictures("Move Picture", new);
+                self.set_pictures(self.named("Move Picture", "Move Chart"), new);
             }
             What::Resize { .. } => {
                 let new = changed(&drawn, ids, |d| match now(d.id) {
                     Some(to) => d.at_frame(frame_of(&to), d.anchor.placement(), &grid),
                     None => d.clone(),
                 });
-                self.set_pictures("Size Picture", new);
+                self.set_pictures(self.named("Size Picture", "Size Chart"), new);
             }
         }
+    }
+
+    /// Gives the chart `id` other contents.
+    pub(crate) fn set_chart(&mut self, label: &'static str, id: u64, chart: Chart) {
+        let chart = Arc::new(chart);
+        let new = changed(&self.drawn(), &[id], |d| Drawn {
+            chart: Some(chart.clone()),
+            ..d.clone()
+        });
+        self.set_pictures(label, new);
+    }
+
+    /// What is dragged stays where it was.
+    pub(crate) fn give_up_picture_drag(&mut self) {
+        self.pictures.drag = None;
+        self.drag = None;
     }
 
     /// Runs a change of the sheet's pictures, if it is one.
@@ -751,7 +796,7 @@ impl GridModel {
 
     /// Puts copies of `new` on top, each with a number and a name of its
     /// own, and selects them.
-    fn add_pictures(&mut self, label: &'static str, new: Vec<Drawn>) {
+    pub(crate) fn add_pictures(&mut self, label: &'static str, new: Vec<Drawn>) {
         if new.is_empty() {
             return;
         }
@@ -759,8 +804,16 @@ impl GridModel {
         let mut ids = Vec::new();
         for d in new {
             let mut copy = d.copy_at(d.anchor);
-            let kind = d.name.rsplit_once(' ').map_or("Picture", |(kind, _)| kind);
-            copy.name = free_name(&all, kind).into();
+            // A chart someone named keeps its name, as in Excel.
+            let numbered = d
+                .name
+                .rsplit_once(' ')
+                .filter(|(_, n)| d.chart.is_none() || n.parse::<u32>().is_ok());
+            match numbered {
+                Some((kind, _)) => copy.name = free_name(&all, kind).into(),
+                None if d.chart.is_none() => copy.name = free_name(&all, "Picture").into(),
+                None => {}
+            }
             ids.push(copy.id);
             all.push(copy);
         }
@@ -777,8 +830,7 @@ impl GridModel {
         if self.drag == Some(Drag::Picture) {
             // Escape gives a drag up; nothing else comes between.
             if key == GridKey::Escape {
-                self.pictures.drag = None;
-                self.drag = None;
+                self.give_up_picture_drag();
             }
             return true;
         }
@@ -791,7 +843,8 @@ impl GridModel {
                 true
             }
             GridKey::Delete | GridKey::Backspace => {
-                self.delete_pictures("Delete Picture");
+                let label = self.named("Delete Picture", "Delete Chart");
+                self.delete_pictures(label);
                 true
             }
             GridKey::Escape => {
@@ -870,7 +923,7 @@ impl GridModel {
             let grid = LayoutGrid(&self.layout);
             let ids = &self.pictures.picked;
             let new = changed(&self.drawn(), ids, |d| scaled(d, factor, &grid));
-            self.set_pictures("Resize Picture", new);
+            self.set_pictures(self.named("Resize Picture", "Resize Chart"), new);
             return;
         }
         let step = EMU_PER_PX;
@@ -883,7 +936,7 @@ impl GridModel {
         let grid = LayoutGrid(&self.layout);
         let ids = &self.pictures.picked;
         let new = changed(&self.drawn(), ids, |d| moved(d, dx, dy, &grid));
-        self.set_pictures("Move Picture", new);
+        self.set_pictures(self.named("Move Picture", "Move Chart"), new);
     }
 
     fn delete_pictures(&mut self, label: &'static str) {
@@ -912,7 +965,7 @@ impl GridModel {
             PictureAction::Place(placement) => {
                 let grid = LayoutGrid(&self.layout);
                 let new = changed(&drawn, ids, |d| placed(d, placement, &grid));
-                self.set_pictures("Format Picture", new);
+                self.set_pictures(self.named("Format Picture", "Format Chart"), new);
             }
         }
     }
@@ -989,9 +1042,16 @@ impl GridModel {
             .map(|d| (d.clone(), d.frame(&grid)))
             .collect();
         if mine.is_empty() {
-            self.message = Some("This picture can't be copied.".to_owned());
+            let what = self.named("picture", "chart");
+            self.message = Some(format!("This {what} can't be copied."));
             return true;
         }
+        // Other programs get pictures of them.
+        let charts: Vec<_> = mine
+            .iter()
+            .filter(|(d, _)| d.chart.is_some())
+            .filter_map(|(d, _)| Some((d.id, self.chart_shown(d.id)?)))
+            .collect();
         self.copied = None;
         self.copies += 1;
         let id = self.copies;
@@ -1012,6 +1072,7 @@ impl GridModel {
             id,
             pictures: PictureWrite {
                 drawn: mine,
+                charts,
                 kept: self.doc.kept.clone(),
                 source: self.doc.source.clone(),
             },

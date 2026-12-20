@@ -387,6 +387,17 @@ enum Place {
     Nowhere,
 }
 
+/// What Excel writes over a chart whose title has no text of its own.
+pub fn automatic_title(spec: &Spec, digest: &Digest) -> String {
+    let pie = spec.groups.iter().any(|g| g.kind == Kind::Pie);
+    let named = spec.series().next().is_some_and(|s| s.name != Source::None);
+    match &digest.series[..] {
+        [only] if named => only.name.clone(),
+        [first, ..] if pie && named => first.name.clone(),
+        _ => "Chart Title".to_owned(),
+    }
+}
+
 /// Cuts `text` into lines at most `room` wide, between words.
 pub fn wrap(text: &str, room: f64, width: &dyn Fn(&str) -> f64) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -463,19 +474,9 @@ impl Planner<'_> {
 
     /// The text of the chart's title.
     fn title_text(&self, title: &Title) -> String {
-        if title.text != Source::None {
-            return text_of(&title.text, self.links).unwrap_or_default();
-        }
-        let pie = self.spec.groups.iter().any(|g| g.kind == Kind::Pie);
-        let named = self
-            .spec
-            .series()
-            .next()
-            .is_some_and(|s| s.name != Source::None);
-        match &self.digest.series[..] {
-            [only] if named => only.name.clone(),
-            [first, ..] if pie && named => first.name.clone(),
-            _ => "Chart Title".to_owned(),
+        match title.text {
+            Source::None => automatic_title(self.spec, self.digest),
+            _ => text_of(&title.text, self.links).unwrap_or_default(),
         }
     }
 
@@ -1093,6 +1094,17 @@ impl Plan {
         let fill = p.colors.fill(&spec.area.fill, Some(LIGHT));
         let border = p.colors.pen(&spec.area.line, Some(GRAY), 0.75);
         under.look(&all, fill, border.as_ref());
+        // Without a series Excel shows nothing else, not even the title.
+        if digest.series.is_empty() {
+            return Plan {
+                size,
+                turns: p.colors.turns,
+                lanes: spec.groups.iter().map(|_| None).collect(),
+                faces: p.faces,
+                under: under.items,
+                ..Plan::default()
+            };
+        }
 
         let mut free = Free {
             left: MARGIN,

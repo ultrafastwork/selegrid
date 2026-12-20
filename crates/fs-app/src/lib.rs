@@ -18,6 +18,8 @@ use nsh_core::prelude::*;
 pub mod actions;
 pub mod alt_key;
 pub mod bench;
+pub mod chart_edit;
+pub mod chart_windows;
 pub mod charts;
 pub mod clipboard;
 pub mod data;

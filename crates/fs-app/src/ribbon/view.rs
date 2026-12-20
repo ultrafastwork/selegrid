@@ -404,22 +404,27 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
             tab_button(ribbon, "File", FILE_KEYS, || false)
                 .on_press(move || ribbon.open_file_page(false)),
         );
-    for (tab, label, keys) in TabId::ALL {
+    let button = move |(tab, label, keys): (TabId, &'static str, &'static str)| {
         let active =
             move || ribbon.tab.get() == tab && (!ribbon.collapsed.get() || ribbon.peek.get());
-        row = row.child(tab_button(ribbon, label, keys, active).on_press_down(
-            move |e: &PressEvent| {
-                let peeking = ribbon.peek.get_untracked() && ribbon.tab.get_untracked() == tab;
-                ribbon.dismiss();
-                if e.clicks >= 2 {
-                    ribbon.tab.set(tab);
-                    ribbon.toggle_collapsed();
-                } else if !peeking {
-                    ribbon.show_tab(tab);
-                }
-            },
-        ));
+        tab_button(ribbon, label, keys, active).on_press_down(move |e: &PressEvent| {
+            let peeking = ribbon.peek.get_untracked() && ribbon.tab.get_untracked() == tab;
+            ribbon.dismiss();
+            if e.clicks >= 2 {
+                ribbon.tab.set(tab);
+                ribbon.toggle_collapsed();
+            } else if !peeking {
+                ribbon.show_tab(tab);
+            }
+        })
+    };
+    for tab in TabId::ALL {
+        row = row.child(button(tab));
     }
+    row = row.child(when(
+        move || ribbon.state(|s| s.chart.is_some()),
+        move || button(TabId::CHART),
+    ));
     row.child(view().flex_1()).child(
         view()
             .flex_row()

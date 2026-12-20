@@ -41,6 +41,9 @@ const KEPT: usize = 60;
 /// Width and height, in pixels.
 type Size = (f64, f64);
 
+/// What a chart is drawn with, and the size it is for.
+pub type ChartItems = (Arc<[Item]>, Size);
+
 /// Widths of texts, by font and size.
 type Widths = HashMap<(Face, u64), HashMap<String, f64>>;
 
@@ -443,6 +446,26 @@ impl GridModel {
         };
         let items = at_once(&chart, size, &mut around, &mut self.charts.widths);
         Some((d.name.to_string(), items, size))
+    }
+
+    /// The title a chart without a text of its own shows.
+    pub(crate) fn chart_title_shown(&self, id: u64, chart: &Chart) -> String {
+        let made = self.charts.made.get(&(self.sheet, id));
+        let digest = made.and_then(|m| m.digest.as_ref());
+        digest.map_or_else(
+            || "Chart Title".to_owned(),
+            |d| plan::automatic_title(&chart.spec, d),
+        )
+    }
+
+    /// What the chart `id` shows now: as it was drawn last, or worked out.
+    pub(crate) fn chart_shown(&mut self, id: u64) -> Option<ChartItems> {
+        let made = self.charts.made.get(&(self.sheet, id));
+        let current = made.filter(|m| m.epoch == self.charts.epoch || m.values.is_none());
+        match current.and_then(|m| m.items.as_ref()) {
+            Some((items, size, _)) => Some((items.clone(), *size)),
+            None => self.chart_picture(id).map(|(_, items, size)| (items, size)),
+        }
     }
 
     /// The numbers of the charts of the sheet shown.

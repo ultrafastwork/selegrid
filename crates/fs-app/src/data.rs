@@ -7,6 +7,7 @@ use fs_calc::{Axis, SortKey, SortOn, ValueKind, column_letters, is_date_format};
 use fs_core::sort::{NOTHING_TO_SORT, Sort, SortScope, below_header, has_header, sort_scope};
 use fs_core::{CellRange, CellRef};
 
+use crate::chart_edit::ChartDraft;
 use crate::editing::Alert;
 use crate::filters::{CustomFilter, FilterAction, TopFilter};
 use crate::model::GridModel;
@@ -81,6 +82,8 @@ pub enum Dialog {
     Rules(Box<RuleList>),
     /// Data validation.
     Valid(Box<ValidDraft>),
+    /// A chart's titles, legend and data.
+    Chart(Box<ChartDraft>),
 }
 
 impl GridModel {

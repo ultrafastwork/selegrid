@@ -21,6 +21,7 @@ use crate::sheets::{FindAction, LineAction, SheetAction};
 use fs_core::find::FindOptions;
 use fs_io::FileFormat;
 
+use crate::chart_edit::{ChartAction, ChartPage};
 use crate::data::DataAction;
 use crate::document::{Handoff, OpenedFile, WriteTarget};
 use fs_core::navigation::{self, Direction, NavKey, SheetData};
@@ -142,6 +143,8 @@ pub enum Input {
     InsertPictures(Handoff<crate::pictures::Inserts>),
     /// A command for the selected pictures.
     Picture(crate::pictures::PictureAction),
+    /// Inserts a chart, or a command for the selected one.
+    Chart(crate::chart_edit::ChartAction),
     /// A sheet tab's command, or Ctrl+Page Up / Page Down.
     Sheet(SheetAction),
     /// Insert, delete, hide or unhide the selected rows or columns.
@@ -486,6 +489,7 @@ impl GridModel {
             Input::ClipboardWritten { id, result } => self.clipboard_written(id, result),
             Input::InsertPictures(inserts) => self.insert_pictures(&inserts),
             Input::Picture(action) => self.picture_action(action),
+            Input::Chart(action) => self.chart_action(action),
             Input::Sheet(action) => self.sheet_action(action),
             Input::Lines(action) => self.line_action(action),
             Input::Find { options, action } => self.find(&options, action),
@@ -982,6 +986,10 @@ impl GridModel {
         }
         let on_picture = self.is_on_picture(x, y);
         self.press(x, y, mods, clicks);
+        if clicks >= 2 && on_picture && !mods.shift && !mods.ctrl && self.chart_is_editable() {
+            self.give_up_picture_drag();
+            self.chart_action(ChartAction::Edit(ChartPage::Titles));
+        }
         if clicks >= 2
             && !on_picture
             && matches!(hit, Hit::Cell { .. })

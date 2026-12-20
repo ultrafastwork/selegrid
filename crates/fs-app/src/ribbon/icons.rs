@@ -62,6 +62,12 @@ pub enum Icon {
     ClearFilter,
     Reapply,
     Pictures,
+    ColumnChart,
+    LineChart,
+    PieChart,
+    ScatterChart,
+    ChartElement,
+    SelectData,
     Validation,
     Find,
     Function,
@@ -388,6 +394,42 @@ pub fn markup(icon: Icon) -> String {
             line("M1.8 2.6H14.2V13.4H1.8Z"),
             format!(r#"<circle cx="5.2" cy="5.8" r="1.3" stroke="{ORANGE}"/>"#),
             accent(GREEN, "M2.4 12L6.2 8.2L8.6 10.6L11 7.6L13.8 10.8"),
+        ]
+        .concat(),
+        Icon::ColumnChart => [
+            line("M2 14H14.2"),
+            solid(BLUE, "M3 7.4H5.6V13.2H3Z"),
+            solid(ORANGE, "M6.8 2.4H9.4V13.2H6.8Z"),
+            solid(GREEN, "M10.6 5.2H13.2V13.2H10.6Z"),
+        ]
+        .concat(),
+        Icon::LineChart => {
+            line("M2 2V14H14.2")
+                + &accent(BLUE, "M3.6 10.8L6.8 6.6L9.6 8.8L13.6 3.6")
+                + &accent(ORANGE, "M3.6 12L7.2 10.4L10 11.4L13.6 8")
+        }
+        Icon::PieChart => [
+            line("M7.2 2.8A5.8 5.8 0 1 0 13 8.6H7.2Z"),
+            solid(ORANGE, "M9 1.6A5.6 5.6 0 0 1 14.6 7.2H9Z"),
+        ]
+        .concat(),
+        Icon::ScatterChart => [
+            line("M2 2V14H14.2"),
+            solid(BLUE, "M4.2 9.4H6.2V11.4H4.2ZM7 6H9V8H7ZM11.4 3H13.4V5H11.4Z"),
+            solid(ORANGE, "M8.4 10H10.4V12H8.4ZM11 7.4H13V9.4H11Z"),
+        ]
+        .concat(),
+        Icon::ChartElement => [
+            line("M2 6.4V14H10M2 14H4"),
+            solid(BLUE, "M3.6 9.4H5.6V13H3.6Z"),
+            solid(ORANGE, "M6.8 7H8.8V13H6.8Z"),
+            accent(GREEN, "M12 2V7.6M9.2 4.8H14.8"),
+        ]
+        .concat(),
+        Icon::SelectData => [
+            line("M1.8 2.6H14.2V8M1.8 2.6V13.4H7.4M1.8 6.2H14.2M1.8 9.8H7.4M6 2.6V13.4"),
+            solid(BLUE, "M9 10.8H10.6V14H9ZM13.2 11.8H14.8V14H13.2Z"),
+            solid(ORANGE, "M11.1 9.4H12.7V14H11.1Z"),
         ]
         .concat(),
         Icon::Reapply => {
