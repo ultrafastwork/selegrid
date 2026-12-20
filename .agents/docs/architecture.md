@@ -290,6 +290,27 @@ As built in M1:
 - **Editing** (`fs-app/src/chart_edit.rs`, drawn by `chart_windows.rs`) works on a draft; OK makes one undoable edit, by the same
   `SetDrawings` as pictures. Selecting, dragging, keys and the clipboard are the pictures' own code.
 
+## Zoom, printing and PDF (M11)
+
+- **Zoom** belongs to each sheet's view (`fs-calc/src/view.rs`) and is saved with it. The grid works in points of the sheet at
+  100%; only the last step to the canvas multiplies.
+- **Page setup** (`fs-calc/src/page.rs`): paper, margins, scaling, headers, breaks; the print area and titles are the defined
+  names Excel uses. Changes are undoable commands like any other.
+- **Pages** (`fs-render/src/print.rs`): where pages break, and each page as a display list, the same items the grid draws
+  with. No NSH types and no window. Excel lays pages out in dots of 1/600 inch; its rules and line widths were measured
+  from the installed Excel's PDFs and are constants at the top of the file.
+- **One source**: the preview draws those lists on the canvas, `fs-render/src/pdf.rs` writes them as a PDF (with `krilla`,
+  fonts embedded), and the printer gets that PDF (`fs-app/src/printing/printer.rs`, through `winprint`). So all three
+  show the same.
+- **Threads**: pages are cut on the engine's worker, the preview's one at a time when looked at; writing files and talking to a
+  printer's driver have a worker of their own.
+
+## Installer (M11)
+
+`installer/FastSpreadsheet.iss` (Inno Setup) installs for one user, without an administrator, and lists the app under
+"Open with" for .xlsx and .csv. It never writes a file type's default. `scripts/build-installer.ps1` builds it.
+`crates/fs-app/build.rs` puts the icon (`installer/icon.ico`, drawn from `icon.svg`) and the name into the program.
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

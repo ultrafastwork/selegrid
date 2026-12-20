@@ -277,6 +277,19 @@ impl GridModel {
         }
     }
 
+    /// The app is being ended (Windows shuts down, an installer closes it):
+    /// what to write as the recovery copy, made here and now. `None` when the
+    /// last copy is up to date or the engine is out (that one then stays).
+    pub fn last_copy(&mut self) -> Option<FileTask> {
+        if !self.is_dirty() || self.changes() == self.doc.autosaved_changes || self.is_busy() {
+            return None;
+        }
+        self.start_export(WriteTarget::Recovery, FileFormat::Xlsx);
+        let done = self.take_job()?.run();
+        self.finish_recalc(done);
+        self.take_file_task()
+    }
+
     fn start_export(&mut self, target: WriteTarget, format: FileFormat) {
         let exporter = fs_io::exporter_showing(format, self.views_to_save());
         self.freeze_view();
@@ -619,6 +632,19 @@ mod tests {
                 changes: task.changes,
             });
         }
+        assert!(m.is_dirty());
+    }
+
+    #[test]
+    fn being_ended_leaves_a_copy_of_what_is_unsaved() {
+        let mut m = model();
+        assert!(m.last_copy().is_none(), "nothing to lose");
+        typed(&mut m, "1");
+        let Some(task) = m.last_copy() else {
+            panic!("no copy");
+        };
+        assert_eq!(task.target, WriteTarget::Recovery);
+        assert!(!bytes_of(task).is_empty());
         assert!(m.is_dirty());
     }
 

@@ -191,6 +191,10 @@ pub fn App() -> impl IntoElement {
         grid::measure,
     ));
     let files = Files::new(grid);
+    if STARTUP_BENCH.get().is_none() && SCROLL_BENCH.get().is_none() && CHART_IMAGES.get().is_none()
+    {
+        files.watch_session_end();
+    }
     shelf::install();
     let pictures_task = stored(None::<Spawned<()>>);
     pictures_task.replace(Some(grid.watch_pictures()));

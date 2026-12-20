@@ -12,11 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fs_io::recent::RecentFiles;
-use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryStore};
+use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryInfo, RecoveryStore};
 use fs_io::{FileFormat, KeepParts, Progress};
 use nsh_base::alert_dialog;
 use nsh_core::desktop::CloseReason;
-use nsh_core::element::desktop::quit;
+use nsh_core::desktop::QuitRequestOptions;
+use nsh_core::element::desktop::{
+    cancel_quit_request, on_app_quit, on_quit_request, quit, set_quit_request_options,
+};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 
@@ -38,6 +41,8 @@ pub struct Files {
     flow: Stored<Option<Spawned<()>>>,
     busy: Stored<bool>,
     autosave: Stored<Option<Spawned<()>>>,
+    /// The user saved or threw the changes away: quitting loses nothing.
+    settled: Stored<bool>,
 }
 
 impl Files {
@@ -48,6 +53,7 @@ impl Files {
             flow: stored(None),
             busy: stored(false),
             autosave: stored(None),
+            settled: stored(false),
         }
     }
 
@@ -317,13 +323,61 @@ impl Files {
         });
     }
 
+    /// Windows shutting down or signing out asks about unsaved changes, as
+    /// closing the window does. Where nobody can be asked (the user shuts
+    /// down anyway, an installer closes the app), a copy is left for the next
+    /// start.
+    pub fn watch_session_end(self) {
+        // Held only while there is something to ask about.
+        let held = stored(false);
+        effect(move || {
+            let dirty = self.grid.read(|m| m.is_dirty());
+            if held.with(|h| std::mem::replace(h, dirty)) != dirty {
+                set_quit_request_options(QuitRequestOptions::default().system(dirty));
+            }
+        });
+        on_quit_request(move || self.close());
+        on_app_quit(move || {
+            self.leave_copy();
+            std::future::ready(())
+        });
+    }
+
+    /// Writes the recovery copy before the app ends: here, as what waits for
+    /// a worker would be cut off.
+    fn leave_copy(self) {
+        let dirty = self.grid.model.with(|m| m.is_dirty());
+        let Some(store) = self.grid.recovery.with(|r| r.clone()) else {
+            return;
+        };
+        if !dirty || self.settled.with(|s| *s) {
+            return;
+        }
+        store.keep();
+        let Some(task) = self.grid.model.with(|m| m.last_copy()) else {
+            return;
+        };
+        let info = self.grid.model.with(|m| RecoveryInfo {
+            name: m.doc.name.clone(),
+            path: m.doc.path.clone(),
+            saved_at: fs_io::recovery::now(),
+        });
+        let written = fs_io::xlsx_bytes(task.exported, &task.kept, task.source.as_deref())
+            .and_then(|bytes| store.save(&bytes, &info).map_err(|e| e.to_string()));
+        if let Err(why) = written {
+            log::error!("could not keep the unsaved changes: {why}");
+        }
+    }
+
     /// The window's close button, Alt+F4 or File > Exit: asks about unsaved
     /// changes, then quits.
     pub fn close(self) {
         self.run(async move {
             if !self.confirm_discard().await {
+                cancel_quit_request();
                 return;
             }
+            self.settled.replace(true);
             // Saved, or the changes are thrown away: no copy to recover.
             if let Some(store) = self.grid.recovery.with(|v| v.clone()) {
                 let _ = blocking(move || store.clear()).await;

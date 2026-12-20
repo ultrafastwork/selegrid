@@ -933,6 +933,18 @@ mod tests {
     }
 
     #[test]
+    fn objects_stretch_with_their_cells() {
+        let screen = SheetLayout::new(100, 20, 20.0, 64.0);
+        let paper = SheetLayout::new(100, 20, 22.0, 60.0);
+        // From the middle of B2 to the middle of D4.
+        let r = with_cells(&Rect::new(96.0, 30.0, 128.0, 40.0), &screen, &paper);
+        assert_eq!(r, Rect::new(90.0, 33.0, 120.0, 44.0));
+        let lies = lying(&r);
+        assert_eq!((lies.w, lies.h), (44.0, 120.0));
+        assert_eq!(lying(&lies), r);
+    }
+
+    #[test]
     fn empty_pages_print_between_others_only() {
         let mut e = engine(&[(1, 1, "a"), (200, 1, "b")]);
         assert_eq!(Printout::new(&mut e, order()).count(), 5);

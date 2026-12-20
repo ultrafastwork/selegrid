@@ -10,6 +10,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Excel saves AutoRecover information every 10 minutes by default.
@@ -99,6 +100,8 @@ pub struct RecoveryStore {
     id: String,
     /// Held open without sharing while the app runs.
     lock: Option<File>,
+    /// The copy stays when the app exits ([`RecoveryStore::keep`]).
+    keep: AtomicBool,
 }
 
 impl RecoveryStore {
@@ -114,6 +117,7 @@ impl RecoveryStore {
             dir: dir.to_owned(),
             id,
             lock: Some(lock),
+            keep: AtomicBool::new(false),
         })
     }
 
@@ -128,6 +132,12 @@ impl RecoveryStore {
             &self.file().with_extension("txt"),
             info.to_text().as_bytes(),
         )
+    }
+
+    /// Windows or an installer ends the app with unsaved changes: its copy
+    /// stays for the next start to offer.
+    pub fn keep(&self) {
+        self.keep.store(true, Ordering::Relaxed);
     }
 
     /// Removes this app's recovery copy (saved, or changes thrown away).
@@ -185,9 +195,11 @@ impl RecoveryStore {
 }
 
 impl Drop for RecoveryStore {
-    /// A clean exit leaves nothing to recover.
+    /// A clean exit leaves nothing to recover, unless the copy is to stay.
     fn drop(&mut self) {
-        self.clear();
+        if !self.keep.load(Ordering::Relaxed) {
+            self.clear();
+        }
         self.lock = None;
         let _ = fs::remove_file(self.dir.join(format!("{}.lock", self.id)));
     }
@@ -219,6 +231,31 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fs-recovery-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn an_app_that_is_ended_leaves_its_copy() {
+        let dir = temp_dir("ended");
+        let _ = fs::remove_dir_all(&dir);
+        let info = RecoveryInfo {
+            name: "Budget".to_owned(),
+            path: None,
+            saved_at: now(),
+        };
+        let found = |keep: bool| {
+            let Ok(ended) = RecoveryStore::open(&dir) else {
+                panic!("could not open the recovery folder");
+            };
+            assert!(ended.save(b"PK", &info).is_ok());
+            if keep {
+                ended.keep();
+            }
+            drop(ended);
+            RecoveryStore::open(&dir).map(|s| s.orphans().len()).ok()
+        };
+        assert_eq!(found(false), Some(0));
+        assert_eq!(found(true), Some(1));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

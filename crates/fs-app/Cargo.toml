@@ -23,3 +23,6 @@ winprint = { version = "0.4.2", default-features = false }
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-win = "5.5.0"
 nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["svg"] }
+
+[build-dependencies]
+winresource = "0.1.34"

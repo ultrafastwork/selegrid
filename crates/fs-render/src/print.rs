@@ -442,6 +442,17 @@ pub fn draw_cells(
         };
         let from = items.len();
         draw_pane(&mut items, &pane, cells, &selection, layout, &merges);
+        // Paper is white, and a pane's own white would cover the lines of
+        // the one beside it.
+        if let Some(Item::Fill {
+            rect,
+            role: Role::Background,
+        }) = items[from..]
+            .iter_mut()
+            .find(|i| matches!(i, Item::Fill { rect, role: Role::Background } if *rect == area))
+        {
+            rect.w = 0.0;
+        }
         // The neighbours are there for their texts: their fills would show
         // in the room for the borders.
         for item in &mut items[from..] {
@@ -1091,5 +1102,39 @@ mod tests {
         let (items, size) = draw_cells(&l, &page((1, 2), (1, 2)), &a, &heads, &mut Words, &[]);
         assert!(size.0 > 128.0 && size.1 > 40.0);
         assert!(texts(&items).contains(&"B".to_owned()));
+        // No pane's white covers the lines of the one beside it.
+        let white =
+            |i: &Item| matches!(i, Item::Fill { rect, role: Role::Background } if rect.w > 0.0);
+        assert!(!items.iter().any(white));
+    }
+
+    #[test]
+    fn borders_shrink_with_the_scale_and_hair_lines_do_not() {
+        let widths = |scale, kind: LineKind| -> Vec<f64> {
+            let look = PageLook {
+                scale,
+                ..PageLook::default()
+            };
+            let mut item = Item::Strokes {
+                role: Role::Rgb(0),
+                width: 1.0,
+                dash: kind.dash(),
+                segments: vec![[0.0, 19.5, 64.0, 19.5]],
+            };
+            line_on_paper(&mut item, &look);
+            match item {
+                // On paper: points of the sheet, scaled, 72 to 96.
+                Item::Strokes {
+                    width, segments, ..
+                } => [width, segments[0][1] - 20.0]
+                    .map(|w| (w * 0.75 * f64::from(scale)).round() / 100.0)
+                    .to_vec(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(widths(100, LineKind::Thin), [0.96, 0.48]);
+        assert_eq!(widths(50, LineKind::Thin), [0.48, 0.48]);
+        assert_eq!(widths(100, LineKind::Hair), [0.12, 0.48]);
+        assert_eq!(widths(50, LineKind::Hair), [0.12, 0.48]);
     }
 }

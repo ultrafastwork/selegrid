@@ -56,7 +56,7 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   undo, and a worst-case Find cost on a 1,000,000-row sheet, by part (UI thread vs worker):
   `cargo test -p fs-app --profile dev-release -- --ignored --nocapture structure_cost`.
   Against Excel: `./scripts/excel-structure.ps1 original.xlsx <out-folder> 'insert-rows|Sheet1|5|2' 'delete-cols|Data|3|1'
-  'add-sheet|1' 'delete-sheet|Old' 'rename|A|B' 'move|Data|0' 'hide-rows|Sheet1|4|6' 'sort|Sheet1|A2:F90|B,D-' 'filter|Sheet1|A1:F90|2|>=5&<9'` makes the same edits in Excel
+  'insert-cells|Sheet1|B2:C4|down' 'add-sheet|1' 'delete-sheet|Old' 'rename|A|B' 'move|Data|0' 'hide-rows|Sheet1|4|6' 'sort|Sheet1|A2:F90|B,D-' 'filter|Sheet1|A1:F90|2|>=5&<9'` makes the same edits in Excel
   (COM) and in ours (`cargo run -p fs-core --example structure_edits`), checks ours opens without repairs and compares
   every cell. Excel refuses edits through a PivotTable, and COM silently doesn't move a hidden sheet.
 - Data tools (M8): what sorting 1,000,000 rows costs (order, move, undo):
@@ -76,6 +76,13 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   and series, as Excel sees them, with ours and with a copy saved twice; `-Made` also makes 56 charts with the app's own code
   and has Excel make the same. `fs-app.exe <file> --chart-images <folder>` writes a picture of every chart, to lay beside
   Excel's own (`Chart.Export`).
+- Printing (M11): `./scripts/excel-print.ps1 a.xlsx [b.xlsx ...] [-Out folder]` compares page counts, breaks and page setup with
+  the installed Excel, for ours and a copy saved twice, and leaves both PDFs in `D:\cargo-target\excel-print`. Our PDF alone:
+  `cargo run -p fs-app --example print_pages -- <out-folder> <files>`. What the PDF printer's driver makes of our paper settings:
+  `cargo test -p fs-app --lib -- --ignored the_driver_takes_our_settings`. Never print to a real printer.
+  Scrolling at a zoom: `--bench-zoom N` with `--scroll-bench`.
+- Installer (M11): `./scripts/build-installer.ps1` (needs Inno Setup: `scoop install extras/inno-setup`) writes
+  `D:\cargo-target\installer\FastSpreadsheet-<version>-setup.exe`. The `release` build in it takes over 10 minutes.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.
