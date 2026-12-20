@@ -428,6 +428,28 @@ impl CellText {
     }
 }
 
+/// The room around a cell's text, and between its lines.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellRoom {
+    /// From the cell's edges to the text.
+    pub left: f64,
+    pub right: f64,
+    /// What wrapped text and numbers leave free in all.
+    pub free: f64,
+    /// Times [`line_height`].
+    pub line: f64,
+}
+
+impl CellRoom {
+    /// On screen, where the gridline takes the cell's last pixel.
+    pub const SCREEN: CellRoom = CellRoom {
+        left: CELL_PADDING,
+        right: CELL_PADDING + 1.0,
+        free: 2.0 * CELL_PADDING,
+        line: 1.0,
+    };
+}
+
 /// Where the grid gets cell text, formats and text widths.
 pub trait CellSource {
     /// What cell (`row`, `col`) shows, or `None` when it is blank.
@@ -440,6 +462,10 @@ pub trait CellSource {
 
     /// The width of `text` in `look`'s font and size, in points.
     fn text_width(&mut self, text: &str, look: &TextLook) -> f64;
+
+    fn room(&self) -> CellRoom {
+        CellRoom::SCREEN
+    }
 
     /// The cell's fill and borders.
     fn decor(&self, _row: u32, _col: u32) -> Decor {
@@ -607,6 +633,8 @@ pub(crate) struct Pane<'a> {
     /// [`Viewport::hair`] and [`Viewport::unit`].
     pub hair: f64,
     pub unit: f64,
+    /// How much of the area lies around the cells (on paper: borders).
+    pub edge: f64,
 }
 
 /// Builds what the view shows. `viewport.header_width` is replaced by what
@@ -648,6 +676,7 @@ pub fn build(
             clip: false,
             hair,
             unit,
+            edge: 0.0,
         },
         Pane {
             rows: &rows.frozen,
@@ -656,6 +685,7 @@ pub fn build(
             clip: true,
             hair,
             unit,
+            edge: 0.0,
         },
         Pane {
             rows: &rows.scrolled,
@@ -664,6 +694,7 @@ pub fn build(
             clip: true,
             hair,
             unit,
+            edge: 0.0,
         },
         Pane {
             rows: &rows.frozen,
@@ -672,6 +703,7 @@ pub fn build(
             clip: true,
             hair,
             unit,
+            edge: 0.0,
         },
     ];
     let merges = cells.merges();
@@ -891,6 +923,12 @@ pub(crate) fn draw_pane(
             };
             let rect = Rect::new(col.pos, row.pos, col.size, row.size);
             let placed = lay_out_text(cells, row.index, col.index, cell, rect);
+            if pane.edge > 0.0
+                && (placed.right <= area.x + pane.edge || placed.left >= area.right() - pane.edge)
+            {
+                // A neighbour of the page that doesn't reach into it.
+                continue;
+            }
             let mut clip_start = rect.x;
             let mut clip_end = rect.right() - 1.0;
             let inside = |start: f64, end: f64| placed.left >= start && placed.right <= end;
@@ -1260,8 +1298,8 @@ struct Placed {
 }
 
 /// The bottom of line `i`'s em box, of `n` lines aligned `v` in `rect`.
-fn em_bottom(rect: Rect, v: VAlign, n: usize, i: usize, size: f64) -> f64 {
-    let lh = line_height(size);
+fn em_bottom(rect: Rect, v: VAlign, n: usize, i: usize, (size, line): (f64, f64)) -> f64 {
+    let lh = line_height(size) * line;
     let total = lh * n as f64;
     let top = match v {
         VAlign::Top => rect.y,
@@ -1341,7 +1379,8 @@ fn lay_out_text(
         Some(rgb) if look.on_fill => Role::Rgb(rgb),
         Some(rgb) => Role::FontRgb(rgb),
     };
-    let room = (rect.w - 2.0 * CELL_PADDING - look.indent).max(0.0);
+    let around = cells.room();
+    let room = (rect.w - around.free - look.indent).max(0.0);
     let mut out = Vec::new();
 
     if look.rotation != 0 {
@@ -1364,8 +1403,8 @@ fn lay_out_text(
         let n = lines.len();
         for (i, line) in lines.into_iter().enumerate() {
             let w = width(cells, &line);
-            let (x, align) = anchor(rect, cell.align, look.indent, room, w);
-            let y = em_bottom(rect, look.v_align, n, i, size);
+            let (x, align) = anchor(rect, cell.align, look.indent, &around);
+            let y = em_bottom(rect, look.v_align, n, i, (size, around.line));
             decorate(&mut out, &look, size, role, text_left(x, align, w), w, y);
             out.push(Item::Text {
                 text: line,
@@ -1459,7 +1498,7 @@ fn lay_out_text(
             spill = true;
         }
     }
-    let (mut x, align) = anchor(rect, align, look.indent, room, w);
+    let (mut x, align) = anchor(rect, align, look.indent, &around);
     if cell.number && w > room && align != Align::Center {
         // It just fits: what is left is shared between its sides.
         let free = ((rect.w - 1.0 - look.indent - w) / 2.0).max(0.0);
@@ -1468,7 +1507,7 @@ fn lay_out_text(
             _ => rect.x + look.indent + free,
         };
     }
-    let y = em_bottom(rect, look.v_align, 1, 0, size);
+    let y = em_bottom(rect, look.v_align, 1, 0, (size, around.line));
     let left = text_left(x, align, w);
     decorate(&mut out, &look, size, role, left, w, y);
     out.push(Item::Text {
@@ -1490,15 +1529,15 @@ fn lay_out_text(
     }
 }
 
-/// Where a text of width `w` is drawn from, and how it hangs on that point.
-fn anchor(rect: Rect, align: Align, indent: f64, room: f64, w: f64) -> (f64, Align) {
+/// Where a text is drawn from, and how it hangs on that point.
+fn anchor(rect: Rect, align: Align, indent: f64, around: &CellRoom) -> (f64, Align) {
     match align {
-        Align::Left | Align::Fill => (rect.x + CELL_PADDING + indent, Align::Left),
-        Align::Right => (rect.right() - 1.0 - CELL_PADDING - indent, Align::Right),
-        Align::Center => {
-            let _ = (room, w);
-            (rect.x + rect.w / 2.0, Align::Center)
-        }
+        Align::Left | Align::Fill => (rect.x + around.left + indent, Align::Left),
+        Align::Right => (rect.right() - around.right - indent, Align::Right),
+        Align::Center => (
+            rect.x + around.left + (rect.w - around.free) / 2.0,
+            Align::Center,
+        ),
     }
 }
 
@@ -1564,7 +1603,7 @@ fn rotated_text(
             out.push(Item::Text {
                 text: ch,
                 x: cx,
-                y: em_bottom(rect, look.v_align, n, i, size),
+                y: em_bottom(rect, look.v_align, n, i, (size, 1.0)),
                 align: Align::Center,
                 role,
                 font: Some((look.font, size)),

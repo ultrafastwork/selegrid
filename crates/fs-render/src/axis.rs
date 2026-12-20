@@ -30,6 +30,15 @@ impl Axis {
         }
     }
 
+    /// The same lines, each as large as `size` makes it.
+    #[must_use]
+    pub fn resized(&self, size: impl Fn(f64) -> f64) -> Axis {
+        let mut out = Axis::new(self.count, size(self.default_size));
+        let custom: Vec<(u32, f64)> = self.custom.iter().map(|&(i, s)| (i, size(s))).collect();
+        out.set_sizes(&custom);
+        out
+    }
+
     /// How many lines there are.
     pub fn count(&self) -> u32 {
         self.count

@@ -27,4 +27,4 @@ pub use edit::{CellEditor, EditMode};
 pub use fs_calc::Exported;
 pub use fs_calc::{MAX_COLS, MAX_ROWS};
 pub use selection::{Advance, CellRange, Selection};
-pub use workbook::{Exporter, RecalcDone, RecalcJob, RecalcOutcome, RulesLeft, Workbook};
+pub use workbook::{Exporter, RecalcDone, RecalcJob, RecalcOutcome, RulesLeft, Task, Workbook};

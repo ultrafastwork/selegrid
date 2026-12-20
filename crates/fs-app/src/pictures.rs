@@ -211,7 +211,7 @@ impl Grid for LayoutGrid<'_> {
     }
 }
 
-fn rect_of(f: &Frame) -> Rect {
+pub(crate) fn rect_of(f: &Frame) -> Rect {
     Rect::new(
         f.x as f64 / EMU,
         f.y as f64 / EMU,
@@ -229,7 +229,7 @@ fn frame_of(r: &Rect) -> Frame {
     }
 }
 
-fn turn_of(t: &fs_calc::drawing::Turn) -> Turn {
+pub(crate) fn turn_of(t: &fs_calc::drawing::Turn) -> Turn {
     Turn {
         degrees: t.degrees,
         flip_h: t.flip_h,

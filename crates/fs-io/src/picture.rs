@@ -130,6 +130,52 @@ pub fn shown(
     Ok(Shown { pixels, natural })
 }
 
+/// An image for paper.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OnPaper {
+    /// As it is in the file: a JPEG or a PNG not much larger than needed.
+    Whole,
+    /// Made again as a JPEG, smaller.
+    Jpeg(Vec<u8>),
+    /// With see-through parts.
+    Pixels(Pixels),
+}
+
+/// `bytes` as paper needs it, with `longest` pixels along its longest side:
+/// photos of thousands of pixels would make a file of hundreds of MB.
+pub fn on_paper(
+    bytes: &[u8],
+    crop: [f64; 4],
+    longest: u32,
+    svg: &DrawSvg<'_>,
+) -> Result<OnPaper, String> {
+    let known = bytes.starts_with(&[0xff, 0xd8, 0xff]) || bytes.starts_with(b"\x89PNG");
+    if known && crop == [0.0; 4] {
+        let (w, h) = reader(bytes)?
+            .into_dimensions()
+            .map_err(|e| e.to_string())?;
+        if w.max(h) <= longest.saturating_mul(3) / 2 {
+            return Ok(OnPaper::Whole);
+        }
+    }
+    let pixels = shown(bytes, crop, longest, svg)?.pixels;
+    let (dots, _) = pixels.rgba.as_chunks::<4>();
+    if dots.iter().any(|p| p[3] != 255) {
+        return Ok(OnPaper::Pixels(pixels));
+    }
+    let rgb: Vec<u8> = dots.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+        .encode(
+            &rgb,
+            pixels.width,
+            pixels.height,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(OnPaper::Jpeg(out))
+}
+
 /// Pixels, how many bytes each has (3: opaque), width and height.
 pub(crate) type Raw<'a> = (&'a [u8], usize, u32, u32);
 

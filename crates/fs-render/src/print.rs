@@ -8,16 +8,17 @@
 
 use crate::pictures::PictureView;
 use crate::scene::{
-    Align, Block, CellSource, DEFAULT_FONT_SIZE, Item, Pane, Rect, Role, SelectionView, draw_pane,
+    Align, Block, CellRoom, CellSource, DEFAULT_FONT_SIZE, Item, Pane, Rect, Role, SelectionView,
+    draw_pane,
 };
 use crate::viewport::{Line, SheetLayout};
 
 /// Points of the paper to a point of the sheet, at 100%.
 pub const PAPER_POINT: f64 = 0.75;
 
-/// Columns past a page's edges that are looked at for texts running into
-/// the page.
-const SPILL: usize = 6;
+/// Columns before and after a page that are looked at for texts running
+/// into the page: most start at the left.
+const SPILL: (usize, usize) = (40, 10);
 
 /// How large the sheet is on paper.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +47,7 @@ pub struct Paging<'a> {
     pub room: (f64, f64),
     pub scaling: Scaling,
     /// Row numbers and column letters print.
-    pub headings: bool,
+    pub headings: Option<Headings>,
     pub across_first: bool,
 }
 
@@ -73,11 +74,49 @@ pub struct Pages {
     pub pages: Vec<PageCells>,
 }
 
-/// The size of the headings on paper, in points of the sheet: the row
-/// numbers' width and the letters' height.
-fn heading_sizes(layout: &SheetLayout, last_row: u32) -> (f64, f64) {
-    let digits = f64::from(last_row.max(1).ilog10() + 1).max(2.0);
-    (digits * layout.digit + 10.0, 20.0)
+/// The default font on paper, which the headings are as large as, in points
+/// of the sheet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Headings {
+    pub digit: f64,
+    pub line: f64,
+}
+
+impl Headings {
+    /// The row numbers' width and the letters' height: Excel leaves room
+    /// for three digits.
+    fn sizes(self, last_row: u32) -> (f64, f64) {
+        let digits = f64::from(last_row.max(1).ilog10() + 1).max(3.0);
+        (digits * self.digit + 33.0 / UNITS, self.line)
+    }
+}
+
+/// Excel lays a page out in 600ths of an inch: so many to a point of the
+/// sheet.
+pub const UNITS: f64 = 6.25;
+
+/// Excel leaves 8 of them empty at the end of a page, both ways.
+const KEPT_FREE: f64 = 8.0 / 600.0 * 72.0;
+
+/// The room around texts on paper, as Excel has it in its PDFs. `line`: a
+/// line of the default font on paper, of one on screen.
+pub fn room_on_paper(line: f64) -> CellRoom {
+    CellRoom {
+        left: 20.0 / UNITS,
+        right: 10.0 / UNITS,
+        free: 30.0 / UNITS,
+        line,
+    }
+}
+
+/// `layout` as it comes out on paper, `row` and `col` 600ths of an inch to
+/// a point of each.
+pub fn on_paper(layout: &SheetLayout, row: f64, col: f64) -> SheetLayout {
+    SheetLayout {
+        rows: layout.rows.resized(|h| (h * row + 1e-6).floor() / UNITS),
+        cols: layout.cols.resized(|w| (w * col).round() / UNITS),
+        ..layout.clone()
+    }
 }
 
 /// The lines of `axis` from `first` to `last` cut into pages of `room`:
@@ -123,49 +162,50 @@ fn titles_size(axis: &crate::axis::Axis, titles: (u32, u32), start: u32) -> f64 
 }
 
 impl Paging<'_> {
-    /// Each area's pages down and across, at `scale` percent.
-    fn at(&self, scale: u32, forced: bool) -> Vec<(Runs, Runs)> {
+    /// Each area's pages down and across, at `scale` percent. `forced`:
+    /// the breaks someone made in rows and in columns count.
+    fn at(&self, scale: u32, forced: (bool, bool)) -> Vec<(Runs, Runs)> {
         let unit = PAPER_POINT * f64::from(scale) / 100.0;
         let none: &[u32] = &[];
-        let (row_breaks, col_breaks) = if forced {
-            (self.row_breaks, self.col_breaks)
-        } else {
-            (none, none)
-        };
+        let row_breaks = if forced.0 { self.row_breaks } else { none };
+        let col_breaks = if forced.1 { self.col_breaks } else { none };
         self.areas
             .iter()
             .map(|a| {
-                let (side, top) = if self.headings {
-                    heading_sizes(self.layout, a.bottom)
-                } else {
-                    (0.0, 0.0)
-                };
+                let (side, top) = self.headings.map_or((0.0, 0.0), |h| h.sizes(a.bottom));
                 let down = cut(
                     &self.layout.rows,
                     (a.top, a.bottom),
                     row_breaks,
                     self.title_rows,
-                    self.room.1 / unit - top,
+                    self.free().1 / unit - top,
                 );
                 let across = cut(
                     &self.layout.cols,
                     (a.left, a.right),
                     col_breaks,
                     self.title_cols,
-                    self.room.0 / unit - side,
+                    self.free().0 / unit - side,
                 );
                 (down, across)
             })
             .collect()
     }
 
+    /// Between the margins less what Excel keeps free.
+    fn free(&self) -> (f64, f64) {
+        (self.room.0 - KEPT_FREE, self.room.1 - KEPT_FREE)
+    }
+
     /// The pages, in the order they print.
     pub fn pages(&self) -> Pages {
         let (scale, areas) = match self.scaling {
-            Scaling::Percent(p) => (p, self.at(p, true)),
+            Scaling::Percent(p) => (p, self.at(p, (true, true))),
             Scaling::Fit { wide, tall } => {
+                // Breaks count where the number of pages is left open.
+                let forced = (tall == 0, wide == 0);
                 let fits = |p: u32| {
-                    self.at(p, false).iter().all(|(down, across)| {
+                    self.at(p, forced).iter().all(|(down, across)| {
                         (wide == 0 || across.len() <= wide as usize)
                             && (tall == 0 || down.len() <= tall as usize)
                     })
@@ -180,7 +220,7 @@ impl Paging<'_> {
                         high = middle - 1;
                     }
                 }
-                (low, self.at(low, false))
+                (low, self.at(low, forced))
             }
         };
         let mut pages = Vec::new();
@@ -211,7 +251,7 @@ impl Paging<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PageLook {
     pub gridlines: bool,
-    pub headings: bool,
+    pub headings: Option<Headings>,
     pub black_and_white: bool,
     pub title_rows: Option<(u32, u32)>,
     pub title_cols: Option<(u32, u32)>,
@@ -236,12 +276,12 @@ fn length(lines: &[Line]) -> f64 {
 
 /// `cols` with a few of the columns around them, for what runs over.
 fn with_neighbours(axis: &crate::axis::Axis, cols: &[Line], within: (u32, u32)) -> Vec<Line> {
-    let mut out = Vec::with_capacity(cols.len() + 2 * SPILL);
+    let mut out = Vec::with_capacity(cols.len() + SPILL.0 + SPILL.1);
     let Some((first, last)) = cols.first().zip(cols.last()) else {
         return out;
     };
     let mut at = *first;
-    for _ in 0..SPILL {
+    for _ in 0..SPILL.0 {
         let Some(index) = axis.prev_shown(at.index - 1).filter(|i| *i >= within.0) else {
             break;
         };
@@ -256,7 +296,7 @@ fn with_neighbours(axis: &crate::axis::Axis, cols: &[Line], within: (u32, u32)) 
     out.reverse();
     out.extend_from_slice(cols);
     let mut at = *last;
-    for _ in 0..SPILL {
+    for _ in 0..SPILL.1 {
         let Some(index) = axis.next_shown(at.index + 1).filter(|i| *i <= within.1) else {
             break;
         };
@@ -285,11 +325,8 @@ pub fn draw_cells(
         let last = last.min(start.checked_sub(1)?);
         (first <= last).then_some((first, last))
     };
-    let (side, top) = if look.headings {
-        heading_sizes(layout, within.bottom)
-    } else {
-        (0.0, 0.0)
-    };
+    let sizes = look.headings.map(|h| h.sizes(within.bottom));
+    let (side, top) = sizes.unwrap_or((0.0, 0.0));
     let titles = |axis: &crate::axis::Axis, t: Option<(u32, u32)>, pos: f64| {
         t.map_or_else(Vec::new, |t| lines(axis, t, pos))
     };
@@ -336,6 +373,7 @@ pub fn draw_cells(
             clip: true,
             hair: 1.0,
             unit: 1.0,
+            edge,
         };
         draw_pane(&mut items, &pane, cells, &selection, layout, &merges);
     }
@@ -350,7 +388,7 @@ pub fn draw_cells(
             ],
         });
     }
-    if look.headings {
+    if look.headings.is_some() {
         let all_rows: Vec<Line> = title_rows.iter().chain(&rows).copied().collect();
         let all_cols: Vec<Line> = title_cols.iter().chain(&cols).copied().collect();
         draw_headings(&mut items, &all_rows, &all_cols, (side, top), (w, h));
@@ -358,6 +396,18 @@ pub fn draw_cells(
     items.retain(
         |i| !matches!(i, Item::Fill { role: Role::Background, rect } if rect.w > w && rect.h > h),
     );
+    // Fills reach a little under the next cell's: where two only touch, a
+    // PDF viewer shows a seam.
+    for item in &mut items {
+        if let Item::Fill {
+            rect,
+            role: Role::Rgb(_),
+        } = item
+        {
+            rect.w += 0.3;
+            rect.h += 0.3;
+        }
+    }
     if look.black_and_white {
         items.iter_mut().for_each(without_color);
     }
@@ -762,10 +812,10 @@ mod tests {
             title_cols: None,
             row_breaks: &[],
             col_breaks: &[],
-            // 10 columns and 20 rows.
-            room: (480.0, 300.0),
+            // 10 columns and 20 rows, and what Excel keeps free.
+            room: (480.0 + KEPT_FREE, 300.0 + KEPT_FREE),
             scaling: Scaling::Percent(100),
-            headings: false,
+            headings: None,
             across_first: false,
         }
     }
@@ -813,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn fitting_shrinks_and_ignores_breaks() {
+    fn fitting_shrinks_and_ignores_breaks_where_the_pages_are_counted() {
         let l = layout();
         let mut p = paging(&l, area(1, 1, 45, 12));
         p.row_breaks = &[5];
@@ -821,7 +871,8 @@ mod tests {
         let pages = p.pages();
         // 12 columns of 48 points in 480.
         assert_eq!(pages.scale, 83);
-        assert_eq!(rows(&pages), [(1, 24), (25, 45)]);
+        // As many pages down as it takes: the breaks there count.
+        assert_eq!(rows(&pages), [(1, 4), (5, 28), (29, 45)]);
         p.scaling = Scaling::Fit { wide: 1, tall: 1 };
         assert_eq!(p.pages().pages.len(), 1);
         p.areas = vec![area(1, 1, 2, 2)];
@@ -917,7 +968,10 @@ mod tests {
         let (items, _) = draw_cells(&l, &page((21, 21), (5, 8)), &a, &look, &mut Words, &[]);
         assert!(texts(&items).iter().any(|t| t.len() == 150));
         let heads = PageLook {
-            headings: true,
+            headings: Some(Headings {
+                digit: 7.0,
+                line: 20.0,
+            }),
             ..look
         };
         let (items, size) = draw_cells(&l, &page((1, 2), (1, 2)), &a, &heads, &mut Words, &[]);

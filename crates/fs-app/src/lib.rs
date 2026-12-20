@@ -38,6 +38,7 @@ pub mod looks;
 pub mod model;
 pub mod paint;
 pub mod pictures;
+pub mod printing;
 pub mod ribbon;
 pub mod rule_windows;
 pub mod rules;

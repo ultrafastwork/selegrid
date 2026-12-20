@@ -45,7 +45,7 @@ type Size = (f64, f64);
 pub type ChartItems = (Arc<[Item]>, Size);
 
 /// Widths of texts, by font and size.
-type Widths = HashMap<(Face, u64), HashMap<String, f64>>;
+pub(crate) type Widths = HashMap<(Face, u64), HashMap<String, f64>>;
 
 /// A chart in view: its number, where it lies, and where its drawing goes.
 pub(crate) type InView<'a> = (u64, Arc<Chart>, Rect, &'a mut Option<ChartView>);
@@ -398,7 +398,7 @@ fn same_values(a: &[Arc<Points>], b: &[Arc<Points>]) -> bool {
 
 /// `chart` worked out at once, whatever it takes: for pictures of it
 /// elsewhere than on the grid.
-fn at_once(
+pub(crate) fn at_once(
     chart: &Chart,
     size: (f64, f64),
     around: &mut Around<'_>,

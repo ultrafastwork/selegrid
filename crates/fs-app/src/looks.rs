@@ -86,6 +86,11 @@ impl Looks {
         k
     }
 
+    /// The faces, by key.
+    pub fn faces(&self) -> &[Face] {
+        &self.faces
+    }
+
     /// Format `index` as drawn.
     pub fn get(&mut self, engine: &dyn Engine, index: u32) -> CellStyle {
         let i = usize::try_from(index).unwrap_or(usize::MAX);

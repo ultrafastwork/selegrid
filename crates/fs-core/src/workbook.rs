@@ -42,6 +42,10 @@ pub struct Workbook {
 /// error is for the user.
 pub type Exporter = Box<dyn FnOnce(&dyn Engine) -> Result<Exported, String> + Send>;
 
+/// Anything else to do with the engine on the worker thread (making pages
+/// to print). It keeps what it makes itself.
+pub type Task = Box<dyn FnOnce(&mut dyn Engine) + Send>;
+
 /// What a recalculation found.
 #[derive(Debug, PartialEq, Default)]
 pub struct RecalcOutcome {
@@ -56,6 +60,8 @@ pub struct RecalcOutcome {
     pub edit: Option<EditDone>,
     /// What the job's search found (the error is for the user).
     pub searched: Option<Result<Searched, String>>,
+    /// The job's [`Task`] ended: `Err` when it panicked.
+    pub task: Option<Result<(), String>>,
     /// The formulas were calculated ([`Workbook::last_recalc`] is theirs).
     pub calculated: bool,
     /// The conditional formats couldn't be read: don't ask again.
@@ -89,6 +95,7 @@ pub struct RecalcJob {
     /// An edit to make first.
     edit: Option<Edit>,
     search: Option<Search>,
+    task: Option<Task>,
     /// A sheet whose conditional formats to get ready to draw.
     rules: Option<u32>,
 }
@@ -103,6 +110,7 @@ pub struct RecalcDone {
     exported: Option<Result<Exported, String>>,
     edit: Option<EditDone>,
     searched: Option<Result<Searched, String>>,
+    task: Option<Result<(), String>>,
     rules_failed: bool,
 }
 
@@ -175,7 +183,13 @@ impl RecalcJob {
                 )
             })
         });
+        let task = self.task.take().map(|task| {
+            let engine = self.engine.as_mut();
+            catch_unwind(AssertUnwindSafe(|| task(engine)))
+                .map_err(|payload| fs_calc::panic_message(payload.as_ref()))
+        });
         RecalcDone {
+            task,
             engine: self.engine,
             circular,
             took,
@@ -309,6 +323,14 @@ impl Workbook {
         Some(job)
     }
 
+    /// Takes the engine out for `task` (recalculating first if needed).
+    /// `None` while it is already out.
+    pub fn start_task(&mut self, task: Task) -> Option<RecalcJob> {
+        let mut job = self.start_job(self.dirty, None)?;
+        job.task = Some(task);
+        Some(job)
+    }
+
     /// Takes the engine out to get `sheet`'s conditional formats ready to
     /// draw on a worker thread.
     pub fn start_rules(&mut self, sheet: u32) -> Option<RecalcJob> {
@@ -359,6 +381,7 @@ impl Workbook {
             export,
             edit: None,
             search: None,
+            task: None,
             rules: None,
         })
     }
@@ -378,6 +401,7 @@ impl Workbook {
                 exported: done.exported,
                 edit: done.edit,
                 searched: done.searched,
+                task: done.task.clone(),
                 calculated: true,
                 rules_failed: done.rules_failed,
             };
@@ -387,6 +411,7 @@ impl Workbook {
                 exported: done.exported,
                 edit: done.edit,
                 searched: done.searched,
+                task: done.task.clone(),
                 rules_failed: done.rules_failed,
                 ..RecalcOutcome::default()
             };
@@ -403,6 +428,7 @@ impl Workbook {
             exported: done.exported,
             edit: done.edit,
             searched: done.searched,
+            task: done.task.clone(),
             calculated: true,
             rules_failed: done.rules_failed,
         }

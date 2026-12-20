@@ -770,6 +770,11 @@ pub trait Engine: Send {
         7.0
     }
 
+    /// How its rows and columns come out on paper.
+    fn paper_sizes(&self) -> PaperSizes {
+        PaperSizes::default()
+    }
+
     /// The sizes of its rows and columns, to place what lies over them.
     fn sizes(&self, _sheet: u32) -> Result<Sizes, CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
@@ -874,6 +879,7 @@ const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 pub use valid::{AlertStyle, RuleSet, ValidCopy, ValidKind, Validation, Validations};
 pub use valid_eval::{ListItem, ValidProblem};
 pub use view::{SheetView, Views};
+pub use widths::PaperSizes;
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
 pub use xlsx::{Body, OWN_ROW_HEIGHT, Package, SaveSnapshot};
 
@@ -1957,6 +1963,10 @@ impl Engine for IronCalcEngine {
 
     fn digit_width(&self) -> f64 {
         self.digit()
+    }
+
+    fn paper_sizes(&self) -> PaperSizes {
+        widths::on_paper(self.styles.default_font())
     }
 
     fn sizes(&self, sheet: u32) -> Result<Sizes, CalcError> {
