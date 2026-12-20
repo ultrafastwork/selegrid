@@ -57,6 +57,9 @@ pub enum Icon {
     SortUp,
     SortDown,
     Sort,
+    Filter,
+    ClearFilter,
+    Reapply,
     Find,
     Function,
     Financial,
@@ -354,6 +357,14 @@ pub fn markup(icon: Icon) -> String {
             line("M2 2.4H6.2L2 7.2H6.2")
                 + &line("M2 14L4.1 9L6.2 14M2.8 12.4H5.4")
                 + &accent(BLUE, "M9 4H14.4M9 8H13M9 12H11.4")
+        }
+        Icon::Filter => accent(ORANGE, "M2 2.6H14L9.6 7.6V12.4L6.4 14V7.6Z"),
+        Icon::ClearFilter => {
+            line("M1.6 2.6H12L8.2 7V11L5.4 12.4V7Z") + &accent(RED, "M10.4 9.8L14.4 13.8M14.4 9.8L10.4 13.8")
+        }
+        Icon::Reapply => {
+            line("M1.6 2.6H11L7.6 6.6V11L5 12.4V6.6Z")
+                + &accent(GREEN, "M14 9.6A2.8 2.8 0 1 0 14.2 12M14.2 8.2V10H12.4")
         }
         Icon::FillDown => {
             line("M2.5 2.2H13.5V5.6H2.5Z")

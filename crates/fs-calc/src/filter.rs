@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use ironcalc::base::types::{Cell, FormulaValue, SpillValue};
 
-use crate::sort::compare_texts;
+use crate::sort::{compare_texts, text_key};
 use crate::structure::{Axis, LineShift, shift_reference};
 use crate::style::numfmt::serial_to_date;
 use crate::xlsx::tree::Elem;
@@ -562,7 +562,7 @@ enum Key {
 
 /// Whether `text` matches `pattern` (both lowercase; `*`, `?`, and `~`
 /// before one of them to mean it).
-pub(crate) fn wildcard(pattern: &str, text: &str) -> bool {
+pub fn wildcard(pattern: &str, text: &str) -> bool {
     #[derive(PartialEq)]
     enum P {
         Any,
@@ -703,6 +703,67 @@ impl FilterUndo {
     pub(crate) fn set_filter(&mut self, filter: Option<Arc<AutoFilter>>) {
         self.filter = filter;
     }
+}
+
+/// The number `text` stands for as a person types one: `1,200`, `$5`,
+/// `12%`, or a date (`3/15/2024`, `2024-03-15`, `15-Mar-24`, `Mar 15, 2024`).
+pub fn typed_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (body, negative) = match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        Some(inner) => (inner, true),
+        None => (text, false),
+    };
+    let (body, scale) = match body.strip_suffix('%') {
+        Some(b) => (b, 0.01),
+        None => (body, 1.0),
+    };
+    let digits: String = body.chars().filter(|c| !matches!(c, '$' | ',')).collect();
+    let digits = digits.trim();
+    if digits.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c))
+        && let Ok(n) = digits.parse::<f64>()
+        && n.is_finite()
+    {
+        return Some(if negative { -n * scale } else { n * scale });
+    }
+    typed_date(text).map(|d| d as f64)
+}
+
+fn typed_date(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let parts: Vec<&str> = text
+        .split(['/', '-', ' ', ','])
+        .filter(|p| !p.is_empty())
+        .collect();
+    let [a, b, c] = parts.as_slice() else {
+        return None;
+    };
+    let name = |s: &str| {
+        let s = s.to_lowercase();
+        let at = MONTHS
+            .iter()
+            .position(|m| s.len() >= 3 && s.starts_with(m))?;
+        u32::try_from(at + 1).ok()
+    };
+    let number = |s: &str| s.parse::<u32>().ok();
+    let (year, month, day) = match (name(a), name(b)) {
+        (Some(month), _) => (*c, month, number(b)?),
+        (_, Some(month)) => (*c, month, number(a)?),
+        _ if a.len() == 4 => (*a, number(b)?, number(c)?),
+        _ => (*c, number(a)?, number(b)?),
+    };
+    let year = match (year.len(), year.parse::<i64>().ok()?) {
+        // Excel reads 00-29 as this century.
+        (1 | 2, y) if y < 30 => 2000 + y,
+        (1 | 2, y) => 1900 + y,
+        (_, y) => y,
+    };
+    if !(1900..=9999).contains(&year) || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let serial = date_to_serial(year, month, day);
+    (serial_to_date(serial) == (year, month, day)).then_some(serial)
 }
 
 /// Rows in a row, as (first, last).
@@ -1024,6 +1085,19 @@ impl IronCalcEngine {
         Ok((a.top + 1..=bottom).collect())
     }
 
+    /// The cells a filter judges: without the header and a total row, with
+    /// the rows filled in right below.
+    pub(crate) fn judged(&self, sheet: u32) -> Option<CellArea> {
+        let mut filter = (*self.filter_of(sheet)?).clone();
+        self.extend_filter(sheet, &mut filter).ok()?;
+        let rows = self.data_rows(sheet, &filter.area).ok()?;
+        Some(CellArea {
+            top: *rows.first()?,
+            bottom: *rows.last()?,
+            ..filter.area
+        })
+    }
+
     /// Gives the sheet `filter` (`None`: takes its filter off) and hides
     /// the rows that don't pass, showing every other row of its range.
     pub(crate) fn put_filter(
@@ -1194,19 +1268,24 @@ impl IronCalcEngine {
             entry.1 |= ticked;
         }
         let mut order: Vec<(usize, bool)> = items.into_values().collect();
-        order.sort_by(|(a, _), (b, _)| {
-            let (a, b) = (&column.facts[*a], &column.facts[*b]);
-            let rank = |f: &Fact| match f.held {
-                Held::Number(_) => 0,
-                Held::Text | Held::Blank => 1,
-                Held::Other if f.text.starts_with('#') => 3,
-                Held::Other => 2,
-            };
-            match (a.held, b.held) {
-                (Held::Number(x), Held::Number(y)) => x.total_cmp(&y),
-                _ => rank(a)
-                    .cmp(&rank(b))
-                    .then_with(|| compare_texts(&a.text, &b.text)),
+        // Each key made once: a million texts in seconds, not a quarter of
+        // a minute.
+        order.sort_by_cached_key(|(i, _)| {
+            let f = &column.facts[*i];
+            match f.held {
+                // The bits of a number, so they sort as it does.
+                Held::Number(v) => {
+                    let bits = v.to_bits();
+                    let flip = if v.is_sign_negative() {
+                        u64::MAX
+                    } else {
+                        1 << 63
+                    };
+                    (0, bits ^ flip, Vec::new())
+                }
+                Held::Text | Held::Blank => (1, 0, text_key(&f.text)),
+                Held::Other if f.text.starts_with('#') => (3, 0, text_key(&f.text)),
+                Held::Other => (2, 0, text_key(&f.text)),
             }
         });
         list.items = order
@@ -1225,6 +1304,29 @@ impl IronCalcEngine {
 mod tests {
     use super::*;
     use crate::Engine;
+
+    #[test]
+    fn typed_numbers_and_dates() {
+        for (text, value) in [
+            ("1,200.5", 1200.5),
+            ("$5", 5.0),
+            ("12%", 0.12),
+            ("(3)", -3.0),
+            ("3/15/2024", 45366.0),
+            ("2024-03-15", 45366.0),
+            ("15-Mar-24", 45366.0),
+            ("March 15, 2024", 45366.0),
+        ] {
+            let got = typed_number(text);
+            assert!(
+                got.is_some_and(|g| (g - value).abs() < 1e-9),
+                "{text}: {got:?}"
+            );
+        }
+        for text in ["", "abc", "2/30/2024", "1-2", "inf", "13/1/2024"] {
+            assert_eq!(typed_number(text), None, "{text}");
+        }
+    }
 
     fn engine(values: &[&str]) -> IronCalcEngine {
         let mut e = IronCalcEngine::new_empty().unwrap_or_else(|e| panic!("{e}"));

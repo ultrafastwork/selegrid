@@ -9,12 +9,17 @@
 //! `hide-rows|Sheet|first|last`, `hide-cols|Sheet|first|last`,
 //! `add-sheet|before-index`, `delete-sheet|Sheet`, `rename|Sheet|New`,
 //! `move|Sheet|to-index`, `sort|Sheet|A2:F90|B,D-[|case]` (the range without
-//! its header; by column B, then D from the largest).
+//! its header; by column B, then D from the largest),
+//! `filter|Sheet|A1:F90|2|what` (column 2 of the range), what being
+//! `>=5` or `=a*` (two joined by `&`: and), `values:a;b`, `top:10` or
+//! `above` (the average); on the same range it adds to the filter.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use fs_calc::{Axis, SortKey, SortOn};
+use fs_calc::filter::{Compare, Test};
+use fs_calc::{AutoFilter, Axis, Criteria, SortKey, SortOn};
+use fs_core::filter::SetFilter;
 use fs_core::sort::Sort;
 use fs_core::structure::{AddSheet, DeleteSheet, HideLines, MoveSheet, RenameSheet, ShiftLines};
 use fs_core::{CellRange, Command, History, Workbook};
@@ -31,6 +36,46 @@ fn sheet_index(wb: &Workbook, name: &str) -> Result<u32, String> {
 fn number(text: Option<&&str>) -> Result<u32, String> {
     let text = text.ok_or("a number is missing")?;
     text.parse().map_err(|_| format!("{text} is no number"))
+}
+
+fn criteria(what: &str) -> Result<Criteria, String> {
+    if what == "above" {
+        return Ok(Criteria::Dynamic("aboveAverage".to_owned()));
+    }
+    if let Some(n) = what.strip_prefix("top:") {
+        return Ok(Criteria::Top {
+            top: true,
+            percent: false,
+            count: n.parse().map_err(|_| format!("{n} is no number"))?,
+        });
+    }
+    if let Some(values) = what.strip_prefix("values:") {
+        return Ok(Criteria::Values {
+            blanks: false,
+            values: values.split(';').map(str::to_owned).collect(),
+            dates: Vec::new(),
+        });
+    }
+    let tests = what.split('&').map(|t| {
+        [
+            ("<>", Compare::NotEqual),
+            (">=", Compare::GreaterOrEqual),
+            ("<=", Compare::LessOrEqual),
+            (">", Compare::Greater),
+            ("<", Compare::Less),
+            ("=", Compare::Equal),
+        ]
+        .into_iter()
+        .find_map(|(sign, compare)| {
+            let value = t.strip_prefix(sign)?.to_owned();
+            Some(Test { compare, value })
+        })
+        .ok_or_else(|| format!("{t}: no comparison"))
+    });
+    Ok(Criteria::Custom {
+        and: true,
+        tests: tests.collect::<Result<_, _>>()?,
+    })
 }
 
 fn command(wb: &Workbook, edit: &str) -> Result<Box<dyn Command>, String> {
@@ -88,6 +133,28 @@ fn command(wb: &Workbook, edit: &str) -> Result<Box<dyn Command>, String> {
             }
             let case = parts.get(4) == Some(&"case");
             Box::new(Sort::new(sheet()?, range, keys, case))
+        }
+        "filter" => {
+            let sheet = sheet()?;
+            let text = parts.get(2).copied().unwrap_or_default();
+            let r = CellRange::parse(text).map_err(|e| format!("{text}: {e}"))?;
+            let area = fs_calc::CellArea {
+                top: r.top,
+                left: r.left,
+                bottom: r.bottom,
+                right: r.right,
+            };
+            let filter = match wb.engine().filter(sheet) {
+                Some(f) if f.area == area => (*f).clone(),
+                _ => AutoFilter::new(area),
+            };
+            let col = r.left + number(parts.get(3))? - 1;
+            let what = criteria(parts.get(4).copied().unwrap_or_default())?;
+            Box::new(SetFilter::new(
+                wb,
+                sheet,
+                Some(filter.with_criteria(col, Some(what))),
+            ))
         }
         other => return Err(format!("unknown edit {other}")),
     })

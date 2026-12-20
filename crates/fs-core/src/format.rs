@@ -160,9 +160,17 @@ pub enum Formatting {
 struct Targets<'a> {
     formatting: &'a Formatting,
     known: HashMap<(u32, Option<Place>), u32>,
+    /// The rows a filter hides, which keep their formats.
+    skip: Vec<(u32, u32)>,
 }
 
 impl Targets<'_> {
+    /// Whether a filter hides `row`.
+    fn skips(&self, row: u32) -> bool {
+        let at = self.skip.partition_point(|s| s.1 < row);
+        self.skip.get(at).is_some_and(|s| s.0 <= row)
+    }
+
     fn get(
         &mut self,
         wb: &mut Workbook,
@@ -236,12 +244,28 @@ impl FormatCells {
     }
 
     fn run(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        // Pasted formats cover hidden rows too, as pasted cells do.
+        let pasted = matches!(self.formatting, Formatting::Paste { .. });
+        let skip = if pasted {
+            Vec::new()
+        } else {
+            wb.engine().filtered_rows(self.sheet)
+        };
+        let mut ranges = Vec::with_capacity(self.ranges.len());
+        for range in &self.ranges {
+            if pasted || range.is_whole_cols() {
+                ranges.push(*range);
+            } else {
+                ranges.extend(crate::filter::visible_parts(wb, self.sheet, &[*range]));
+            }
+        }
         let mut targets = Targets {
             formatting: &self.formatting,
             known: HashMap::new(),
+            skip,
         };
         let undo = &mut self.undo;
-        for range in &self.ranges {
+        for range in &ranges {
             let whole_cols = range.is_whole_cols();
             let whole_rows = range.is_whole_rows();
             if whole_cols {
@@ -420,6 +444,9 @@ fn format_columns(
         // Rows with a format of their own take the change too.
         let col = middle_col(range);
         for &(r, s) in &rows {
+            if targets.skips(r) {
+                continue;
+            }
             let new = targets.get(wb, s, range, r, col)?;
             if new != s {
                 wb.engine_mut().set_row_format(sheet, r, Some(new))?;
@@ -433,6 +460,9 @@ fn format_columns(
     let mut seen = HashSet::with_capacity(cells.len());
     for (r, c, s) in cells {
         seen.insert((r, c));
+        if targets.skips(r) {
+            continue;
+        }
         let new = targets.get(wb, s, range, r, c)?;
         if new != s {
             wb.engine_mut().set_style_index(sheet, r, c, new)?;
@@ -442,7 +472,7 @@ fn format_columns(
     if !whole_sheet {
         for &(r, s) in &rows {
             for c in left..=right {
-                if seen.contains(&(r, c)) {
+                if seen.contains(&(r, c)) || targets.skips(r) {
                     continue;
                 }
                 let new = targets.get(wb, s, range, r, c)?;

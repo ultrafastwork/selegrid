@@ -11,6 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::data::{DataAction, Dialog, SortSpec, data_rows};
 use crate::editing::Input;
+use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
 use crate::grid::Grid;
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
@@ -25,6 +26,8 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
             .get()
             .map(|d| match d {
                 Dialog::Sort(spec) => sort_window(grid, spec).into_element(),
+                Dialog::CustomFilter(spec) => custom_filter_window(grid, spec).into_element(),
+                Dialog::TopFilter(spec) => top_filter_window(grid, spec).into_element(),
             })
             .into_iter()
             .collect::<Vec<_>>()
@@ -125,6 +128,38 @@ pub fn check(
         .child(text(label).text_sm().whitespace_nowrap())
 }
 
+/// One of a few choices, with a round mark.
+pub fn radio(
+    label: &'static str,
+    on: impl Fn() -> bool + Copy + 'static,
+    pick: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .label(label)
+        .on_press(pick)
+        .child(
+            view()
+                .w(px(16.0))
+                .h(px(16.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .border(px(1.0))
+                .border_color(move || theme().muted_foreground)
+                .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(move || {
+                    if on() {
+                        theme().foreground
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })),
+        )
+        .child(text(label).text_sm().whitespace_nowrap())
+}
+
 /// A box showing a choice, with a menu of the others.
 pub fn choice(
     grid: Grid,
@@ -151,12 +186,143 @@ pub fn choice(
 }
 
 /// What a color level's order shows.
-fn color_name(color: Option<u32>, font: bool) -> String {
+pub fn color_name(color: Option<u32>, font: bool) -> String {
     match color {
         Some(rgb) => format!("#{rgb:06X}"),
         None if font => "Automatic".to_owned(),
         None => "No Cell Color".to_owned(),
     }
+}
+
+/// A text box of a window.
+pub fn field(width: f32) -> nsh_core::element::Input {
+    nsh_core::element::input()
+        .w(px(width))
+        .h(px(26.0))
+        .px_1()
+        .border(px(1.0))
+        .border_color(move || theme().border)
+        .text_sm()
+        .select_text_on_focus(true)
+        .auto_correct(false)
+}
+
+/// Excel's Custom AutoFilter window: one or two comparisons.
+fn custom_filter_window(grid: Grid, start: CustomFilter) -> impl IntoElement {
+    let (kind, header) = (start.kind, start.header.clone());
+    let spec = signal(start);
+    let ok = move || {
+        let spec = spec.get_untracked();
+        grid.close_dialog();
+        grid.send(Input::Data(DataAction::Filter(FilterAction::SetCustom(
+            spec,
+        ))));
+    };
+    let line = move |i: usize| {
+        let relation =
+            move || spec.with(|s| SharedString::from(s.lines[i].0.map_or("", |r| r.name(kind))));
+        let items = move || {
+            let now = spec.with_untracked(|s| s.lines[i].0);
+            let none = MenuItem::new("(none)")
+                .checked(now.is_none())
+                .on_select(move || spec.update(|s| s.lines[i].0 = None));
+            std::iter::once(none)
+                .chain(Relation::ALL.into_iter().map(|r| {
+                    MenuItem::new(r.name(kind))
+                        .checked(now == Some(r))
+                        .on_select(move || spec.update(|s| s.lines[i].0 = Some(r)))
+                }))
+                .collect()
+        };
+        let value = field(230.0)
+            .value(move || spec.with(|s| s.lines[i].1.clone()))
+            .on_change(move |t: &str| spec.update(|s| s.lines[i].1 = t.to_owned()));
+        view()
+            .flex_row()
+            .gap_2()
+            .child(choice(grid, 200.0, relation, items))
+            .child(if i == 0 {
+                value.auto_focus(true)
+            } else {
+                value
+            })
+    };
+    let body = view()
+        .flex_col()
+        .gap_2()
+        .child(text("Show rows where:").text_sm())
+        .child(text(header).text_sm().font_weight(FontWeight::SEMIBOLD))
+        .child(line(0))
+        .child(
+            view()
+                .flex_row()
+                .gap_4()
+                .child(radio(
+                    "And",
+                    move || spec.with(|s| s.and),
+                    move || spec.update(|s| s.and = true),
+                ))
+                .child(radio(
+                    "Or",
+                    move || spec.with(|s| !s.and),
+                    move || spec.update(|s| s.and = false),
+                )),
+        )
+        .child(line(1))
+        .child(text("Use ? to represent any single character").text_xs())
+        .child(text("Use * to represent any series of characters").text_xs());
+    window(grid, "Custom AutoFilter", 480.0, ok, body)
+}
+
+/// Excel's Top 10 AutoFilter window.
+fn top_filter_window(grid: Grid, start: TopFilter) -> impl IntoElement {
+    let spec = signal(start);
+    let ok = move || {
+        let spec = spec.get_untracked();
+        match spec.criteria() {
+            Ok(criteria) => {
+                grid.close_dialog();
+                let set = FilterAction::Set(spec.col, Some(criteria));
+                grid.send(Input::Data(DataAction::Filter(set)));
+            }
+            Err(why) => grid.update(|m| m.refuse(&why)),
+        }
+    };
+    let pick = move |names: [&'static str; 2],
+                     get: fn(&TopFilter) -> bool,
+                     set: fn(&mut TopFilter, bool)| {
+        let shown = move || SharedString::from(names[usize::from(spec.with(get))]);
+        choice(grid, 100.0, shown, move || {
+            let now = usize::from(spec.with_untracked(get));
+            names
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    MenuItem::new(name)
+                        .checked(i == now)
+                        .on_select(move || spec.update(|s| set(s, i == 1)))
+                })
+                .collect()
+        })
+    };
+    let body = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text("Show").text_sm())
+        .child(pick(["Bottom", "Top"], |s| s.top, |s, on| s.top = on))
+        .child(
+            field(70.0)
+                .auto_focus(true)
+                .value(move || spec.with(|s| s.count.clone()))
+                .on_change(move |t: &str| spec.update(|s| s.count = t.to_owned())),
+        )
+        .child(pick(
+            ["Items", "Percent"],
+            |s| s.percent,
+            |s, on| s.percent = on,
+        ));
+    window(grid, "Top 10 AutoFilter", 380.0, ok, body)
 }
 
 /// Excel's Sort window: levels of column, what to sort on, and order.

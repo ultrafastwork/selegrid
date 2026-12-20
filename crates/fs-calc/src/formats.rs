@@ -367,13 +367,10 @@ impl IronCalcEngine {
     ) -> Result<Vec<(u32, u32, u32)>, CalcError> {
         let (top, left) = coords(area.top, area.left)?;
         let (bottom, right) = coords(area.bottom, area.right)?;
-        let data = &self.model.workbook.worksheet(sheet)?.sheet_data;
+        let ws = self.model.workbook.worksheet(sheet)?;
         let mut out = Vec::new();
-        let mut rows = data.rows();
-        rows.retain(|r| (top..=bottom).contains(r));
-        rows.sort_unstable();
-        for row in rows {
-            for (col, cell) in data.cells_in_row_between(row, left, right) {
+        for row in crate::clip::rows_between(ws, top, bottom) {
+            for (col, cell) in ws.sheet_data.cells_in_row_between(row, left, right) {
                 if !matches!(*cell, Cell::SpillCell { .. }) {
                     out.push((to_u32(row), to_u32(col), to_u32(cell.get_style())));
                 }

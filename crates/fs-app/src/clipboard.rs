@@ -11,11 +11,13 @@ use fs_calc::{Block, BlockData, CellArea, ForeignBlock, PasteOptions, PasteWhat}
 use fs_core::clipboard::{
     MoveCells, PasteCells, PasteForeign, PasteRefused, cuts_a_merge, paste_area,
 };
+use fs_core::command::{Batch, Command};
 use fs_core::fill::{
     FillCells, FillDirection, FillKind, double_click_target, drag_target, fill_from_edge,
 };
-use fs_core::format::{FormatCells, copy_formats};
-use fs_core::{CellRange, CellRef};
+use fs_core::filter::{fill_visible, hides_rows_of, visible_parts};
+use fs_core::format::{FormatCells, Formatting, copy_formats};
+use fs_core::{CellRange, CellRef, Workbook};
 
 use crate::editing::Alert;
 use crate::model::{Drag, GridModel, MAX_REFIT_ROWS, Mods};
@@ -60,6 +62,8 @@ pub struct CopyMode {
     pub sheet: u32,
     pub range: CellRange,
     pub cut: bool,
+    /// The rows of it that showed (a filter hides the others).
+    pub parts: Vec<CellRange>,
     /// The cells as they were when copied.
     pub block: Arc<Block>,
     /// Which copy this is (the clipboard write reports back by it).
@@ -80,6 +84,30 @@ pub enum ClipTask {
 
 /// How near (view points) to the fill handle's middle a press takes it.
 const HANDLE_GRAB: f64 = 4.0;
+
+/// The formats of `parts` under each other, to paste.
+fn formats_of(wb: &Workbook, sheet: u32, parts: &[CellRange]) -> Option<Formatting> {
+    if let [one] = parts {
+        return copy_formats(wb, sheet, one);
+    }
+    let (mut all, mut wide, mut looks) = (0, 0, Vec::new());
+    for part in parts {
+        let Some(Formatting::Paste { rows, cols, styles }) = copy_formats(wb, sheet, part) else {
+            return None;
+        };
+        all += rows;
+        wide = cols;
+        looks.extend(styles);
+        if looks.len() > 1_000_000 {
+            return None;
+        }
+    }
+    Some(Formatting::Paste {
+        rows: all,
+        cols: wide,
+        styles: looks,
+    })
+}
 
 fn area(r: &CellRange) -> CellArea {
     CellArea {
@@ -104,9 +132,24 @@ impl GridModel {
         }
         let range = self.selection.last();
         let engine = self.workbook.engine();
-        let copied = engine
-            .copy_block(self.sheet, area(&range), false)
-            .and_then(|block| engine.block_data(&block).map(|data| (block, data)));
+        // Copying takes only the rows that show; cutting takes them all.
+        let filtered = !cut && hides_rows_of(&self.workbook, self.sheet, &range);
+        let parts = if filtered {
+            visible_parts(&self.workbook, self.sheet, &[range])
+        } else {
+            vec![range]
+        };
+        if parts.is_empty() {
+            self.message = Some("The selected rows are filtered out.".to_owned());
+            return;
+        }
+        let block = if filtered {
+            let hidden = engine.filtered_rows(self.sheet);
+            engine.copy_visible(self.sheet, area(&range), &hidden)
+        } else {
+            engine.copy_block(self.sheet, area(&range), false)
+        };
+        let copied = block.and_then(|block| engine.block_data(&block).map(|data| (block, data)));
         let (block, data) = match copied {
             Ok(c) => c,
             Err(err) => {
@@ -119,6 +162,7 @@ impl GridModel {
         self.copied = Some(CopyMode {
             sheet: self.sheet,
             range,
+            parts,
             cut,
             block: Arc::new(block),
             id,
@@ -222,10 +266,7 @@ impl GridModel {
         let Some(copy) = self.copied.clone() else {
             return;
         };
-        let (mut rows, mut cols) = (
-            copy.range.bottom - copy.range.top + 1,
-            copy.range.right - copy.range.left + 1,
-        );
+        let (mut rows, mut cols) = (copy.block.rows(), copy.block.cols());
         if special.transpose {
             (rows, cols) = (cols, rows);
         }
@@ -281,7 +322,7 @@ impl GridModel {
             return;
         }
         if special.what == PasteKind::Formats {
-            let Some(formatting) = copy_formats(&self.workbook, copy.sheet, &copy.range) else {
+            let Some(formatting) = formats_of(&self.workbook, copy.sheet, &copy.parts) else {
                 self.message = Some("Formats paste at most 1,000,000 cells.".to_owned());
                 return;
             };
@@ -291,8 +332,24 @@ impl GridModel {
                 formatting,
             )));
         } else {
-            let cmd = PasteCells::new(self.sheet, copy.block.clone(), target, special.options());
-            self.run(Box::new(cmd));
+            let paste =
+                |target| PasteCells::new(self.sheet, copy.block.clone(), target, special.options());
+            // One row repeated down a filtered range fills only the rows
+            // that show, as in Excel.
+            if rows == 1
+                && target.bottom > target.top
+                && hides_rows_of(&self.workbook, self.sheet, &target)
+            {
+                let parts = visible_parts(&self.workbook, self.sheet, &[target]);
+                let each = parts
+                    .into_iter()
+                    .map(|p| Box::new(paste(p)) as Box<dyn Command>)
+                    .collect();
+                self.run(Box::new(Batch::new("Paste", each)));
+            } else {
+                let cmd = paste(target);
+                self.run(Box::new(cmd));
+            }
         }
         // The ants stay: the copy can be pasted again.
         self.copied = Some(copy);
@@ -372,7 +429,14 @@ impl GridModel {
         }
         let fill = FillCells::new(self.sheet, source, target, direction, kind);
         let filled = fill.filled();
-        self.run(Box::new(fill));
+        match fill_visible(&self.workbook, self.sheet, source, target, direction, kind) {
+            Ok(Some(visible)) => self.run(visible),
+            Ok(None) => self.run(Box::new(fill)),
+            Err(err) => {
+                self.message = Some(format!("Fill failed: {err}"));
+                return;
+            }
+        }
         if select {
             self.selection.select_cell(CellRef {
                 row: filled.top,

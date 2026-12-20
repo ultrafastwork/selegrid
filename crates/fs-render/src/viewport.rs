@@ -138,17 +138,15 @@ impl AxisView<'_> {
         if self.frozen < self.axis.count() && scroll_start < self.len {
             let origin = self.scroll_origin() + self.scroll;
             if let Some(first) = self.axis.index_at(origin) {
-                let mut index = first.max(self.frozen + 1);
-                while index <= self.axis.count() {
+                let mut next = self.axis.next_shown(first.max(self.frozen + 1));
+                while let Some(index) = next {
                     let pos = scroll_start + self.axis.start(index) - origin;
                     if pos >= self.len {
                         break;
                     }
                     let size = self.axis.size(index);
-                    if size > 0.0 {
-                        scrolled.push(Line { index, pos, size });
-                    }
-                    index += 1;
+                    scrolled.push(Line { index, pos, size });
+                    next = self.axis.next_shown(index + 1);
                 }
             }
         }

@@ -321,6 +321,8 @@ pub enum Searched {
     Next(Option<(u32, CellRef)>),
     /// Replace All: the edit and how many cells it changes.
     All(Option<(Box<dyn Command>, usize)>),
+    /// What a filter's button offers.
+    Filter(Result<fs_calc::FilterList, String>),
 }
 
 impl PartialEq for Searched {
@@ -328,6 +330,7 @@ impl PartialEq for Searched {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Searched::Next(a), Searched::Next(b)) => a == b,
+            (Searched::Filter(a), Searched::Filter(b)) => a == b,
             (Searched::All(a), Searched::All(b)) => {
                 a.as_ref().map(|x| x.1) == b.as_ref().map(|x| x.1)
             }

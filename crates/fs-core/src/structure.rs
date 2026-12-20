@@ -39,6 +39,11 @@ impl ShiftLines {
         Self::new(wb, sheet, LineShift::delete(axis, at, count))
     }
 
+    /// The rows of every block (first, last) of `sheet` deleted.
+    pub fn delete_rows(wb: &Workbook, sheet: u32, blocks: Vec<(u32, u32)>) -> Self {
+        Self::new(wb, sheet, LineShift::delete_rows(blocks))
+    }
+
     fn new(wb: &Workbook, sheet: u32, shift: LineShift) -> Self {
         Self {
             sheet,
@@ -48,8 +53,8 @@ impl ShiftLines {
         }
     }
 
-    pub fn shift(&self) -> LineShift {
-        self.shift
+    pub fn shift(&self) -> &LineShift {
+        &self.shift
     }
 
     pub fn sheet(&self) -> u32 {
@@ -72,7 +77,9 @@ impl Command for ShiftLines {
     }
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
-        let undo = wb.engine_mut().shift_lines(self.sheet, self.shift)?;
+        let undo = wb
+            .engine_mut()
+            .shift_lines(self.sheet, self.shift.clone())?;
         wb.mark_dirty();
         self.undo = Some(undo);
         Ok(())
@@ -137,6 +144,7 @@ impl Command for HideLines {
         self.changed =
             wb.engine_mut()
                 .set_lines_hidden(self.sheet, self.axis, &self.lines, self.hidden)?;
+        crate::filter::rows_changed(wb);
         Ok(())
     }
 
@@ -144,6 +152,7 @@ impl Command for HideLines {
         let changed = std::mem::take(&mut self.changed);
         wb.engine_mut()
             .set_lines_hidden(self.sheet, self.axis, &changed, !self.hidden)?;
+        crate::filter::rows_changed(wb);
         Ok(())
     }
 }

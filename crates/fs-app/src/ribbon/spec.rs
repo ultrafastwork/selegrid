@@ -12,6 +12,7 @@ use crate::actions::{Action, Freeze, RibbonState, SIZES};
 use crate::clipboard::{PasteKind, PasteSpecial};
 use crate::data::{ColumnKind, DataAction};
 use crate::editing::Input;
+use crate::filters::FilterAction;
 use crate::find_bar::Panel;
 use crate::formatting::FormatAction;
 use crate::model::{GridKey, Mods};
@@ -160,6 +161,10 @@ fn format(action: FormatAction) -> Cmd {
 
 fn data(action: DataAction) -> Cmd {
     Cmd::Send(Input::Data(action))
+}
+
+fn filter(action: FilterAction) -> Cmd {
+    data(DataAction::Filter(action))
 }
 
 fn number(code: &str) -> Cmd {
@@ -520,6 +525,15 @@ impl Menu {
                         data(DataAction::Sort { descending: true }),
                     ),
                     Entry::new("Custom Sort...", 'U', data(DataAction::CustomSort(None))),
+                    Entry::separator(),
+                    Entry::new("Filter", 'F', filter(FilterAction::Toggle))
+                        .shortcut("Ctrl+Shift+L")
+                        .checked(state.filter),
+                    Entry::new("Clear", 'C', filter(FilterAction::Clear))
+                        .disabled(!state.filtering),
+                    Entry::new("Reapply", 'Y', filter(FilterAction::Reapply))
+                        .shortcut("Ctrl+Alt+L")
+                        .disabled(!state.filtering),
                 ]
             }
             Menu::Find => vec![
@@ -1307,6 +1321,33 @@ static DATA: &[Group] = &[Group {
         )
         .labelled()
         .hint("Sort by several columns, or by color."),
+        Control::new(
+            "Filter",
+            "T",
+            Icon::Filter,
+            Kind::Button(|| filter(FilterAction::Toggle)),
+        )
+        .labelled()
+        .shortcut("Ctrl+Shift+L")
+        .hint("Put buttons in the header cells to choose which rows show.")
+        .on(|s| s.filter),
+        Control::new(
+            "Clear",
+            "C",
+            Icon::ClearFilter,
+            Kind::Button(|| filter(FilterAction::Clear)),
+        )
+        .labelled()
+        .hint("Show every row; the filter buttons stay."),
+        Control::new(
+            "Reapply",
+            "Y",
+            Icon::Reapply,
+            Kind::Button(|| filter(FilterAction::Reapply)),
+        )
+        .labelled()
+        .shortcut("Ctrl+Alt+L")
+        .hint("Filter again after cells changed."),
     ],
 }];
 
@@ -1474,6 +1515,12 @@ mod tests {
             ("ASA", "Sort A to Z"),
             ("ASD", "Sort Z to A"),
             ("ASS", "Sort"),
+            ("HSF", "Filter"),
+            ("HSC", "Clear"),
+            ("HSY", "Reapply"),
+            ("AT", "Filter"),
+            ("AC", "Clear"),
+            ("AY", "Reapply"),
             ("WFF", "Freeze Panes"),
             ("WFR", "Freeze Top Row"),
             ("WFC", "Freeze First Column"),

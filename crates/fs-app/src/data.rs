@@ -8,10 +8,11 @@ use fs_core::sort::{NOTHING_TO_SORT, Sort, SortScope, below_header, has_header, 
 use fs_core::{CellRange, CellRef};
 
 use crate::editing::Alert;
+use crate::filters::{CustomFilter, FilterAction, TopFilter};
 use crate::model::GridModel;
 
 /// Excel's message for several selected blocks.
-const ONE_RANGE: &str = "This action won't work on multiple selections.";
+pub(crate) const ONE_RANGE: &str = "This action won't work on multiple selections.";
 
 /// The most rows looked at for a column's colors.
 const COLOR_ROWS: u32 = 20_000;
@@ -27,6 +28,8 @@ pub enum DataAction {
     CustomSort(Option<CellRange>),
     /// The Sort window's OK.
     ApplySort(SortSpec),
+    /// The filter's commands.
+    Filter(FilterAction),
 }
 
 /// What the Sort window holds.
@@ -64,6 +67,8 @@ impl ColumnKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     Sort(SortSpec),
+    CustomFilter(CustomFilter),
+    TopFilter(TopFilter),
 }
 
 impl GridModel {
@@ -77,10 +82,11 @@ impl GridModel {
             DataAction::SortRange { range, descending } => self.sort(Some(range), Some(descending)),
             DataAction::CustomSort(range) => self.sort(range, None),
             DataAction::ApplySort(spec) => self.apply_sort(spec),
+            DataAction::Filter(action) => self.filter_action(action),
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    pub(crate) fn refuse(&mut self, why: &str) {
         self.alerts.push_back(Alert::Refused(why.to_owned()));
     }
 

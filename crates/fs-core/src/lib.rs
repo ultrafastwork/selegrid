@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod command;
 pub mod edit;
 pub mod fill;
+pub mod filter;
 pub mod find;
 pub mod format;
 pub mod navigation;

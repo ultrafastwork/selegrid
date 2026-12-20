@@ -24,6 +24,8 @@ pub mod dialogs;
 pub mod document;
 pub mod editing;
 pub mod files;
+pub mod filter_menu;
+pub mod filters;
 pub mod find_bar;
 pub mod formatting;
 pub mod grid;
@@ -35,6 +37,7 @@ pub mod sheets;
 pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
+pub mod totals;
 
 use files::Files;
 use fs_core::Workbook;
@@ -265,5 +268,16 @@ fn status_bar(grid: Grid) -> impl IntoElement {
         .border_t(px(1.0))
         .border_color(move || theme().border)
         .bg(move || theme().muted)
-        .child(text(move || SharedString::from(grid.read(|m| m.status()))).text_xs())
+        .gap_2()
+        .child(
+            view()
+                .flex_1()
+                .overflow_hidden()
+                .child(text(move || SharedString::from(grid.read(|m| m.status()))).text_xs()),
+        )
+        .child(
+            text(move || SharedString::from(grid.read(|m| m.totals_text())))
+                .text_xs()
+                .whitespace_nowrap(),
+        )
 }

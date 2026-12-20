@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ironcalc::base::expressions::parser::{Node, stringify::to_english_string};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex, CellReferenceRC};
-use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue};
+use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, Worksheet};
 
 use crate::style::CellLook;
 use crate::{
@@ -151,6 +151,69 @@ pub struct BlockData {
     pub looks: HashMap<u32, CellLook>,
     /// Merged areas, as offsets.
     pub merges: Vec<CellArea>,
+}
+
+/// The rows of `top..=bottom` that may hold cells, in order. A small block
+/// doesn't list every row of the sheet: a filtered sheet has thousands of
+/// them.
+pub(crate) fn rows_between(ws: &Worksheet, top: i32, bottom: i32) -> Vec<i32> {
+    if bottom - top < 10_000 {
+        return (top..=bottom).collect();
+    }
+    let mut rows = ws.sheet_data.rows();
+    rows.retain(|r| (top..=bottom).contains(r));
+    rows
+}
+
+/// What some cells add up to, for the status bar.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Tally {
+    /// Cells that aren't blank.
+    pub filled: u64,
+    pub numbers: u64,
+    pub sum: f64,
+    /// Cells with an error: Excel then shows no sum.
+    pub errors: u64,
+}
+
+impl Tally {
+    fn add(&mut self, cell: &Cell) {
+        let number = match cell {
+            Cell::EmptyCell { .. } => return,
+            Cell::NumberCell { v, .. } => Some(*v),
+            Cell::BooleanCell { .. } | Cell::SharedString { .. } => None,
+            Cell::ErrorCell { .. } => {
+                self.errors += 1;
+                None
+            }
+            Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, .. } => match v {
+                FormulaValue::Number(n) => Some(*n),
+                FormulaValue::Error { ei, .. }
+                    if *ei == ironcalc::base::expressions::token::Error::CIRC =>
+                {
+                    Some(0.0)
+                }
+                FormulaValue::Error { .. } => {
+                    self.errors += 1;
+                    None
+                }
+                _ => None,
+            },
+            Cell::SpillCell { v, .. } => match v {
+                SpillValue::Number(n) => Some(*n),
+                SpillValue::Error(_) => {
+                    self.errors += 1;
+                    None
+                }
+                _ => None,
+            },
+        };
+        self.filled += 1;
+        if let Some(n) = number {
+            self.numbers += 1;
+            self.sum += n;
+        }
+    }
 }
 
 impl Block {
@@ -662,13 +725,23 @@ impl IronCalcEngine {
         area: CellArea,
         for_undo: bool,
     ) -> Result<Block, CalcError> {
+        self.copy_rows_where(sheet, area, for_undo, |_| true)
+    }
+
+    /// As [`IronCalcEngine::copy_cells`], of the rows `wanted` only.
+    pub(crate) fn copy_rows_where(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        for_undo: bool,
+        wanted: impl Fn(u32) -> bool,
+    ) -> Result<Block, CalcError> {
         let (top, left) = coords(area.top, area.left)?;
         let (bottom, right) = coords(area.bottom, area.right)?;
         let ws = self.model.workbook.worksheet(sheet)?;
         let data = &ws.sheet_data;
-        let mut rows = data.rows();
-        rows.retain(|r| (top..=bottom).contains(r));
-        rows.sort_unstable();
+        let mut rows = rows_between(ws, top, bottom);
+        rows.retain(|r| wanted(to_u32(*r)));
         let mut cells = Vec::new();
         let mut formulas: HashMap<i32, Arc<Formula>> = HashMap::new();
         for row in rows {
@@ -736,6 +809,112 @@ impl IronCalcEngine {
         })
     }
 
+    /// The cells of `area` in the rows not in `skip` ((first, last) runs, in
+    /// order): as [`Self::copy_cells`] when those rows lie together, else
+    /// packed under each other with formulas as their values, as Excel
+    /// copies a filtered range.
+    pub(crate) fn copy_rows(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        skip: &[(u32, u32)],
+    ) -> Result<Block, CalcError> {
+        let mut parts: Vec<(u32, u32)> = Vec::new();
+        let mut top = area.top;
+        for &(first, last) in skip {
+            if last < top || first > area.bottom {
+                continue;
+            }
+            if first > top {
+                parts.push((top, first - 1));
+            }
+            top = last + 1;
+        }
+        if top <= area.bottom {
+            parts.push((top, area.bottom));
+        }
+        let part_area = |&(top, bottom): &(u32, u32)| CellArea {
+            top,
+            bottom,
+            ..area
+        };
+        if let [] | [_] = parts.as_slice() {
+            return self.copy_cells(sheet, parts.first().map_or(area, part_area), false);
+        }
+        let mut cells = Vec::new();
+        let mut merges = Vec::new();
+        let mut rows = 0;
+        for part in &parts {
+            let block = self.copy_cells(sheet, part_area(part), false)?;
+            let mut strings = Vec::new();
+            let mut added = HashMap::new();
+            for mut c in block.cells {
+                c.row += rows;
+                let style = c.cell.get_style();
+                match &c.cell {
+                    Cell::CellFormula {
+                        v: FormulaValue::Text(t),
+                        ..
+                    }
+                    | Cell::ArrayFormula {
+                        v: FormulaValue::Text(t),
+                        ..
+                    } => {
+                        c.text = Some(t.clone());
+                        c.cell = Cell::EmptyCell { s: style };
+                    }
+                    Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => {
+                        c.cell = value_cell(&c.cell, style, &mut strings, &mut added)
+                            .unwrap_or(Cell::EmptyCell { s: style });
+                    }
+                    _ => {}
+                }
+                cells.push(c);
+            }
+            merges.extend(block.merges.into_iter().map(|m| CellArea {
+                top: m.top + rows,
+                bottom: m.bottom + rows,
+                ..m
+            }));
+            rows += part.1 - part.0 + 1;
+        }
+        Ok(Block {
+            sheet,
+            area: CellArea {
+                top: area.top,
+                bottom: area.top + rows - 1,
+                ..area
+            },
+            cells,
+            formulas: HashMap::new(),
+            merges,
+        })
+    }
+
+    /// Adds the cells of `area` to `tally`.
+    pub(crate) fn tally_cells(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        tally: &mut Tally,
+    ) -> Result<(), CalcError> {
+        let (top, left) = coords(area.top, area.left)?;
+        let (bottom, right) = coords(area.bottom, area.right)?;
+        let data = &self.model.workbook.worksheet(sheet)?.sheet_data;
+        for row in top..=bottom {
+            if left == right {
+                if let Some(cell) = data.cell(row, left) {
+                    tally.add(&cell);
+                }
+            } else {
+                for (_, cell) in data.cells_in_row_between(row, left, right) {
+                    tally.add(&cell);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The cells of `area` (row, column, the cell's format, whether it
     /// holds something besides a format).
     fn cells_of(
@@ -746,8 +925,7 @@ impl IronCalcEngine {
         let (top, left) = coords(area.top, area.left)?;
         let (bottom, right) = coords(area.bottom, area.right)?;
         let ws = self.model.workbook.worksheet(sheet)?;
-        let mut rows = ws.sheet_data.rows();
-        rows.retain(|r| (top..=bottom).contains(r));
+        let rows = rows_between(ws, top, bottom);
         let mut out = Vec::new();
         for row in rows {
             for (col, cell) in ws.sheet_data.cells_in_row_between(row, left, right) {
@@ -1044,8 +1222,14 @@ impl IronCalcEngine {
     }
     /// Puts a block back where it was copied from, as it was (undo).
     pub(crate) fn restore_cells(&mut self, block: &Block) -> Result<(), CalcError> {
+        self.clear_cells(block.sheet, block.area)?;
+        self.put_back(block)
+    }
+
+    /// As [`IronCalcEngine::restore_cells`], leaving the cells the block
+    /// doesn't hold as they are.
+    pub(crate) fn put_back(&mut self, block: &Block) -> Result<(), CalcError> {
         let sheet = block.sheet;
-        self.clear_cells(sheet, block.area)?;
         let mut texts = Vec::new();
         let mut reuse = HashMap::new();
         for copied in &block.cells {

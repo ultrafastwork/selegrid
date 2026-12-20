@@ -227,12 +227,17 @@ pub(crate) fn collation_key(text: &str, match_case: bool, out: &mut Vec<u8>) {
     }
 }
 
-/// Sorts texts as Excel does (a filter's value list).
+/// Compares two texts as Excel sorts them.
 pub fn compare_texts(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (Vec::new(), Vec::new());
-    collation_key(a, false, &mut x);
-    collation_key(b, false, &mut y);
-    x.cmp(&y)
+    text_key(a).cmp(&text_key(b))
+}
+
+/// Texts whose keys are in order sort as Excel sorts them (a filter's
+/// value list).
+pub fn text_key(text: &str) -> Vec<u8> {
+    let mut key = Vec::new();
+    collation_key(text, false, &mut key);
+    key
 }
 
 /// Builds sort values, each text's key made once.

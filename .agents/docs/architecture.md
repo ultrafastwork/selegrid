@@ -222,6 +222,12 @@ As built in M1:
   (`reorder_rows`), so a formula's relative text moves with it, as in Excel; only references that name a sheet, ranges
   that would leave the sheet and formulas IronCalc can't read get a new text. `fs-core/src/sort.rs` decides what a sort
   takes (region, header, Excel's question) and holds the undoable `Sort` command, made on the worker for big ranges.
+- **AutoFilter**: the engine owns each sheet's `AutoFilter` (read from and written to the file by `fs-calc/src/filter.rs`)
+  and decides which rows are hidden; a hidden row inside a working filter counts as filtered, as in Excel. Edits ask
+  `fs_core::filter::visible_parts` for the blocks that show. A filter can leave 50,000 of them, so anything done per block
+  must cost only that block (`clip::rows_between`), and deleting them is one `LineShift` with many runs.
+- **The filter's list** (`fs-app/src/filter_menu.rs`) is an `overlay()` over the grid; what it shows and asks is
+  `filters.rs` (`FilterChoice`), tested without a window. **Status bar totals** (`totals.rs`) are added up in slices.
 - **Windows of our own** (`fs-app/src/dialogs.rs`): NSH's system dialogs hold only text and buttons on Windows, so the
   Sort window and those after it are `modal()` roots drawn in the app's window. `GridModel::dialog` opens them, their
   OK sends a `DataAction` through the input queue (`fs-app/src/data.rs`).

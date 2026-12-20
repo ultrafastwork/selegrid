@@ -82,6 +82,9 @@ pub struct RibbonState {
     pub merged: bool,
     pub painting: bool,
     pub frozen: bool,
+    /// The sheet has filter buttons, and a column filters.
+    pub filter: bool,
+    pub filtering: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub editing: bool,
@@ -105,6 +108,8 @@ impl Default for RibbonState {
             merged: false,
             painting: false,
             frozen: false,
+            filter: false,
+            filtering: false,
             can_undo: false,
             can_redo: false,
             editing: false,
@@ -188,7 +193,10 @@ impl GridModel {
     pub fn ribbon_state(&self) -> RibbonState {
         let look = self.active_look();
         let active = self.selection.active();
+        let filter = self.workbook.engine().filter(self.sheet);
         RibbonState {
+            filter: filter.is_some(),
+            filtering: filter.is_some_and(|f| f.is_active()),
             size: look.font.size,
             bold: look.font.bold,
             italic: look.font.italic,
@@ -460,7 +468,7 @@ impl GridModel {
     fn clear_all(&mut self) {
         let ranges = self.selection.ranges().to_vec();
         let mut cells = BTreeSet::new();
-        for r in &ranges {
+        for r in &fs_core::filter::visible_parts(&self.workbook, self.sheet, &ranges) {
             let area = fs_calc::CellArea {
                 top: r.top,
                 left: r.left,

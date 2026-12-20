@@ -41,6 +41,12 @@ pub enum Role {
     HeaderText,
     /// Header text of rows and columns the selection touches.
     HeaderTextSelected,
+    /// Row numbers a filter lets through (Excel's blue).
+    HeaderTextFiltered,
+    /// A filter button's face, frame and arrow.
+    Button,
+    ButtonFrame,
+    ButtonMark,
     /// The accent line on selected headers' inner edge.
     HeaderAccent,
     /// The tint over selected cells.
@@ -371,6 +377,33 @@ pub struct SelectionView {
     pub fill_handle: bool,
     /// Where a fill-handle drag would fill (source and target together).
     pub fill_preview: Option<Block>,
+    /// The filter's buttons.
+    pub buttons: Vec<FilterButton>,
+    /// The rows a working filter judges (first, last): their numbers are
+    /// blue.
+    pub filtered: Option<(u32, u32)>,
+}
+
+/// A button in a filter's header cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterButton {
+    pub row: u32,
+    pub col: u32,
+    /// Its column filters (a funnel instead of the arrow).
+    pub active: bool,
+    /// The rows were sorted by it: from the highest (`true`) or lowest.
+    pub sorted: Option<bool>,
+}
+
+/// A filter button's side, in view points.
+pub const FILTER_BUTTON: f64 = 17.0;
+
+/// Where a filter button is in its cell: at the bottom right, as in Excel,
+/// smaller in a cell smaller than it.
+pub fn filter_button_rect(cell: Rect) -> Rect {
+    let w = FILTER_BUTTON.min(cell.w - 1.0).max(0.0);
+    let h = FILTER_BUTTON.min(cell.h - 1.0).max(0.0);
+    Rect::new(cell.right() - 1.0 - w, cell.bottom() - 1.0 - h, w, h)
 }
 
 /// The fill handle's size, in view points.
@@ -794,10 +827,64 @@ fn draw_pane(
     }
     borders.push_into(items);
 
+    draw_buttons(items, pane, selection);
     draw_selection(items, pane, selection);
 
     if pane.clip {
         items.push(Item::PopClip);
+    }
+}
+
+/// The filter buttons in this pane.
+fn draw_buttons(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionView) {
+    for b in &selection.buttons {
+        let line = |lines: &[Line], index| lines.iter().find(|l| l.index == index).copied();
+        let (Some(row), Some(col)) = (line(pane.rows, b.row), line(pane.cols, b.col)) else {
+            continue;
+        };
+        let r = filter_button_rect(Rect::new(col.pos, row.pos, col.size, row.size));
+        if r.w < 6.0 || r.h < 6.0 {
+            continue;
+        }
+        items.push(Item::Fill {
+            rect: r,
+            role: Role::Button,
+        });
+        items.push(Item::Outline {
+            rect: r,
+            role: Role::ButtonFrame,
+            width: 1.0,
+        });
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        // Triangles and funnels out of rows of 1-point lines.
+        let mut bar = |x: f64, y: f64, half: f64| {
+            items.push(Item::Fill {
+                rect: Rect::new(x - half, y, 2.0 * half, 1.0),
+                role: Role::ButtonMark,
+            });
+        };
+        if b.active {
+            let x = if b.sorted.is_some() { cx + 2.0 } else { cx };
+            for (i, half) in [4.5, 3.5, 2.5, 1.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
+                bar(x, cy - 3.0 + i as f64, half);
+            }
+        } else {
+            let x = if b.sorted.is_some() { cx + 2.0 } else { cx };
+            for (i, half) in [3.5, 2.5, 1.5, 0.5].into_iter().enumerate() {
+                bar(x, cy - 1.0 + i as f64, half);
+            }
+        }
+        if let Some(descending) = b.sorted {
+            // A small arrow at the left: up from the lowest, down from the
+            // highest.
+            let x = cx - 5.0;
+            for i in 0..7 {
+                bar(x, cy - 3.0 + f64::from(i), 0.5);
+            }
+            let (tip, wide) = if descending { (3.0, 2.0) } else { (-3.0, -2.0) };
+            bar(x, cy + tip, 0.5);
+            bar(x, cy + wide, 1.5);
+        }
     }
 }
 
@@ -1508,7 +1595,10 @@ fn draw_headers(
                 x: hw / 2.0,
                 y: row.end() - 2.0,
                 align: Align::Center,
-                role: header_text_role(role),
+                role: match selection.filtered {
+                    Some((a, b)) if (a..=b).contains(&row.index) => Role::HeaderTextFiltered,
+                    _ => header_text_role(role),
+                },
                 font: None,
             });
         }

@@ -7,6 +7,7 @@
 
 use fs_calc::{Axis, Engine, SheetColor};
 use fs_core::command::{Batch, Command};
+use fs_core::filter::visible_parts;
 use fs_core::find::{self, FindOptions, LookIn, Search, Searched};
 use fs_core::structure::{
     AddSheet, DeleteSheet, HideLines, HideSheet, MoveSheet, RenameSheet, SetTabColor, ShiftLines,
@@ -98,12 +99,13 @@ const SEARCH_HERE: u64 = 100_000;
 
 /// The labels of structure commands and sorts, whose refusals Excel shows in a
 /// dialog.
-const STRUCTURE_LABELS: [&str; 5] = [
+const STRUCTURE_LABELS: [&str; 6] = [
     "Insert Rows",
     "Insert Columns",
     "Delete Rows",
     "Delete Columns",
     "Sort",
+    "Filter",
 ];
 
 /// Whether a failed command's message goes into a dialog.
@@ -366,8 +368,17 @@ impl GridModel {
 
     pub(crate) fn line_action(&mut self, action: LineAction) {
         self.message = None;
-        let ranges = self.selection.ranges().to_vec();
+        let mut ranges = self.selection.ranges().to_vec();
+        if action == LineAction::Delete(Axis::Rows) {
+            // On a filtered sheet, only the rows that show.
+            ranges = visible_parts(&self.workbook, self.sheet, &ranges);
+        }
         let mut commands: Vec<Box<dyn Command>> = match action {
+            LineAction::Delete(Axis::Rows) => {
+                let blocks = line_blocks(&ranges, Axis::Rows);
+                let command = ShiftLines::delete_rows(&self.workbook, self.sheet, blocks);
+                vec![Box::new(command) as Box<dyn Command>]
+            }
             LineAction::Insert(axis) | LineAction::Delete(axis) => {
                 let insert = matches!(action, LineAction::Insert(_));
                 line_blocks(&ranges, axis)
@@ -571,6 +582,16 @@ impl GridModel {
             Some(r) => r.cell_count(),
             None => find::search_size(self.workbook.engine(), options, self.sheet),
         };
+        self.read_engine_within(size, search, within);
+    }
+
+    /// Reads `size` cells: here when few, else on the worker (input waits,
+    /// as for a recalculation); [`Self::searched`] gets the result.
+    pub(crate) fn read_engine(&mut self, size: u64, search: Search) {
+        self.read_engine_within(size, search, None);
+    }
+
+    fn read_engine_within(&mut self, size: u64, search: Search, within: Option<CellRange>) {
         if size <= SEARCH_HERE {
             let found = search(self.workbook.engine());
             self.searched(found, within);
@@ -602,6 +623,7 @@ impl GridModel {
 
     fn searched(&mut self, found: Searched, within: Option<CellRange>) {
         match found {
+            Searched::Filter(list) => self.filter_listed(list),
             Searched::Next(found) => {
                 self.find_next(&FindOptions::default(), within, false, Some(found));
             }

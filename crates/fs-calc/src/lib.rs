@@ -24,7 +24,7 @@ mod subtotal;
 pub mod xlsx;
 
 pub use clip::column_letters;
-pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
+pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat, Tally};
 pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format};
@@ -547,10 +547,42 @@ pub trait Engine: Send {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
+    /// The cells of the sheet's tables.
+    fn table_areas(&self, _sheet: u32) -> Vec<CellArea> {
+        Vec::new()
+    }
+
+    /// The cells a filter judges: not its header nor a total row.
+    fn filter_data(&self, _sheet: u32) -> Option<CellArea> {
+        None
+    }
+
     /// The rows a filter hides, as (first, last) runs; none while no column
     /// filters.
     fn filtered_rows(&self, _sheet: u32) -> Vec<(u32, u32)> {
         Vec::new()
+    }
+
+    /// The cells of `area` in the rows not in `skip` ((first, last) runs),
+    /// as copying a filtered range takes them: packed, formulas as values
+    /// when those rows don't lie together.
+    fn copy_visible(
+        &self,
+        _sheet: u32,
+        _area: CellArea,
+        _skip: &[(u32, u32)],
+    ) -> Result<Block, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Adds the cells of `area` to `tally` (the status bar's sums).
+    fn tally(&self, _sheet: u32, _area: CellArea, _tally: &mut Tally) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// `value` as a cell with format `style` shows it.
+    fn format_number(&self, _style: u32, value: f64) -> String {
+        value.to_string()
     }
 
     /// The format record a filter by `color` points at (`None`: no fill, or
@@ -1101,12 +1133,20 @@ impl Engine for IronCalcEngine {
     }
 
     fn used_extent(&self, sheet: u32) -> Result<Option<(u32, u32)>, CalcError> {
-        let worksheet = self.model.workbook.worksheet(sheet)?;
-        if worksheet.sheet_data.is_empty() {
-            return Ok(None);
+        // IronCalc's `dimension` walks every cell; a look past the last
+        // column found so far in each row is enough.
+        let data = &self.model.workbook.worksheet(sheet)?.sheet_data;
+        let (mut last_row, mut last_col) = (0, 0);
+        for row in data.rows() {
+            let mut further = data.cells_in_row_between(row, last_col + 1, i32::MAX);
+            if let Some((col, _)) = further.next() {
+                last_col = further.last().map_or(col, |(col, _)| col);
+                last_row = row;
+            } else if data.cells_in_row_between(row, 1, last_col).next().is_some() {
+                last_row = row;
+            }
         }
-        let d = worksheet.dimension();
-        Ok(Some((to_u32(d.max_row), to_u32(d.max_column))))
+        Ok((last_row > 0).then(|| (to_u32(last_row), to_u32(last_col))))
     }
 
     fn custom_row_heights(&self, sheet: u32) -> Result<Vec<(u32, f64)>, CalcError> {
@@ -1243,13 +1283,10 @@ impl Engine for IronCalcEngine {
         use ironcalc::base::types::Cell;
         let (top, left) = coords(range.top, range.left)?;
         let (bottom, right) = coords(range.bottom, range.right)?;
-        let data = &self.model.workbook.worksheet(sheet)?.sheet_data;
+        let ws = self.model.workbook.worksheet(sheet)?;
         let mut cells = Vec::new();
-        for row in data.rows() {
-            if row < top || row > bottom {
-                continue;
-            }
-            for (col, cell) in data.cells_in_row_between(row, left, right) {
+        for row in clip::rows_between(ws, top, bottom) {
+            for (col, cell) in ws.sheet_data.cells_in_row_between(row, left, right) {
                 if !matches!(*cell, Cell::EmptyCell { .. } | Cell::SpillCell { .. }) {
                     cells.push((to_u32(row), to_u32(col)));
                 }
@@ -1478,12 +1515,40 @@ impl Engine for IronCalcEngine {
         self.filter_values(sheet, col)
     }
 
+    fn table_areas(&self, sheet: u32) -> Vec<CellArea> {
+        self.tables_of(sheet)
+    }
+
+    fn filter_data(&self, sheet: u32) -> Option<CellArea> {
+        self.judged(sheet)
+    }
+
     fn filtered_rows(&self, sheet: u32) -> Vec<(u32, u32)> {
         self.filtered_out(sheet)
     }
 
     fn reads_hidden_rows(&self) -> bool {
         self.has_subtotals()
+    }
+
+    fn copy_visible(
+        &self,
+        sheet: u32,
+        area: CellArea,
+        skip: &[(u32, u32)],
+    ) -> Result<Block, CalcError> {
+        self.copy_rows(sheet, area, skip)
+    }
+
+    fn tally(&self, sheet: u32, area: CellArea, tally: &mut Tally) -> Result<(), CalcError> {
+        self.tally_cells(sheet, area, tally)
+    }
+
+    fn format_number(&self, style: u32, value: f64) -> String {
+        let code = self.styles.look(style).number_format_code;
+        style::numfmt::NumberFormat::parse(&code)
+            .format_number(value)
+            .text
     }
 
     fn color_dxf(&mut self, color: Option<u32>, font: bool) -> u32 {

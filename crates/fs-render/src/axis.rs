@@ -89,6 +89,26 @@ impl Axis {
         self.rebuild_prefix_from(at);
     }
 
+    /// As [`Axis::set_size`] for many lines at once, sorted by index: one
+    /// pass, however many there are.
+    pub fn set_sizes(&mut self, sizes: &[(u32, f64)]) {
+        let old = std::mem::take(&mut self.custom);
+        self.custom = Vec::with_capacity(old.len() + sizes.len());
+        let mut old = old.into_iter().peekable();
+        for &(index, size) in sizes {
+            while let Some(line) = old.next_if(|l| l.0 < index) {
+                self.custom.push(line);
+            }
+            old.next_if(|l| l.0 == index);
+            let size = sanitize(size);
+            if index > 0 && index <= self.count && size != self.default_size {
+                self.custom.push((index, size));
+            }
+        }
+        self.custom.extend(old);
+        self.rebuild_prefix_from(0);
+    }
+
     /// Puts line `index` back to the default size.
     pub fn reset_size(&mut self, index: u32) {
         let default = self.default_size;
@@ -131,11 +151,32 @@ impl Axis {
         if self.count == 0 {
             return None;
         }
-        // The last index in 1..=count with start(index) <= offset.
-        let (mut lo, mut hi) = (1u32, self.count);
         if self.start(1) > offset {
             return Some(1);
         }
+        let index = self.last_starting_by(1, offset);
+        if index == 1 || self.size(index) > 0.0 {
+            return Some(index);
+        }
+        // Trailing hidden lines: the shown one before them is the last that
+        // starts before they do.
+        let start = self.start(index);
+        let (mut lo, mut hi) = (1u32, index);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if self.start(mid) < start {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Some(lo)
+    }
+
+    /// The last line from `from` on that starts at or before `offset`
+    /// (`from` when it starts after it).
+    fn last_starting_by(&self, from: u32, offset: f64) -> u32 {
+        let (mut lo, mut hi) = (from, self.count.max(from));
         while lo < hi {
             let mid = lo + (hi - lo).div_ceil(2);
             if self.start(mid) <= offset {
@@ -144,12 +185,21 @@ impl Axis {
                 hi = mid - 1;
             }
         }
-        // Past the end, or on trailing hidden lines: step back to a shown one.
-        let mut index = lo;
-        while index > 1 && self.size(index) == 0.0 {
-            index -= 1;
+        lo
+    }
+
+    /// The first line from `from` on that isn't hidden, however many are
+    /// (a filter may hide a million): `None` when the rest is.
+    pub fn next_shown(&self, from: u32) -> Option<u32> {
+        if from == 0 || from > self.count {
+            return None;
         }
-        Some(index)
+        if self.size(from) > 0.0 {
+            return Some(from);
+        }
+        // Hidden lines start where the shown one after them does.
+        let next = self.last_starting_by(from, self.start(from));
+        (self.size(next) > 0.0).then_some(next)
     }
 }
 
@@ -164,6 +214,46 @@ fn sanitize(size: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_sizes_at_once_are_as_one_by_one() {
+        let mut one = Axis::new(1000, 20.0);
+        for (i, s) in [(3, 30.0), (5, 10.0), (9, 12.0)] {
+            one.set_size(i, s);
+        }
+        let mut all = one.clone();
+        let sizes = [(1, 0.0), (5, 20.0), (6, 0.0), (9, 0.0), (1001, 5.0)];
+        for (i, s) in sizes {
+            one.set_size(i, s);
+        }
+        all.set_sizes(&sizes);
+        assert_eq!(all, one);
+        assert_eq!(
+            all.custom_sizes(),
+            [(1, 0.0), (3, 30.0), (6, 0.0), (9, 0.0)]
+        );
+    }
+
+    #[test]
+    fn long_hidden_runs_are_jumped() {
+        let mut axis = Axis::new(1000, 20.0);
+        let hidden: Vec<(u32, f64)> = (1..=1000)
+            .filter(|i| !matches!(i, 5 | 6 | 700))
+            .map(|i| (i, 0.0))
+            .collect();
+        axis.set_sizes(&hidden);
+        assert_eq!(axis.next_shown(1), Some(5));
+        assert_eq!(axis.next_shown(5), Some(5));
+        assert_eq!(axis.next_shown(7), Some(700));
+        assert_eq!(axis.next_shown(701), None);
+        assert_eq!(axis.next_shown(1001), None);
+        assert_eq!(axis.index_at(0.0), Some(5));
+        assert_eq!(axis.index_at(25.0), Some(6));
+        assert_eq!(axis.index_at(40.0), Some(700));
+        assert_eq!(axis.index_at(500.0), Some(700));
+        axis.set_sizes(&[(5, 0.0), (6, 0.0), (700, 0.0)]);
+        assert_eq!(axis.index_at(0.0), Some(1));
+    }
 
     #[test]
     fn default_offsets() {

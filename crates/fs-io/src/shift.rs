@@ -404,7 +404,7 @@ fn anchor_line(p0: u32, shift: &LineShift) -> u32 {
     match shift.line(p0 + 1) {
         Some(p) => p - 1,
         None if shift.insert => shift.axis.max() - 1,
-        None => shift.at - 1,
+        None => shift.closed_at(p0 + 1) - 1,
     }
 }
 

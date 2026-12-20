@@ -23,6 +23,7 @@ use fs_render::scene::{
 };
 
 use crate::clipboard::{ClipTask, CopyMode};
+use crate::filters::FilterChoice;
 use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
 use crate::sheets::{SheetTab, SheetView, tabs_of};
@@ -347,6 +348,10 @@ pub struct GridModel {
     pub alerts: VecDeque<Alert>,
     /// A window of ours for the view to open.
     pub dialog: Option<Dialog>,
+    /// The selection's totals, for the status bar.
+    pub(crate) totals: Option<crate::totals::Totals>,
+    /// A filter's list for the view to open.
+    pub filter_menu: Option<FilterChoice>,
     /// The file behind the workbook.
     pub doc: Document,
     /// The export the engine is out doing, if any.
@@ -433,6 +438,8 @@ impl GridModel {
             frozen_content: String::new(),
             alerts: VecDeque::new(),
             dialog: None,
+            totals: None,
+            filter_menu: None,
             doc: Document::new_book(),
             exporting: None,
             file_task: None,
@@ -518,6 +525,8 @@ impl GridModel {
                 bottom: r.bottom,
                 right: r.right,
             }),
+            buttons: self.filter_buttons(),
+            filtered: self.filtered_span(),
         }
     }
 
@@ -608,6 +617,7 @@ impl GridModel {
 
     /// Reads the sheet's sizes and frozen panes again (after a command).
     pub(crate) fn reload_layout(&mut self) {
+        self.recount();
         self.sync_sheets();
         self.layout = layout_of(self.workbook.engine(), self.sheet);
         self.viewport = self.layout.clamp_scroll(self.viewport);
@@ -659,6 +669,7 @@ impl GridModel {
             (_, "Delete Rows" | "Delete Columns" | "Delete Sheet") => "Deleting...",
             (_, "Replace") => "Replacing...",
             (_, "Sort") => "Sorting...",
+            (_, "Filter") => "Filtering...",
             _ => "Pasting...",
         });
         self.freeze_view();
@@ -681,6 +692,9 @@ impl GridModel {
         let label = done.command.label();
         let kind = done.kind;
         match self.history.finish(done) {
+            Ok(()) if kind == EditKind::Run && label == "Filter" => {
+                self.message = self.records_found();
+            }
             Ok(()) => self.message = None,
             Err(err) if kind == EditKind::Run && crate::sheets::is_structure(label) => {
                 self.alerts.push_back(Alert::Refused(err.to_string()));
@@ -787,6 +801,10 @@ impl GridModel {
         self.message = None;
         if self.on_fill_handle(x, y) {
             self.press_fill_handle(clicks, mods);
+            return;
+        }
+        if let Some(col) = self.filter_button_hit(x, y) {
+            self.filter_action(crate::filters::FilterAction::Open(Some(col)));
             return;
         }
         let vp = self.fitted_viewport();
@@ -1581,15 +1599,16 @@ pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
         column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS),
     );
     // Heights Excel fitted to the text first; the user's own win.
-    for (row, pt) in engine.auto_row_heights(sheet) {
-        layout.rows.set_size(row, row_pt_to_points(pt));
-    }
+    let points = |rows: Vec<(u32, f64)>| -> Vec<(u32, f64)> {
+        rows.into_iter()
+            .map(|(row, pt)| (row, row_pt_to_points(pt)))
+            .collect()
+    };
+    let mut fitted = points(engine.auto_row_heights(sheet));
+    fitted.sort_by_key(|&(row, _)| row);
+    layout.rows.set_sizes(&fitted);
     match engine.custom_row_heights(sheet) {
-        Ok(rows) => {
-            for (row, pt) in rows {
-                layout.rows.set_size(row, row_pt_to_points(pt));
-            }
-        }
+        Ok(rows) => layout.rows.set_sizes(&points(rows)),
         Err(err) => log::error!("could not read row heights: {err}"),
     }
     match engine.custom_column_widths(sheet) {

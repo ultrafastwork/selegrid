@@ -23,6 +23,10 @@ fn adaptive(role: Role) -> AdaptiveColor {
         Role::HeaderLine => AdaptiveColor::rgb(0xd4d4d4, 0x454545),
         Role::HeaderText => AdaptiveColor::rgb(0x444444, 0xbdbdbd),
         Role::HeaderTextSelected => AdaptiveColor::rgb(0x0e5c2f, 0xa8e4bf),
+        Role::HeaderTextFiltered => AdaptiveColor::rgb(0x1f5fbf, 0x82b4ff),
+        Role::Button => AdaptiveColor::rgb(0xf6f6f6, 0x333333),
+        Role::ButtonFrame => AdaptiveColor::rgb(0xababab, 0x6a6a6a),
+        Role::ButtonMark => AdaptiveColor::rgb(0x444444, 0xd0d0d0),
         Role::HeaderAccent | Role::SelectionBorder | Role::ResizeGuide => {
             AdaptiveColor::rgb(0x217346, 0x5dbb82)
         }

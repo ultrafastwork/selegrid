@@ -5,7 +5,9 @@
 # Usage: ./scripts/excel-structure.ps1 original.xlsx out-folder edit [edit ...]
 #   edits as structure_edits takes them: 'insert-rows|Sheet1|5|2',
 #   'delete-cols|Data|3|1', 'add-sheet|1', 'delete-sheet|Old', 'rename|A|B',
-#   'move|Data|0', 'hide-rows|Sheet1|4|6', 'sort|Sheet1|A2:F90|B,D-[|case]'
+#   'move|Data|0', 'hide-rows|Sheet1|4|6', 'sort|Sheet1|A2:F90|B,D-[|case]',
+#   'filter|Sheet1|A1:F90|2|>=5&<9' (or '=a*', 'values:a;b', 'top:10', 'above')
+# Filtered sheets are also compared by which rows Excel shows of each file.
 param(
     [Parameter(Mandatory)][string]$Original,
     [Parameter(Mandatory)][string]$OutFolder,
@@ -60,6 +62,19 @@ try {
                 $ws.Sort.MatchCase = ($p.Count -gt 4 -and $p[4] -eq 'case')
                 $ws.Sort.Apply()
             }
+            'filter' {
+                $ws = $wb.Worksheets.Item($p[1]); $range = $ws.Range($p[2]); $field = [int]$p[3]; $what = $p[4]
+                if ($ws.AutoFilterMode -and $ws.AutoFilter.Range.Address() -ne $range.Address()) { $ws.AutoFilterMode = $false }
+                $none = [Type]::Missing
+                if ($what -eq 'above') { [void]$range.AutoFilter($field, 33, 11, $none, $true) }
+                elseif ($what.StartsWith('top:')) { [void]$range.AutoFilter($field, $what.Substring(4), 3, $none, $true) }
+                elseif ($what.StartsWith('values:')) { [void]$range.AutoFilter($field, [string[]]$what.Substring(7).Split(';'), 7, $none, $true) }
+                else {
+                    $tests = $what.Split('&')
+                    if ($tests.Count -gt 1) { [void]$range.AutoFilter($field, $tests[0], 1, $tests[1], $true) }
+                    else { [void]$range.AutoFilter($field, $tests[0], 1, $none, $true) }
+                }
+            }
             default { throw "unknown edit $edit" }
         }
         Write-Host "Excel: $edit"
@@ -76,6 +91,33 @@ cargo build -q -p fs-core --example structure_edits
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 & (Join-Path $target 'debug\examples\structure_edits.exe') $source $byUs @Edits
 if ($LASTEXITCODE -ne 0) { throw 'structure_edits failed' }
+
+if ($Edits -like 'filter|*') {
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    try {
+        $shown = foreach ($file in $byExcel, $byUs) {
+            $wb = $excel.Workbooks.Open($file, 0, $true)
+            $lines = foreach ($ws in $wb.Worksheets) {
+                if (-not $ws.AutoFilterMode) { continue }
+                $areas = @($ws.AutoFilter.Range.Columns(1).SpecialCells(12).Areas | ForEach-Object { $_.Address($false, $false) })
+                "$($ws.Name) $($ws.AutoFilter.Range.Address($false, $false)) mode $($ws.FilterMode): $($areas -join ',')"
+            }
+            $lines -join "`n"
+            $wb.Close($false)
+        }
+    } finally {
+        $excel.Quit()
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+    }
+    if ($shown[0] -cne $shown[1]) {
+        $cut = { param($s) if ($s.Length -gt 600) { $s.Substring(0, 600) + '...' } else { $s } }
+        Write-Host "Rows shown differ.`nExcel: $(& $cut $shown[0])`nOurs: $(& $cut $shown[1])"
+        throw 'the filters differ'
+    }
+    Write-Host "The same rows show ($($shown[0].Split(',').Count) blocks)."
+}
 
 & (Join-Path $PSScriptRoot 'excel-check.ps1') $byUs
 & (Join-Path $PSScriptRoot 'excel-compare.ps1') $byExcel $byUs

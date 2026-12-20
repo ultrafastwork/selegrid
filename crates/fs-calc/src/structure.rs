@@ -50,14 +50,33 @@ impl Axis {
     }
 }
 
-/// Lines inserted into a sheet, or deleted from it.
+/// One block of lines of a change to several.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Run {
+    first: u32,
+    last: u32,
+    /// How many lines the blocks before it hold.
+    before: u32,
+}
+
+impl Run {
+    /// The lines of it and of the blocks before it.
+    fn through(&self) -> u32 {
+        self.before + (self.last - self.first + 1)
+    }
+}
+
+/// Lines inserted into a sheet, or deleted from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineShift {
     pub axis: Axis,
     /// The first line inserted or deleted.
     pub at: u32,
     pub count: u32,
     pub insert: bool,
+    /// Several separate blocks deleted at once (the rows a filter shows),
+    /// or put back by undo: sorted, apart from each other.
+    runs: Option<Arc<[Run]>>,
 }
 
 impl LineShift {
@@ -68,6 +87,7 @@ impl LineShift {
             at,
             count,
             insert: true,
+            runs: None,
         }
     }
 
@@ -78,20 +98,78 @@ impl LineShift {
             at,
             count,
             insert: false,
+            runs: None,
         }
+    }
+
+    /// The rows of every block (first, last) deleted at once: one pass over
+    /// the sheet, however many blocks there are.
+    pub fn delete_rows(mut blocks: Vec<(u32, u32)>) -> Self {
+        blocks.sort_unstable();
+        let mut runs: Vec<Run> = Vec::with_capacity(blocks.len());
+        for (first, last) in blocks {
+            let last = last.max(first);
+            match runs.last_mut() {
+                Some(run) if first <= run.last.saturating_add(1) => run.last = run.last.max(last),
+                before => {
+                    let before = before.map_or(0, |r| r.through());
+                    runs.push(Run {
+                        first,
+                        last,
+                        before,
+                    });
+                }
+            }
+        }
+        let at = runs.first().map_or(0, |r| r.first);
+        let count = runs.last().map_or(0, Run::through);
+        Self {
+            runs: (runs.len() > 1).then(|| runs.into()),
+            ..Self::delete(Axis::Rows, at, count)
+        }
+    }
+
+    /// The deleted block that line `p` is in or after, if any.
+    fn run_at(runs: &[Run], p: u32) -> Option<&Run> {
+        runs[..runs.partition_point(|r| r.first <= p)].last()
+    }
+
+    /// Where the lines after the deleted line `p` start now: what stood on
+    /// it goes there.
+    pub fn closed_at(&self, p: u32) -> u32 {
+        match self.runs.as_deref().and_then(|runs| Self::run_at(runs, p)) {
+            Some(run) => run.first - run.before,
+            None => self.at,
+        }
+    }
+
+    /// Whether some of the lines `first..=last` are deleted, but not all.
+    fn deletes_part(&self, first: u32, last: u32) -> bool {
+        let Some(runs) = self.runs.as_deref() else {
+            let overlaps = first <= self.last() && last >= self.at;
+            let inside = first >= self.at && last <= self.last();
+            return overlaps && !inside;
+        };
+        let gone_by =
+            |p: u32| Self::run_at(runs, p).map_or(0, |r| r.before + (p.min(r.last) - r.first + 1));
+        let gone = gone_by(last) - first.checked_sub(1).map_or(0, gone_by);
+        gone > 0 && gone <= last - first
     }
 
     /// The change that takes this one back.
     pub fn inverse(&self) -> Self {
         Self {
             insert: !self.insert,
-            ..*self
+            ..self.clone()
         }
     }
 
     /// The last line inserted or deleted.
     pub fn last(&self) -> u32 {
-        self.at + self.count - 1
+        match self.runs.as_deref().and_then(<[Run]>::last) {
+            Some(run) => run.last,
+            None => self.at + self.count - 1,
+        }
     }
 
     /// Where line `p` goes: `None` when it is deleted or pushed off the
@@ -99,6 +177,16 @@ impl LineShift {
     pub fn line(&self, p: u32) -> Option<u32> {
         if p < self.at {
             return Some(p);
+        }
+        if let Some(runs) = &self.runs {
+            if self.insert {
+                // Undo: the blocks open up again where they were.
+                let open = runs.partition_point(|r| r.first - r.before <= p);
+                let by = runs[..open].last().map_or(0, Run::through);
+                return p.checked_add(by).filter(|&q| q <= self.axis.max());
+            }
+            let run = Self::run_at(runs, p)?;
+            return (p > run.last).then(|| p - run.through());
         }
         if self.insert {
             let moved = u64::from(p) + u64::from(self.count);
@@ -120,6 +208,16 @@ impl LineShift {
         let max = self.axis.max();
         if first <= 1 && last >= max {
             return Some((first, last));
+        }
+        if self.runs.is_some() {
+            if self.insert {
+                return Some((self.line(first)?, self.line(last).unwrap_or(max)));
+            }
+            let f = self.line(first).unwrap_or_else(|| self.closed_at(first));
+            let l = self
+                .line(last)
+                .unwrap_or_else(|| self.closed_at(last).saturating_sub(1));
+            return (f <= l).then_some((f, l));
         }
         if self.insert {
             let f = self.line(first)?;
@@ -731,6 +829,19 @@ impl IronCalcEngine {
         u32::try_from(self.model.workbook.worksheets.len()).unwrap_or(u32::MAX)
     }
 
+    /// The cells of the tables on `sheet`.
+    pub(crate) fn tables_of(&self, sheet: u32) -> Vec<CellArea> {
+        let names = self.sheet_names_list();
+        let Some(name) = names.get(sheet as usize) else {
+            return Vec::new();
+        };
+        let tables = self.model.workbook.tables.values();
+        tables
+            .filter(|t| t.sheet_name.eq_ignore_ascii_case(name))
+            .filter_map(|t| table_area(&t.reference))
+            .collect()
+    }
+
     /// Parses every formula and name again for the sheets as they are now
     /// (their places in the workbook changed, or names or tables did),
     /// keeping the cells' values: no recalculation.
@@ -791,9 +902,7 @@ impl IronCalcEngine {
             let broken = if shift.insert {
                 first < shift.at && shift.at <= last
             } else {
-                let overlaps = first <= shift.last() && last >= shift.at;
-                let inside = first >= shift.at && last <= shift.last();
-                overlaps && !inside
+                shift.deletes_part(first, last)
             };
             if broken {
                 return Err(CalcError(ARRAY_PART.to_owned()));
@@ -1035,14 +1144,18 @@ impl IronCalcEngine {
         let deleted = if shift.insert {
             None
         } else {
-            Some(self.copy_cells(sheet, shift.area(), true)?)
+            let gone = |line: u32| shift.line(line).is_none();
+            Some(match shift.axis {
+                Axis::Rows => self.copy_rows_where(sheet, shift.area(), true, gone)?,
+                Axis::Cols => self.copy_cells(sheet, shift.area(), true)?,
+            })
         };
         let plan = self.plan_rewrites(sheet, &shift, &names);
         let ws = self.model.workbook.worksheet(sheet)?;
         let sheet_id = ws.sheet_id;
         let mut undo = LinesUndo {
             sheet,
-            shift,
+            shift: shift.clone(),
             deleted,
             rewritten: plan
                 .iter()
@@ -1082,7 +1195,7 @@ impl IronCalcEngine {
         self.changes.push(SheetChange::Lines {
             sheet_id,
             name: target_name,
-            shift,
+            shift: shift.clone(),
             table_columns,
         });
         if names_before != self.model.workbook.defined_names
@@ -1175,7 +1288,8 @@ impl IronCalcEngine {
         self.model.workbook.defined_names = names;
         self.model.workbook.tables = tables;
         if let Some(block) = &deleted {
-            self.restore_cells(block)?;
+            // The lines just opened up: there is nothing to clear.
+            self.put_back(block)?;
         }
         let names = self.sheet_names_list();
         self.shift_edits(sheet, &back, &names);
@@ -2369,6 +2483,61 @@ mod engine_tests {
     }
 
     #[test]
+    fn table_references_give_their_cells() {
+        let area = table_area("B2:D20");
+        let cells = area.map(|a| (a.top, a.left, a.bottom, a.right));
+        assert_eq!(cells, Some((2, 2, 20, 4)));
+        assert!(engine().tables_of(0).is_empty());
+    }
+
+    #[test]
+    fn many_blocks_of_rows_delete_at_once() {
+        let build = || {
+            let mut e = engine();
+            for r in 1..=30 {
+                set(&mut e, 0, r, 1, &r.to_string());
+                set(&mut e, 0, r, 2, &format!("=A{r}*2+A$12"));
+            }
+            set(&mut e, 0, 3, 4, "=SUM(A4:A20)");
+            set(&mut e, 0, 5, 4, "=A6+A21");
+            set(&mut e, 0, 22, 4, "=SUM(A9:A10)");
+            ok(Engine::set_row_height(&mut e, 0, 8, 40.0));
+            ok(Engine::set_row_height(&mut e, 0, 21, 50.0));
+            e.evaluate();
+            e
+        };
+        let state = |e: &IronCalcEngine| {
+            let cells: Vec<String> = (1..=32)
+                .flat_map(|r| (1..=4).map(move |c| (r, c)))
+                .map(|(r, c)| format!("{} {}", content(e, 0, r, c), shown(e, 0, r, c)))
+                .collect();
+            (cells, e.custom_row_heights(0))
+        };
+        let blocks = vec![(6, 6), (8, 10), (12, 13), (20, 20)];
+        let (mut one, mut all) = (build(), build());
+        let before = state(&all);
+        for (a, b) in blocks.iter().rev() {
+            ok(Engine::shift_lines(
+                &mut one,
+                0,
+                LineShift::delete(Axis::Rows, *a, b - a + 1),
+            ));
+        }
+        let undo = ok(Engine::shift_lines(
+            &mut all,
+            0,
+            LineShift::delete_rows(blocks),
+        ));
+        one.evaluate();
+        all.evaluate();
+        assert_eq!(state(&all), state(&one));
+        assert_eq!(content(&all, 0, 3, 4), "=SUM(A4:A13)");
+        ok(Engine::unshift_lines(&mut all, undo));
+        all.evaluate();
+        assert_eq!(state(&all), before);
+    }
+
+    #[test]
     fn refuses_what_excel_refuses() {
         let mut e = engine();
         set(&mut e, 0, MAX_ROWS, 1, "last");
@@ -2519,6 +2688,41 @@ mod tests {
         assert_eq!(d.span(4, 5), None);
         assert_eq!(d.span(4, 7), Some((4, 5)));
         assert_eq!(d.span(1, 4), Some((1, 3)));
+    }
+
+    #[test]
+    fn many_blocks_at_once_are_as_one_by_one() {
+        let blocks = [(3, 3), (5, 8), (9, 9), (15, 20), (30, 31)];
+        let all = LineShift::delete_rows(blocks.to_vec());
+        assert_eq!((all.at, all.count, all.last()), (3, 14, 31));
+        // From the last block up, as separate deletions.
+        let one_by_one: Vec<LineShift> = blocks
+            .iter()
+            .rev()
+            .map(|(a, b)| rows_out(*a, b - a + 1))
+            .collect();
+        for p in 1..40 {
+            let mut at = Some(p);
+            for s in &one_by_one {
+                at = at.and_then(|p| s.line(p));
+            }
+            assert_eq!(all.line(p), at, "line {p}");
+            if let Some(now) = at {
+                assert_eq!(all.inverse().line(now), Some(p), "back to {p}");
+            }
+            for q in p..40 {
+                let mut span = Some((p, q));
+                for s in &one_by_one {
+                    span = span.and_then(|(a, b)| s.span(a, b));
+                }
+                assert_eq!(all.span(p, q), span, "{p}..{q}");
+                let gone = (p..=q).filter(|p| all.line(*p).is_none()).count();
+                let part = gone > 0 && gone < (p..=q).count();
+                assert_eq!(all.deletes_part(p, q), part, "{p}..{q}");
+            }
+        }
+        assert_eq!(all.closed_at(17), 9);
+        assert_eq!(LineShift::delete_rows(vec![(4, 4), (5, 5)]), rows_out(4, 2));
     }
 
     #[test]

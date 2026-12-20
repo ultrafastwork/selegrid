@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use fs_calc::style::FormatChange;
 use fs_calc::{CellArea, ForeignBlock};
 use fs_core::clipboard::PasteRefused;
+use fs_core::filter::visible_parts;
 use fs_core::format::{FormatCells, Formatting, MergeKind};
 
 use crate::clipboard::PasteSpecial;
@@ -523,6 +524,7 @@ impl GridModel {
     /// A worker thread finished the recalculation: puts the engine back
     /// and replays the input that waited.
     pub fn finish_recalc(&mut self, done: RecalcDone) {
+        self.recount();
         let mut outcome = self.workbook.finish_recalc(done);
         self.recalc_measured = true;
         self.calc_since = None;
@@ -785,7 +787,8 @@ impl GridModel {
     /// Ctrl+Enter: `input`, written for `from`, in every selected cell,
     /// its relative references shifted for each.
     fn fill(&mut self, from: CellRef, input: &str) {
-        let total: u64 = self.selection.ranges().iter().map(|r| r.cell_count()).sum();
+        let ranges = visible_parts(&self.workbook, self.sheet, self.selection.ranges());
+        let total: u64 = ranges.iter().map(|r| r.cell_count()).sum();
         if total > MAX_FILL_CELLS {
             self.message = Some(format!(
                 "Ctrl+Enter fills at most {MAX_FILL_CELLS} cells; only {from} was filled."
@@ -801,7 +804,7 @@ impl GridModel {
         // Blocks may overlap: each cell once.
         let mut seen = HashSet::new();
         let mut cells = Vec::new();
-        for r in self.selection.ranges() {
+        for r in &ranges {
             for row in r.top..=r.bottom {
                 for col in r.left..=r.right {
                     if seen.insert((row, col)) {
@@ -855,7 +858,7 @@ impl GridModel {
     pub(crate) fn clear_contents(&mut self) {
         let mut seen = HashSet::new();
         let mut cells = Vec::new();
-        for r in self.selection.ranges() {
+        for r in visible_parts(&self.workbook, self.sheet, self.selection.ranges()) {
             let area = CellArea {
                 top: r.top,
                 left: r.left,

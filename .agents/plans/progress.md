@@ -3,8 +3,8 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M8 — Data tools: in progress. Order: sort (done), filter, conditional formatting, validation; each piece is committed
-when it works. M7 is done; its lines that need a person are unticked in `onscreen-checks.md`.
+M8 — Data tools: in progress. Order: sort (done), filter (done), conditional formatting, validation; each piece is
+committed when it works. M7 is done; its lines that need a person are unticked in `onscreen-checks.md`.
 
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
@@ -19,6 +19,17 @@ when it works. M7 is done; its lines that need a person are unticked in `onscree
   `cargo test -p fs-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
 - **Fixed on the way**: formulas linking to another workbook, which IronCalc can't read, kept their references when
   copied, filled or sorted; they shift now, as in Excel.
+- **AutoFilter (done)**: header buttons with Excel's list (sort, sort and filter by color, text / number / date
+  filters, search, values with years and months), Custom AutoFilter and Top 10 windows, Ctrl+Shift+L, Ctrl+Alt+L,
+  Alt+Down, Clear and Reapply (Data tab, Home > Sort & Filter, right-click). Copy, Ctrl+Enter, fill, Delete, formatting,
+  Clear and deleting rows act on the rows that show; `SUBTOTAL` follows them; the status bar shows Average, Count and Sum
+  of them. Filters in files work and save again (criteria we can't apply stay as they were).
+  `fs-calc/src/filter.rs`, `fs-core/src/filter.rs`, `fs-app/src/filters.rs`, `filter_menu.rs`, `totals.rs`.
+- **Filter checked**: `excel-structure.ps1` takes `filter|Sheet|A1:F90|2|>=5`; 5 filters on copies of 3 real workbooks show
+  the same rows and hold the same cells as Excel's. Not checked on screen yet.
+- **Filter speed**: 1,000,000 rows filter in 0.2 to 1.5 s on the worker. Measuring found and fixed: 124 ms frames over
+  long hidden runs (now 0.6 ms), 243 s to copy 50,000 separate rows (now 0.04 s), deleting the rows that show taking
+  minutes (one pass now, 2.5 s on the worker), 16 s to list a million different texts (now 2.5 s).
 ## M7 — Ribbon and menus (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
 - **The ribbon** (`fs-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own
@@ -357,6 +368,11 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M8) A table's own filter can't be changed or added here: it stays in the file, and Filter on a table says so.
+- (M8) The filter list is used with the mouse: only its search box, Enter and Escape answer the keyboard.
+- (M8) Formatting a whole column of a filtered sheet also formats the blank cells of hidden rows (Excel leaves them).
+- (M8) Turning a filter on pauses the window about 0.1 s on a 1,000,000-row sheet, 0.3 s right after an edit (finding
+  where the data ends); filtering itself runs on the worker.
 - (M7) Font and Font Size are menus with a "More..." prompt, not boxes to type in as Excel's are.
 - (M7) Prompts (row height, column width, font size, number format code) are a strip under the ribbon, not dialogs:
   NSH's dialogs still draw no text field on Windows.
@@ -590,6 +606,10 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | Ctrl+C of 1,000,000 cells / of a whole column, UI thread (target < 200 ms) | 93 / 39 ms |
 | 2026-12-20 | Insert a row in 1,000,000 rows: UI thread / worker | 4.0 ms / 0.85 s |
 | 2026-12-20 | 50 MB file: open (target < 5 s) / peak memory / input waits while saving (target < 1 s) / writing after | 1.57 s / 1.03× / 0.34 s / 1.21 s |
+| 2026-12-20 | 1,000,000 rows x 10: list of a column's values / of a million different texts (worker) | 2.2 s / 2.5 s |
+| 2026-12-20 | 100,000 rows, every other one filtered out (sheet of 1,000,000): filter, worker / longest on the UI thread / frame | 1.4 s / 22 ms / 0.6 ms |
+| 2026-12-20 | Same: copy / clear / bold 50,000 separate rows, longest on the UI thread | 42 / 63 / 53 ms |
+| 2026-12-20 | Same: delete 1,000 separate rows / undo (worker) | 2.5 s / 1.8 s |
 
 ## Decisions made without the owner
 

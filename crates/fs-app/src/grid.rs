@@ -16,6 +16,7 @@ use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
 use crate::data::{DataAction, Dialog};
 use crate::document::{FileTask, WriteTarget};
+use crate::filters::{FilterAction, FilterChoice};
 use crate::system_clipboard;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::ScrollbarSetting;
@@ -104,6 +105,10 @@ pub struct Grid {
     hooks: Stored<Option<Hooks>>,
     /// The window of ours open over the grid, if any.
     pub dialog: Signal<Option<Dialog>>,
+    /// The open list of a filter's button, if any.
+    pub filter_menu: Signal<Option<FilterChoice>>,
+    /// Adds up a big selection for the status bar, slice by slice.
+    totals: Stored<Option<Spawned<()>>>,
     /// The canvas takes every key (key tips or the File page show).
     all_keys: Signal<bool>,
     /// The owner the grid was made under. Tasks start under it: an input
@@ -148,6 +153,9 @@ fn captured_keys() -> KeyCapture {
         "ctrl+d",
         "ctrl+r",
         "ctrl+alt+v",
+        "ctrl+alt+l",
+        "ctrl+shift+l",
+        "alt+down",
     ] {
         names.push(key.to_owned());
     }
@@ -174,6 +182,10 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
     let plain = !m.ctrl && !m.alt;
     match e.key.as_ref() {
         "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
+        // Alt+Down opens the list of the active cell's filter button.
+        "ArrowDown" if m.alt && !m.ctrl && !m.shift => {
+            Some(Input::Data(DataAction::Filter(FilterAction::Open(None))))
+        }
         "ArrowDown" => nav(NavKey::Arrow(Direction::Down)),
         "ArrowLeft" => nav(NavKey::Arrow(Direction::Left)),
         "ArrowRight" => nav(NavKey::Arrow(Direction::Right)),
@@ -199,6 +211,9 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
         "Delete" if plain && !m.shift => key(GridKey::Delete),
         "Backspace" if plain && !m.shift => key(GridKey::Backspace),
         "Escape" if plain && !m.shift => key(GridKey::Escape),
+        _ if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyL" => {
+            Some(Input::Data(DataAction::Filter(FilterAction::Reapply)))
+        }
         _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
             // By the physical key, as Excel does on other layouts.
             "KeyA" => key(GridKey::SelectAll),
@@ -230,6 +245,7 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
                 "Digit6" => '^',
                 "Digit7" => return format(FormatAction::Borders(BorderPreset::Outside)),
                 "Minus" => return format(FormatAction::Borders(BorderPreset::None)),
+                "KeyL" => return Some(Input::Data(DataAction::Filter(FilterAction::Toggle))),
                 _ => return None,
             };
             let code = shortcut_code(c)?;
@@ -365,6 +381,8 @@ impl Grid {
             ribbon_key: stored(None),
             hooks: stored(None),
             dialog: signal(None),
+            filter_menu: signal(None),
+            totals: stored(None),
             all_keys: signal(false),
             owner: Owner::current(),
         }
@@ -402,6 +420,29 @@ impl Grid {
             closed();
         });
         self.menu.replace(Some(task));
+    }
+
+    /// Closes the open list of a filter's button.
+    pub fn close_filter(self) {
+        self.filter_menu.set(None);
+        self.refocus();
+    }
+
+    /// Adds up the selection for the status bar: a slice now, the rest in
+    /// slices between other work.
+    fn count_totals(self) {
+        self.totals.replace(None);
+        if self.model.with(|m| m.count_selection()) {
+            let next = self.owner.run(|| {
+                set_timeout(std::time::Duration::from_millis(1), move || {
+                    self.count_totals();
+                    if self.totals.with(|t| t.is_none()) {
+                        self.revision.update(|r| *r = r.wrapping_add(1));
+                    }
+                })
+            });
+            self.totals.replace(Some(next));
+        }
     }
 
     /// Closes the window of ours that is open.
@@ -704,6 +745,10 @@ impl Grid {
         if let Some(dialog) = self.model.with(|m| m.dialog.take()) {
             self.dialog.set(Some(dialog));
         }
+        if let Some(list) = self.model.with(|m| m.filter_menu.take()) {
+            self.filter_menu.set(Some(list));
+        }
+        self.count_totals();
         self.march_ants();
         self.refresh_ribbon();
         let (shown, in_bar, push, range) = self.model.with(|m| match &m.editor {
@@ -922,6 +967,7 @@ impl Grid {
         // binding only fires while no text box has the keyboard).
         on_key_char(KeyOptions::default(), move |text| {
             if grid.dialog.with_untracked(|d| d.is_some())
+                || grid.filter_menu.with_untracked(|d| d.is_some())
                 || grid.hooks().is_some_and(|h| (h.character)())
             {
                 return;
@@ -938,6 +984,7 @@ impl Grid {
             .overflow_hidden()
             .child(grid.canvas())
             .child(grid.cell_editor())
+            .child(crate::filter_menu::filter_menu(grid))
             .child(when(editing, move || grid.edit_keys()))
     }
 
@@ -1306,12 +1353,29 @@ impl Grid {
                     MenuItem::new("Clear Contents")
                         .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
                     MenuItem::separator(),
+                    MenuItem::submenu("Filter", grid.filter_items()),
                     MenuItem::submenu("Sort", grid.sort_items()),
                 ]);
             }
             ContextKind::Nothing => return,
         }
         self.show_menu(items);
+    }
+
+    /// The right-click menu's Filter.
+    fn filter_items(self) -> Vec<MenuItem> {
+        let grid = self;
+        let (on, working) = self.ribbon.with_untracked(|s| (s.filter, s.filtering));
+        let item = move |label: &'static str, enabled: bool, action: FilterAction| {
+            MenuItem::new(label).disabled(!enabled).on_select(move || {
+                grid.send(Input::Data(DataAction::Filter(action.clone())));
+            })
+        };
+        vec![
+            item("Filter\tCtrl+Shift+L", true, FilterAction::Toggle).checked(on),
+            item("Clear", working, FilterAction::Clear),
+            item("Reapply\tCtrl+Alt+L", working, FilterAction::Reapply),
+        ]
     }
 
     /// The right-click menu's Sort.

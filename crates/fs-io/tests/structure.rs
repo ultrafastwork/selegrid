@@ -281,6 +281,78 @@ fn a_deleted_sheet_takes_its_parts() {
 /// parentheses), on their own sheet and on others pointing at it, as Excel
 /// writes them.
 #[test]
+fn tables_are_known_by_their_cells() {
+    let path = out_dir().join("tables.xlsx");
+    ok(std::fs::write(&path, workbook()));
+    let opened = open(&path);
+    let tables: usize = (0..2).map(|s| opened.engine.table_areas(s).len()).sum();
+    assert_eq!(tables, 1);
+}
+
+/// Filters survive opening and saving, work on, and can be changed; what
+/// can't be applied here (an icon filter) stays as it was.
+#[test]
+fn filters_round_trip() {
+    use fs_calc::Criteria;
+    use fs_calc::filter::{Compare, Test};
+    let mut wb = Workbook::new();
+    let sheet = wb.add_worksheet();
+    for (row, (name, qty)) in [("a", 1.0), ("b", 2.0), ("a", 3.0), ("c", 4.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let row = row as u32 + 1;
+        ok(sheet.write_string(row, 0, name));
+        ok(sheet.write_number(row, 1, qty));
+    }
+    ok(sheet.write_string(0, 0, "Name"));
+    ok(sheet.write_string(0, 1, "Qty"));
+    ok(sheet.autofilter(0, 0, 4, 1));
+    let condition = rust_xlsxwriter::FilterCondition::new().add_list_filter("a");
+    ok(sheet.filter_column(0, &condition));
+    let path = out_dir().join("filter.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+
+    let mut opened = open(&path);
+    assert!(opened.notes.is_empty(), "{:?}", opened.notes);
+    assert_eq!(opened.engine.filtered_rows(0), [(3, 3), (5, 5)]);
+    let Some(filter) = opened.engine.filter(0) else {
+        panic!("the filter is gone");
+    };
+    let dxf = opened.engine.color_dxf(Some(0xFFFF00), false);
+    let greater = Criteria::Custom {
+        and: false,
+        tests: vec![Test {
+            compare: Compare::Greater,
+            value: "1".to_owned(),
+        }],
+    };
+    let changed = (*filter).clone().with_criteria(2, Some(greater.clone()));
+    ok(opened.engine.set_filter(0, Some(changed)));
+    let saved = out_dir().join("filter.saved.xlsx");
+    save(&mut opened, &saved);
+
+    let mut again = open(&saved);
+    assert_eq!(again.engine.filtered_rows(0), [(2, 3), (5, 5)]);
+    let Some(filter) = again.engine.filter(0) else {
+        panic!("the filter is gone");
+    };
+    assert_eq!(filter.criteria(2), Some(&greater));
+    assert_eq!(again.engine.color_dxf(Some(0xFFFF00), false), dxf);
+    let names = again.engine.defined_names();
+    assert!(
+        !names.iter().any(|n| n.0.contains("FilterDatabase")),
+        "{names:?}"
+    );
+    // Taken off: every row shows, and the file says nothing of it.
+    ok(again.engine.set_filter(0, None));
+    save(&mut again, &saved);
+    let last = open(&saved);
+    assert!(last.engine.filter(0).is_none());
+    assert!(last.engine.hidden_lines(0, Axis::Rows).is_empty());
+}
+
+#[test]
 fn moved_formulas_keep_their_text() {
     let mut wb = Workbook::new();
     {
