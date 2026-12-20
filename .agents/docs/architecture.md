@@ -222,8 +222,8 @@ As built in M1:
   recalculation in order and are tested without a window.
 - **Keys**: while key tips or the File page show, the canvas captures every key (`Grid::take_all_keys`) and the ribbon's
   hooks (`Hooks`) see them before the grid. Excel's folding of `Alt, H, B` works while a group is folded, too.
-- **`alt_key.rs`** subclasses the window for what NSH doesn't report: a lone Alt, and the letters of popup menus. It is
-  the only module allowed unsafe code.
+- **`alt_key.rs`** subclasses the window for what NSH doesn't report: a lone Alt, and the letters of popup menus. It and
+  `menu_paint.rs` (below, "Look") are the only modules allowed unsafe code.
 
 ## Data tools (M8)
 
@@ -343,5 +343,6 @@ with `spawn(...)`, and the task writes the result into a signal. Details in `nsh
   (ours, in the same style). `view::glyph(icon, size)` draws one anywhere. A test fails on a drawing nobody uses.
 - **Message boxes** are ours (`message.rs`), drawn in the window: NSH's `alert_dialog` has fixed colors on Windows. A task awaits
   `message(..).action(..).show(grid)`; boxes wait for each other, and the app's shortcuts wait while one is open.
-- **Popup menus** stay Windows' own. `alt_key.rs` gives them the app's background as they open; the rest (text, the line under the
-  pointer) follows Windows' light or dark menus.
+  The button with the keyboard has a bright edge: in a message box always, in our other windows once the keyboard is used.
+- **Popup menus** stay Windows' own for place, keyboard, letters, submenus and screen readers, but `menu_paint.rs` draws their items
+  and edge in the app's colors: `alt_key.rs` hands it the window's messages, and it makes every item owner-drawn as its menu opens.

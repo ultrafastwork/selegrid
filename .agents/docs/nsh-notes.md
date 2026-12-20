@@ -119,7 +119,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   only while a cell is edited. `on_key_with` **panics** on an unparsable or reserved keystroke (Alt+F4, Ctrl+Q, F11).
 - Typing on a canvas: `on_key_char(KeyOptions::default(), |text| ..)` gets typed characters while no text box has
   the focus — not a lone Space and not Ctrl/Alt combinations, so Space comes from the canvas's `on_key_down`.
-- Dialogs: `nsh_base::alert_dialog().title(..).description(..).action("ok", "OK").close_on_escape(true).show()`
+- Dialogs (since M12 our own `message.rs` stands in for all of them, see "M12"): `nsh_base::alert_dialog().title(..).description(..).action("ok", "OK").close_on_escape(true).show()`
   is a future (`Result<AlertDialogResult, String>`); await it in `spawn`.
 - Tasks: dropping a `Spawned` cancels it, including from inside itself. A task that replaces its own handle
   cancels itself; we run follow-ups in a loop inside one task (recalculations, dialogs).
@@ -355,3 +355,25 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - Cargo output goes to the machine's shared `D:\cargo-target` (`~/.cargo/config.toml`), not `target\`.
 - Logs: dev builds keep a console; `$env:RUST_LOG='info'` shows ours and NSH's. Release-profile builds use the
   GUI subsystem, so they show nothing; use `--startup-bench <file>` for the startup number.
+
+## Learned while changing the look (M12, 0.10.1; seen on screen 2026-12-20)
+
+- **Colors**: `Root::of::<App>().tokens(..)` sets the design tokens before the first frame; `AdaptiveColor` pairs then follow
+  Windows' mode by themselves, in an open window too.
+- **`alert_dialog` always has Windows' own colors and accent**, so message boxes are ours (`message.rs`, a `modal()`).
+- **Menus can't be colored through NSH.** Windows paints a background brush (`SetMenuInfo`) under the items only, which looks
+  two-toned, so we draw the items (`menu_paint.rs`): `MFT_OWNERDRAW` at `WM_INITMENUPOPUP`, then `WM_MEASUREITEM` and `WM_DRAWITEM`.
+  NSH sets an item's bitmap (our color swatches) after the menu opened: we take it over at `WM_ENTERIDLE` and clear it, as an item
+  with a bitmap keeps Windows' size. The edge is redrawn there too.
+- **A menu opened while our window isn't in front gets none of these messages**: it shows in Windows' colors with our letter
+  marks as small signs (M11 did the same). Clicks and keys always bring the window to the front first, so only a program driving
+  the app from behind sees it.
+- **The grid loses the keyboard after a ribbon menu closes with Escape** unless it is given back before the menu opens
+  (`Ribbon::show`).
+- **`.focus(..)`** styles an element whenever it has the keyboard, **`.focus_visible(..)`** only once a key put it there. NSH draws
+  no focus mark of its own on a pressable view.
+- **`modal()` slides in**: a picture taken at once shows it halfway.
+- **Checking without the mouse**: a script can press buttons through UI Automation (`InvokePattern`), post `WM_SYSCOMMAND` /
+  `SC_KEYMENU` and `WM_KEYDOWN` for key tips, and take pictures with `PrintWindow`, also behind other windows. Menus need the window
+  in front, so one window at a time. Popups (the filter's list) are windows of their own. The ribbon's tabs have no press action
+  for UI Automation.

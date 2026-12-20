@@ -4,7 +4,7 @@ A fast, native spreadsheet editor for Windows 11, aiming at Excel-level features
 multiple sheets, and faithful `.xlsx` round-tripping. Written in Rust, with an [NSH (Native Shell)](https://nsh.dev)
 UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 
-> **Status: early development.** All milestones of the first roadmap (M0–M11) are built: a fast grid (a million rows at
+> **Status: early development.** The first roadmap (M0–M11) and the new look (M12) are built: a fast grid (a million rows at
 > 60 fps), formulas, .xlsx and .csv files, formatting, sheets, sorting and filtering, pictures, charts, zoom, printing
 > and PDF export, and an installer. See [the roadmap](.agents/plans/roadmap.md) and
 > [current progress](.agents/plans/progress.md).

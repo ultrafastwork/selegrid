@@ -3,8 +3,22 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M11 — Polish is done (2026-12-20), seen on screen in light and dark mode and at 100, 125, 150 and 200%. It was the last
-milestone of the first roadmap. The next plan is M12 to M16 in `roadmap.md`; M12 (New look) comes first and hasn't started.
+M12 — New look is done (2026-12-20), seen on screen in light and dark mode, at 100, 125, 150 and 200% and in a narrow window.
+M13 (Nothing lost on saving) is next and hasn't started.
+
+## M12 — New look (2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
+- **Icons**: Microsoft's Fluent UI System Icons (20 px regular) in the ribbon, windows, File page, strips, formula bar and Quick
+  Access Toolbar; only those in use are in the repository, with their license, which the installer ships too. Four are ours, in
+  the same style (`icons/own`): Top, Middle and Bottom Align, and Headings.
+- **Ribbon groups** are soft panels with rounded corners; the ribbon is as tall as before.
+- **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
+- **Message boxes and menus** are drawn by us now, as NSH and Windows gave them colors of their own.
+- **Files and paper are untouched**: 25 PDFs of the owner's copies and the chart files are byte for byte the same as before.
+- **Tests**: contrast of every text on what it lies on (4.5:1), every icon in use, message boxes' Enter and Escape, menu texts.
+- **Found by checking, and fixed**: after Escape from a ribbon menu the grid had no keyboard (since M7); after Find's message typing
+  went into the cell; a click on the formula bar's cross or tick while nothing was edited kept the keyboard there; nothing
+  showed which button of a box has the keyboard; red text was a little too dark in dark mode (4.47:1).
 
 ## M11 — Polish (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. The owner's workbooks folder has no
@@ -478,6 +492,9 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M12) A menu opened while our window isn't in front shows in Windows' own colors, with small signs before its letters; only a
+  program driving the app from behind can do that (M11 did the same).
+- (M12) The ribbon's tabs and Format Painter have no press action for screen readers (since M7); key tips reach them.
 - (M11) Formatting of parts of a text inside a cell is lost on saving (with a warning first). Excel then makes some rows
   taller, so one workbook's page breaks differ after saving.
 - (M11) Shapes and text boxes aren't drawn or printed, so a page only a shape reaches is missing.
@@ -729,6 +746,10 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M5 scroll 1,000,000 × 10 formatted, 1200 × 538 pt view: frame gap mean / grid code mean, p95 | wheel 16.8 / 1.11, 1.49; fast 16.7 / 2.65, 3.25; jumps 17.1 / 2.09, 3.31 ms |
 | 2026-12-19 | M5 recalc, 10,000 dependents: engine / through the grid model (target 100 ms) | median 2.4 / 2.3 ms |
 | 2026-12-19 | M5, 50.6 MB file, `measure-open.ps1`: open (target < 5 s) / peak while opening / input waits while saving (target < 1 s) / writing after | 1.99 s / 1.03× / 0.72 s / 1.39 s |
+| 2026-12-20 | M12, before / after in turn: cold start to first frame, dev-release, 10 runs each (target < 500 ms) | median 188 (179–198) / 184 ms (180–193) |
+| 2026-12-20 | M12, before / after: scroll 1,000,000 × 10 formatted, 1200 × 600 pt view, 2 runs each: frame gap mean | 16.65–16.68 / 16.65–16.74 ms; one late frame (29 ms) in one run after, its grid code under 1.4 ms |
+| 2026-12-20 | Same: grid code per frame, mean (target < 16, ideally < 4 ms) | wheel 0.94–0.95 / 0.94–0.96, fast 2.42 / 2.34–2.41, jumps 1.57–1.61 / 1.51–1.60 ms |
+| 2026-12-20 | M12, before / after: picture workbook, 3 opens each: private memory / peak working set | 58–61 / 60–61 MB; 87–88 / 87–88 MB |
 
 Build times are single runs on the owner's machine (one at a time, nothing else building); 315 crates in the lock file,
 most from NSH. Clean builds are rare because dependencies are cached; incremental is what matters day to day.
@@ -804,6 +825,9 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | M11 PDF: the picture workbook, 172 pages with its pictures (23 MB) / Workbook A, 13 pages (0.5 MB) | 8.0 / 0.09 s, on workers |
 
 ## Decisions made without the owner
+
+- (M12) Message boxes lie in the app's window, not in a window of their own; keys work as in Windows' boxes.
+- (M12) The destructive red in dark mode is a little lighter than Supabase's, to read under the pointer too.
 
 - (M10) Titles, legend and data are edited in one window with two pages; Excel edits titles on the chart itself.
 - (M10) In dark mode a chart's white, black and grey parts turn with the app; colors chosen for series stay.
@@ -948,8 +972,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. M12 (New look) from `roadmap.md`, when the owner says to start. M14 (automatic updates) needs two decisions first ("Open
+1. M13 (Nothing lost on saving) from `roadmap.md`, when the owner says to start. M14 (automatic updates) needs two decisions first ("Open
    questions").
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
-   (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
+   (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs, `message.rs`, `menu_paint.rs`); with a newer IronCalc, typed times and `SHEET`.

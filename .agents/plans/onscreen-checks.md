@@ -389,3 +389,17 @@ Checked on screen by Claude (computer use, 2026-12-20, dev-release build), on co
 - [x] Saved at 90% with the cursor in the frozen rows: Excel opens it without repairs.
 - [ ] Moving the window between two screens with different scales stays sharp. (Owner: needs a second screen.)
 - [ ] One page on a real printer looks like its preview. (Owner: only PDFs were made.)
+
+## M12 — New look
+
+Checked on screen by Claude (2026-12-20, dev-release build), on made files and copies: pictures of our own test windows, opened
+and pressed by a script or the computer-use tool.
+
+- [x] Both modes, at 100, 125, 150 and 200%, wide and narrow: every ribbon tab, key tips, File page, Print page, Page Setup, Format
+      Cells, New Formatting Rule, Sort, Data Validation, Edit Chart, "Want to save your changes"; the Format, Borders, Fill
+      Color and Conditional Formatting menus (at 100% also the right-click, Font Color, size and submenus).
+- [x] Both modes at 100%: Insert and Delete cells, quick rules, Manage Rules, Row Height, Go To, Find and Replace, the filter's
+      list, deleting a sheet; arrows, Tab, Enter and Escape in message boxes, with the button that has the keyboard marked.
+- [x] Windows switched to light and back while open: the window and its menus follow.
+- [ ] The look itself: whether the greens, the panels and the icons please. (Owner: a matter of taste.)
+- [ ] The hint under a resting pointer, in the new colors. (Owner: the scripts can't rest the pointer; its colors are tested.)
