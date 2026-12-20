@@ -3,9 +3,11 @@
 
 use std::fmt::Write as _;
 
-use super::{Border, Color, Edge, Fill, Font, HAlign, StyleBook, Underline, VAlign, VertAlign, Xf};
+use super::{
+    Border, Color, Dxf, Edge, Fill, Font, HAlign, StyleBook, Underline, VAlign, VertAlign, Xf,
+};
 
-fn esc(s: &str, out: &mut String) {
+pub(crate) fn esc(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -240,6 +242,57 @@ fn xf(x: &Xf, cell: bool, out: &mut String) {
     out.push_str("</xf>");
 }
 
+/// `<dxf>` for `d`, from its parts (a record read from a file keeps its own
+/// text).
+pub(crate) fn dxf(d: &Dxf) -> String {
+    let mut out = String::from("<dxf>");
+    let fonts = [(d.bold, "b"), (d.italic, "i"), (d.strike, "strike")];
+    if fonts.iter().any(|(v, _)| v.is_some()) || d.underline.is_some() || d.font_color.is_some() {
+        out.push_str("<font>");
+        for (value, tag) in fonts {
+            match value {
+                Some(true) => {
+                    let _ = write!(out, "<{tag}/>");
+                }
+                Some(false) => {
+                    let _ = write!(out, "<{tag} val=\"0\"/>");
+                }
+                None => {}
+            }
+        }
+        match d.underline {
+            Some(Underline::None) => out.push_str("<u val=\"none\"/>"),
+            Some(Underline::Double) => out.push_str("<u val=\"double\"/>"),
+            Some(_) => out.push_str("<u/>"),
+            None => {}
+        }
+        color_el("color", d.font_color, &mut out);
+        out.push_str("</font>");
+    }
+    if let Some(code) = &d.num_fmt {
+        out.push_str("<numFmt numFmtId=\"199\" formatCode=\"");
+        esc(code, &mut out);
+        out.push_str("\"/>");
+    }
+    match d.fill {
+        Some(Some(c)) => {
+            out.push_str("<fill><patternFill patternType=\"solid\">");
+            color_el("fgColor", Some(c), &mut out);
+            color_el("bgColor", Some(c), &mut out);
+            out.push_str("</patternFill></fill>");
+        }
+        Some(None) => out.push_str(
+            "<fill><patternFill patternType=\"none\"><fgColor indexed=\"64\"/><bgColor auto=\"1\"/></patternFill></fill>",
+        ),
+        None => {}
+    }
+    if let Some(b) = &d.border {
+        border(b, &mut out);
+    }
+    out.push_str("</dxf>");
+    out
+}
+
 /// The `dxfs` element's count (`<dxfs count="n"`), 0 when not found.
 fn dxf_count(xml: &str) -> usize {
     xml.split_once("count=\"")
@@ -328,15 +381,20 @@ pub(crate) fn styles(book: &StyleBook, engine_dxfs: Option<&str>) -> String {
         }
     }
     out.push_str("</cellStyles>");
-    // Conditional formats point into the dxfs: the file's, unless IronCalc
-    // added some.
-    let dxfs = match (&book.dxfs, engine_dxfs) {
-        (Some(own), Some(engine)) if dxf_count(engine) > dxf_count(own) => Some(engine),
-        (Some(own), _) => Some(own.as_str()),
-        (None, Some(engine)) if dxf_count(engine) > 0 => Some(engine),
-        _ => None,
-    };
-    out.push_str(dxfs.unwrap_or("<dxfs count=\"0\"/>"));
+    // Ours, unless the styles couldn't be read and IronCalc's stand in.
+    match engine_dxfs {
+        Some(engine) if dxf_count(engine) > book.dxfs.len() => out.push_str(engine),
+        _ => {
+            let _ = write!(out, "<dxfs count=\"{}\"", book.dxfs.len());
+            out.push_str(if book.dxfs.is_empty() { "/>" } else { ">" });
+            for d in &book.dxfs {
+                out.push_str(&d.xml);
+            }
+            if !book.dxfs.is_empty() {
+                out.push_str("</dxfs>");
+            }
+        }
+    }
     out.push_str(book.table_styles.as_deref().unwrap_or(
         "<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>",
     ));

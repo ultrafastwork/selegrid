@@ -39,7 +39,7 @@ pub const INLINE_RECALC: Duration = Duration::from_millis(8);
 pub const CALCULATING_HINT: Duration = Duration::from_millis(200);
 
 /// The most cells Ctrl+Enter fills: shifting a formula for each cell costs
-/// about 6 µs on the UI thread, so 100,000 cells take 0.6 s (ill_cost).
+/// about 6 µs on the UI thread, so 100,000 cells take 0.6 s (`fill_cost`).
 pub const MAX_FILL_CELLS: u64 = 100_000;
 
 /// The in-cell editor's text sits this far from the cell's left edge, as

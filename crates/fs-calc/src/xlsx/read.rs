@@ -18,8 +18,11 @@ use memchr::memmem;
 use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
+use crate::filter::AutoFilter;
+
 use super::assemble::{SheetBuild, SheetFormulas, StringTable};
 use super::cells::{Block, SheetContext, read_block, read_shared_strings};
+use super::tree;
 use super::xml::{Tok, Tokens, attr_value, attrs};
 
 /// About this much of a sheet's XML goes to a worker at a time.
@@ -34,6 +37,39 @@ pub struct ReadWorkbook {
     pub formulas: Vec<SheetFormulas>,
     /// The file's styles, read by us (`None`: they couldn't be).
     pub styles: Option<crate::style::StyleBook>,
+    /// By worksheet index: its AutoFilter.
+    pub filters: Vec<Option<AutoFilter>>,
+}
+
+/// The sheet elements the engine reads and writes itself ([`take_rules`]).
+const OWN_RULES: [&str; 1] = ["autoFilter"];
+
+/// Takes the rules this crate owns out of a sheet's XML around its rows.
+fn take_rules(split: &mut Split) -> Result<Option<AutoFilter>, String> {
+    let root = tree::root_of(&split.head)?;
+    let part = if split.tail.is_empty() {
+        &mut split.head
+    } else {
+        &mut split.tail
+    };
+    let found = tree::take(part, &root, &OWN_RULES)?;
+    Ok(found.iter().find_map(AutoFilter::from_xml))
+}
+
+/// The same from a whole package, for a workbook IronCalc's importer read.
+pub(crate) fn rules_of<R: Read + Seek>(file: R) -> Result<Vec<Option<AutoFilter>>, String> {
+    let mut zip = ZipArchive::new(file).map_err(zip_err)?;
+    let paths = worksheet_paths(&mut zip)?;
+    paths
+        .iter()
+        .map(|p| {
+            let head = read_part(&mut zip, p)?.unwrap_or_default();
+            take_rules(&mut Split {
+                head,
+                tail: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 fn zip_err(e: zip::result::ZipError) -> String {
@@ -279,7 +315,11 @@ pub fn read<R: Read + Seek>(
             .unwrap_or_else(|_| Err("reading the cells failed".to_owned()));
         (splits, assembled)
     });
-    let splits = splits?;
+    let mut splits = splits?;
+    let filters = splits
+        .iter_mut()
+        .map(take_rules)
+        .collect::<Result<Vec<_>, _>>()?;
     let (builds, strings) = assembled?;
 
     // Everything but the cells, read by IronCalc.
@@ -325,6 +365,7 @@ pub fn read<R: Read + Seek>(
         workbook,
         formulas,
         styles,
+        filters,
     })
 }
 

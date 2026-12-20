@@ -7,22 +7,25 @@
 //! Rows and columns are 1-based, as in Excel and IronCalc. Sheets are 0-based
 //! indexes in tab order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::Arc;
 
 pub mod clip;
+pub mod filter;
 pub mod foreign;
 mod formats;
 pub mod sort;
 pub mod structure;
 pub mod style;
+mod subtotal;
 #[doc(hidden)]
 pub mod xlsx;
 
 pub use clip::column_letters;
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat};
+pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format};
 pub use sort::{SortKey, SortOn, SortUndo};
@@ -489,7 +492,7 @@ pub trait Engine: Send {
 
     // Data tools (M8).
 
-    /// The visible rows of rea in Excel's order by `keys`: the first one
+    /// The visible rows of `area` in Excel's order by `keys`: the first one
     /// belongs in the first visible row, and so on.
     fn sort_order(
         &self,
@@ -515,6 +518,51 @@ pub trait Engine: Send {
     /// Takes back [`Engine::reorder_rows`].
     fn unsort(&mut self, _undo: SortUndo) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    // ----- Filters (M8, `filter.rs`) ---------------------------------------
+
+    /// The sheet's AutoFilter.
+    fn filter(&self, _sheet: u32) -> Option<Arc<AutoFilter>> {
+        None
+    }
+
+    /// Gives the sheet a filter (`None`: none) and hides the rows that
+    /// don't pass it, showing the others; undone by
+    /// [`Engine::undo_filter`].
+    fn set_filter(
+        &mut self,
+        _sheet: u32,
+        _filter: Option<AutoFilter>,
+    ) -> Result<FilterUndo, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    fn undo_filter(&mut self, _undo: FilterUndo) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The values the filter button of column `col` offers.
+    fn filter_list(&self, _sheet: u32, _col: u32) -> Result<FilterList, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The rows a filter hides, as (first, last) runs; none while no column
+    /// filters.
+    fn filtered_rows(&self, _sheet: u32) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+
+    /// The format record a filter by `color` points at (`None`: no fill, or
+    /// automatic), added if new.
+    fn color_dxf(&mut self, _color: Option<u32>, _font: bool) -> u32 {
+        0
+    }
+
+    /// Whether a formula's value depends on which rows are hidden
+    /// (`SUBTOTAL`): hiding and filtering then recalculate.
+    fn reads_hidden_rows(&self) -> bool {
+        false
     }
 
     /// The workbook's defined names: (name, the sheet it belongs to if
@@ -769,6 +817,8 @@ pub struct IronCalcEngine {
     changes: Vec<structure::SheetChange>,
     /// The highest sheet id given out: ids of deleted sheets aren't reused.
     max_sheet_id: u32,
+    /// By sheet id (`filter.rs`).
+    filters: HashMap<u32, Arc<AutoFilter>>,
 }
 
 impl IronCalcEngine {
@@ -782,10 +832,20 @@ impl IronCalcEngine {
             lines: Vec::new(),
             changes: Vec::new(),
             max_sheet_id: 0,
+            filters: HashMap::new(),
         };
         engine.mirror_styles();
         engine.index_lines();
         engine
+    }
+
+    /// Takes the filters read with the workbook, by sheet index.
+    fn adopt_filters(&mut self, filters: Vec<Option<AutoFilter>>) {
+        for (ws, filter) in self.model.workbook.worksheets.iter().zip(filters) {
+            if let Some(f) = filter {
+                self.filters.insert(ws.sheet_id, Arc::new(f));
+            }
+        }
     }
 
     /// A new workbook with one empty sheet, in US English and UTC.
@@ -829,16 +889,18 @@ impl IronCalcEngine {
     ) -> Result<Self, CalcError> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let read = catch_unwind(AssertUnwindSafe(|| {
-            let read = xlsx::read(&mut *file, name, true, progress)?;
+            let mut read = xlsx::read(&mut *file, name, true, progress)?;
+            drop_filter_names(&mut read.workbook, &read.filters);
             let model = ironcalc::base::Model::from_workbook(read.workbook, "en")?;
-            Ok::<_, String>((model, read.formulas, read.styles))
+            Ok::<_, String>((model, read.formulas, read.styles, read.filters))
         }));
         let why = match read {
-            Ok(Ok((model, formulas, styles))) => {
+            Ok(Ok((model, formulas, styles, filters))) => {
                 let edited = vec![HashSet::new(); formulas.len()];
                 let mut engine = Self::from_model(model, styles);
                 engine.formulas = Arc::new(formulas);
                 engine.edited = edited;
+                engine.adopt_filters(filters);
                 return Ok(engine);
             }
             Ok(Err(why)) => why,
@@ -857,7 +919,7 @@ impl IronCalcEngine {
         use ironcalc::error::XlsxError;
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let loaded = catch_unwind(AssertUnwindSafe(|| {
-            let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, "en", "UTC")
+            let mut workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, "en", "UTC")
                 .map_err(|err| match err {
                     XlsxError::Zip(why) => format!(
                         "The file isn't an Excel workbook (.xlsx), or it is damaged. ({why})"
@@ -872,13 +934,19 @@ impl IronCalcEngine {
                     }
                     other => other.to_string(),
                 })?;
-            ironcalc::base::Model::from_workbook(workbook, "en")
+            let filters = xlsx::rules_of(io::Cursor::new(bytes))?;
+            drop_filter_names(&mut workbook, &filters);
+            ironcalc::base::Model::from_workbook(workbook, "en").map(|m| (m, filters))
         }));
         let styles = zip::ZipArchive::new(io::Cursor::new(bytes))
             .ok()
             .and_then(|mut zip| formats::read_styles(&mut zip));
         match loaded {
-            Ok(Ok(model)) => Ok(Self::from_model(model, styles)),
+            Ok(Ok((model, filters))) => {
+                let mut engine = Self::from_model(model, styles);
+                engine.adopt_filters(filters);
+                Ok(engine)
+            }
             Ok(Err(why)) => Err(CalcError(why)),
             Err(payload) => Err(CalcError(format!(
                 "The workbook couldn't be read (the engine failed: {}).",
@@ -937,6 +1005,25 @@ impl IronCalcEngine {
     }
 }
 
+/// Drops the hidden names of the ranges `filters` cover (by sheet index):
+/// saving writes them again for the filters there are then.
+fn drop_filter_names(
+    workbook: &mut ironcalc::base::types::Workbook,
+    filters: &[Option<AutoFilter>],
+) {
+    let ids: Vec<u32> = workbook
+        .worksheets
+        .iter()
+        .zip(filters)
+        .filter(|(_, f)| f.is_some())
+        .map(|(w, _)| w.sheet_id)
+        .collect();
+    workbook.defined_names.retain(|n| {
+        !(n.name.eq_ignore_ascii_case(xlsx::FILTER_NAME)
+            && n.sheet_id.is_some_and(|id| ids.contains(&id)))
+    });
+}
+
 /// `A1`-style name of a cell, as IronCalc writes error origins
 /// (`Sheet1!A1`).
 fn origin_name(sheet: &str, row: i32, col: i32) -> String {
@@ -988,7 +1075,7 @@ impl Engine for IronCalcEngine {
     }
 
     fn evaluate(&mut self) {
-        self.model.evaluate();
+        self.recalculate();
     }
 
     fn value_kind(&self, sheet: u32, row: u32, col: u32) -> Result<ValueKind, CalcError> {
@@ -1371,6 +1458,38 @@ impl Engine for IronCalcEngine {
         IronCalcEngine::unsort(self, undo)
     }
 
+    fn filter(&self, sheet: u32) -> Option<Arc<AutoFilter>> {
+        self.filter_of(sheet)
+    }
+
+    fn set_filter(
+        &mut self,
+        sheet: u32,
+        filter: Option<AutoFilter>,
+    ) -> Result<FilterUndo, CalcError> {
+        self.put_filter(sheet, filter)
+    }
+
+    fn undo_filter(&mut self, undo: FilterUndo) -> Result<(), CalcError> {
+        self.take_back_filter(undo)
+    }
+
+    fn filter_list(&self, sheet: u32, col: u32) -> Result<FilterList, CalcError> {
+        self.filter_values(sheet, col)
+    }
+
+    fn filtered_rows(&self, sheet: u32) -> Vec<(u32, u32)> {
+        self.filtered_out(sheet)
+    }
+
+    fn reads_hidden_rows(&self) -> bool {
+        self.has_subtotals()
+    }
+
+    fn color_dxf(&mut self, color: Option<u32>, font: bool) -> u32 {
+        self.styles.color_dxf(color, font)
+    }
+
     fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {
         let sheets = &self.model.workbook.worksheets;
         self.model
@@ -1396,6 +1515,7 @@ impl Engine for IronCalcEngine {
             self.edited.clone(),
             self.styles.clone(),
             self.changes.clone(),
+            self.filters.clone(),
         ))
     }
 

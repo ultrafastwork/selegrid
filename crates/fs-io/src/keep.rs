@@ -74,12 +74,13 @@ const SHEET_ORDER: [&str; 39] = [
     "extLst",
 ];
 
-/// The sheet children IronCalc writes itself.
-const WRITTEN_BY_ENGINE: [&str; 8] = [
+/// The sheet children the engine writes itself.
+const WRITTEN_BY_ENGINE: [&str; 9] = [
     "dimension",
     "sheetViews",
     "cols",
     "sheetData",
+    "autoFilter",
     "mergeCells",
     "conditionalFormatting",
     "hyperlinks",
@@ -1197,21 +1198,25 @@ impl PartKind {
     }
 }
 
-/// The sheet IronCalc wrote takes the tab color from the engine (it writes
-/// a `<sheetPr>` with only that): with a kept `<sheetPr>` (code name, page
-/// setup, outline settings), the engine's goes and its `<tabColor>` takes
-/// the place of the kept one.
+/// The sheet the engine wrote has its tab color and whether a filter hides
+/// rows (a `<sheetPr>` with only those): with a kept `<sheetPr>` (code name,
+/// page setup, outline settings), the engine's goes and its `<tabColor>` and
+/// `filterMode` take the place of the kept ones.
 fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
     let Some(at) = kept.fragments.iter().position(|(order, _)| *order == 0) else {
         return;
     };
     let mut tab = None;
-    if let Some(start) = sheet_xml.find("<sheetPr>")
+    let mut filtered = false;
+    // The engine's comes right after the root tag, before any cell.
+    if let Some(start) = sheet_xml.find("<sheetPr")
         && let Some(len) = sheet_xml[start..].find("</sheetPr>")
+        && let Some(gt) = sheet_xml[start..start + len].find('>')
     {
-        let end = start + len + "</sheetPr>".len();
-        tab = Some(sheet_xml[start + "<sheetPr>".len()..start + len].to_owned());
-        sheet_xml.replace_range(start..end, "");
+        filtered = sheet_xml[start..start + gt].contains("filterMode=\"1\"");
+        let inside = &sheet_xml[start + gt + 1..start + len];
+        tab = Some(inside.to_owned()).filter(|t| !t.is_empty());
+        sheet_xml.replace_range(start..start + len + "</sheetPr>".len(), "");
     }
     let fragment = &kept.fragments[at].1;
     let without = shift::rewrite(
@@ -1228,6 +1233,7 @@ fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
     let Ok(Some(mut text)) = without else {
         return;
     };
+    set_filter_mode(&mut text, filtered);
     if let Some(tab) = tab {
         // `tabColor` comes first in `<sheetPr>`.
         let Some(gt) = text.find('>') else {
@@ -1244,6 +1250,26 @@ fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
         }
     }
     kept.fragments[at].1 = text;
+}
+
+/// Says in a kept `<sheetPr>`'s tag whether a filter hides rows now.
+fn set_filter_mode(text: &mut String, filtered: bool) {
+    let Some(gt) = text.find('>') else {
+        return;
+    };
+    if let Some(start) = text[..gt].find(" filterMode=") {
+        let value = start + " filterMode=".len();
+        let quote = text[value..].chars().next().unwrap_or('"');
+        if let Some(len) = text[value + 1..gt].find(quote) {
+            text.replace_range(start..value + len + 2, "");
+        }
+    }
+    if filtered {
+        let name_end = text[1..]
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .map_or(1, |i| i + 1);
+        text.insert_str(name_end, " filterMode=\"1\"");
+    }
 }
 
 /// Stands in for a sheet's cells while kept elements are spliced around

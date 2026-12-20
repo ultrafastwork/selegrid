@@ -19,7 +19,7 @@ use crate::selection::CellRange;
 use crate::workbook::Workbook;
 use crate::{MAX_COLS, MAX_ROWS};
 
-/// How many cells  holds.
+/// How many cells `a` holds.
 pub(crate) fn area_cells(a: &CellArea) -> u64 {
     u64::from(a.bottom - a.top + 1) * u64::from(a.right - a.left + 1)
 }

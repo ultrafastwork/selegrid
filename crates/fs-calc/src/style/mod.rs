@@ -13,6 +13,8 @@ mod palette;
 mod parse;
 mod write;
 
+pub(crate) use write::esc as escape_xml;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -356,6 +358,23 @@ impl ThemeColors {
     }
 }
 
+/// A differential format (`<dxf>`): what a conditional format changes, or
+/// the color a filter looks for. Parts it doesn't set are `None`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dxf {
+    /// As the file has it.
+    pub(crate) xml: String,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<Underline>,
+    pub strike: Option<bool>,
+    pub font_color: Option<Color>,
+    /// The fill's color: `Some(None)` is "no fill".
+    pub fill: Option<Option<Color>>,
+    pub border: Option<Border>,
+    pub num_fmt: Option<String>,
+}
+
 /// Everything of `styles.xml`, and the theme it uses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StyleBook {
@@ -367,8 +386,10 @@ pub struct StyleBook {
     pub style_xfs: Vec<Xf>,
     pub cell_xfs: Vec<Xf>,
     pub named: Vec<NamedStyle>,
+    /// Format records of conditional formats, filters and tables, which
+    /// point at them by place: they only grow, too.
+    pub(crate) dxfs: Vec<Dxf>,
     /// Parts written as they were read.
-    pub(crate) dxfs: Option<String>,
     pub(crate) table_styles: Option<String>,
     pub(crate) colors: Option<String>,
     pub(crate) ext_lst: Option<String>,
@@ -416,7 +437,7 @@ impl Default for StyleBook {
                 builtin_id: Some(0),
                 ..NamedStyle::default()
             }],
-            dxfs: None,
+            dxfs: Vec::new(),
             table_styles: None,
             colors: None,
             ext_lst: None,
@@ -649,6 +670,43 @@ impl StyleBook {
             locked: protection.locked.unwrap_or(true),
             hidden: protection.hidden.unwrap_or(false),
         }
+    }
+
+    /// The color `<dxf>` number `index` fills with (`font`: writes in).
+    pub(crate) fn dxf_color(&self, index: u32, font: bool) -> Option<u32> {
+        let dxf = self.dxfs.get(index as usize)?;
+        let color = if font { dxf.font_color } else { dxf.fill? };
+        self.resolve(color?)
+    }
+
+    /// The index of `dxf`, added if new.
+    pub fn add_dxf(&mut self, dxf: Dxf) -> u32 {
+        let xml = write::dxf(&dxf);
+        let at = match self.dxfs.iter().position(|d| d.xml == xml) {
+            Some(at) => at,
+            None => {
+                self.dxfs.push(Dxf { xml, ..dxf });
+                self.dxfs.len() - 1
+            }
+        };
+        u32::try_from(at).unwrap_or(0)
+    }
+
+    /// The `<dxf>` a color filter needs for `color` (`None`: no fill, or
+    /// automatic).
+    pub fn color_dxf(&mut self, color: Option<u32>, font: bool) -> u32 {
+        let color = color.map(Color::rgb);
+        self.add_dxf(if font {
+            Dxf {
+                font_color: Some(color.unwrap_or(Color::Auto)),
+                ..Dxf::default()
+            }
+        } else {
+            Dxf {
+                fill: Some(color),
+                ..Dxf::default()
+            }
+        })
     }
 
     fn find_or_add<T: PartialEq + Clone>(list: &mut Vec<T>, item: T) -> u32 {

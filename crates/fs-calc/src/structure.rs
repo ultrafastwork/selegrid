@@ -29,6 +29,7 @@ use ironcalc::base::types::{
 };
 
 use crate::clip::{Block, Coord, RcRef, column_letters, column_number, rc_refs};
+use crate::filter::FilterUndo;
 use crate::xlsx::SheetFormulas;
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, formula_references};
 
@@ -705,6 +706,8 @@ pub struct LinesUndo {
     texts: Arc<Vec<SheetFormulas>>,
     /// The model was parsed again (names or tables changed).
     rebuilt: bool,
+    /// The sheet's filter before.
+    filter: Option<FilterUndo>,
 }
 
 /// What takes back a sheet's removal. Opaque.
@@ -1055,6 +1058,7 @@ impl IronCalcEngine {
             tables: self.model.workbook.tables.clone(),
             texts: Arc::clone(&self.formulas),
             rebuilt: false,
+            filter: None,
         };
         self.reset_spills(sheet)?;
         self.move_lines(sheet, &shift)?;
@@ -1089,7 +1093,40 @@ impl IronCalcEngine {
         } else {
             self.index_lines();
         }
+        undo.filter = self.shift_filter(sheet, &shift)?;
         Ok(undo)
+    }
+
+    /// Moves the sheet's filter. When a column that filtered or the header
+    /// row was deleted, the rows it hid show again.
+    fn shift_filter(
+        &mut self,
+        sheet: u32,
+        shift: &LineShift,
+    ) -> Result<Option<FilterUndo>, CalcError> {
+        let sheet_id = self.model.workbook.worksheet(sheet)?.sheet_id;
+        let Some(old) = self.filters.get(&sheet_id).cloned() else {
+            return Ok(None);
+        };
+        let (new, lost) = old.shifted(shift);
+        if lost {
+            // What it covers now, so that what it hid is found.
+            let mut here = (*old).clone();
+            if shift.axis == Axis::Rows {
+                let (top, bottom) = shift.span(old.area.top, old.area.bottom).unwrap_or((2, 1));
+                let header = u32::from(shift.line(old.area.top).is_none());
+                (here.area.top, here.area.bottom) = (top - header, bottom);
+            }
+            self.filters.insert(sheet_id, Arc::new(here));
+            let mut undo = self.put_filter(sheet, new)?;
+            undo.set_filter(Some(old));
+            return Ok(Some(undo));
+        }
+        match new {
+            Some(f) => self.filters.insert(sheet_id, Arc::new(f)),
+            None => self.filters.remove(&sheet_id),
+        };
+        Ok(Some(FilterUndo::only(sheet, sheet_id, old)))
     }
 
     /// Takes back [`IronCalcEngine::shift_lines`].
@@ -1109,7 +1146,11 @@ impl IronCalcEngine {
             tables,
             texts,
             rebuilt,
+            filter,
         } = undo;
+        if let Some(filter) = filter {
+            self.take_back_filter(filter)?;
+        }
         let back = shift.inverse();
         self.reset_spills(sheet)?;
         self.move_lines(sheet, &back)?;
@@ -1562,7 +1603,13 @@ impl IronCalcEngine {
                         }
                     }
                 }
-                ws.rows = records.into_values().collect();
+                // A record that says nothing any more goes.
+                ws.rows = records
+                    .into_values()
+                    .filter(|r| {
+                        r.hidden || r.custom_format || r.custom_height || r.height != default_height
+                    })
+                    .collect();
             }
             Axis::Cols => {
                 for &(first, last) in lines {

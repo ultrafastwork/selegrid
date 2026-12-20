@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Alignment, Border, Color, Edge, Fill, Font, HAlign, LineStyle, NamedStyle, Protection,
+    Alignment, Border, Color, Dxf, Edge, Fill, Font, HAlign, LineStyle, NamedStyle, Protection,
     StyleBook, ThemeColors, Underline, VAlign, VertAlign, Xf,
 };
 use crate::xlsx::xml::{Tok, Tokens, attr_value, attrs};
@@ -377,7 +377,7 @@ pub(crate) fn styles(text: &[u8]) -> Result<StyleBook, String> {
             (b"", b"dxfs" | b"tableStyles" | b"colors" | b"extLst") => {
                 let xml = raw_element(text, &mut tokens, name, before, empty)?.to_owned();
                 match name {
-                    b"dxfs" => book.dxfs = Some(xml),
+                    b"dxfs" => book.dxfs = dxfs(&xml)?,
                     b"tableStyles" => book.table_styles = Some(xml),
                     b"colors" => {
                         book.indexed = indexed_colors(&xml)?;
@@ -484,6 +484,109 @@ pub(crate) fn styles(text: &[u8]) -> Result<StyleBook, String> {
         });
     }
     Ok(book)
+}
+
+/// The records of `<dxfs>`.
+fn dxfs(xml: &str) -> Result<Vec<Dxf>, String> {
+    let text = xml.as_bytes();
+    let mut tokens = Tokens::new(text);
+    let mut out = Vec::new();
+    loop {
+        let before = tokens.pos();
+        let Some(tok) = tokens.next()? else { break };
+        let empty = match tok {
+            Tok::Start(b"dxf", _) => false,
+            Tok::Empty(b"dxf", _) => true,
+            _ => continue,
+        };
+        let xml = raw_element(text, &mut tokens, b"dxf", before, empty)?;
+        out.push(dxf(xml)?);
+    }
+    Ok(out)
+}
+
+fn dxf(xml: &str) -> Result<Dxf, String> {
+    let text = xml.as_bytes();
+    let mut tokens = Tokens::new(text);
+    let mut d = Dxf {
+        xml: xml.trim().to_owned(),
+        ..Dxf::default()
+    };
+    // Which part of the font a tag sets: `font` can't tell "not bold" from
+    // "doesn't say".
+    let mut in_font = false;
+    loop {
+        let mut look = Tokens::new(&text[tokens.pos()..]);
+        let Some(tok) = look.next()? else { break };
+        match tok {
+            Tok::Start(b"font", _) => in_font = true,
+            Tok::End(b"font") => in_font = false,
+            Tok::Start(n, raw) | Tok::Empty(n, raw) if in_font => {
+                let a = read_attrs(raw)?;
+                match n {
+                    b"b" => d.bold = Some(on(&a)),
+                    b"i" => d.italic = Some(on(&a)),
+                    b"strike" => d.strike = Some(on(&a)),
+                    b"u" => {
+                        d.underline = Some(match a.get("val").map(String::as_str) {
+                            None | Some("single" | "singleAccounting") => Underline::Single,
+                            Some("double" | "doubleAccounting") => Underline::Double,
+                            _ => Underline::None,
+                        });
+                    }
+                    b"color" => d.font_color = color(&a),
+                    _ => {}
+                }
+            }
+            Tok::Start(b"fill", _) => {
+                tokens.next()?;
+                // Excel fills with `bgColor` here (a solid pattern's type is
+                // often left out), and writes both for filters.
+                let mut none = false;
+                let (mut fg, mut bg) = (None, None);
+                while let Some(t) = tokens.next()? {
+                    match t {
+                        Tok::End(b"fill") => break,
+                        Tok::Start(b"patternFill", raw) | Tok::Empty(b"patternFill", raw) => {
+                            none = read_attrs(raw)?
+                                .get("patternType")
+                                .is_some_and(|p| p == "none");
+                        }
+                        Tok::Start(b"fgColor", raw) | Tok::Empty(b"fgColor", raw) => {
+                            fg = color(&read_attrs(raw)?);
+                        }
+                        Tok::Start(b"bgColor" | b"color", raw)
+                        | Tok::Empty(b"bgColor" | b"color", raw) => {
+                            bg = bg.or(color(&read_attrs(raw)?));
+                        }
+                        _ => {}
+                    }
+                }
+                d.fill = if none {
+                    Some(None)
+                } else {
+                    bg.or(fg).map(Some)
+                };
+                continue;
+            }
+            Tok::Start(b"border", _) | Tok::Empty(b"border", _) => {
+                let empty = matches!(tok, Tok::Empty(..));
+                let raw = match tok {
+                    Tok::Start(_, raw) | Tok::Empty(_, raw) => raw,
+                    _ => b"",
+                };
+                tokens.next()?;
+                d.border = Some(border(raw, &mut tokens, empty)?);
+                continue;
+            }
+            Tok::Start(b"numFmt", raw) | Tok::Empty(b"numFmt", raw) => {
+                d.num_fmt = read_attrs(raw)?.get("formatCode").cloned();
+            }
+            _ => {}
+        }
+        tokens.next()?;
+    }
+    Ok(d)
 }
 
 /// The palette in `<colors><indexedColors>`, if any.

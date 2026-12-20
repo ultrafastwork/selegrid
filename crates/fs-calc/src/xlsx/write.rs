@@ -27,7 +27,11 @@ use ironcalc::base::expressions::parser::stringify::{
 use ironcalc::base::expressions::token::Error;
 use ironcalc::base::expressions::types::CellReferenceRC;
 use ironcalc::base::expressions::utils::number_to_column;
-use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, Row, SheetData, SpillValue, Workbook};
+use ironcalc::base::types::{
+    ArrayKind, Cell, DefinedName, FormulaValue, Row, SheetData, SpillValue, Workbook,
+};
+
+use crate::filter::AutoFilter;
 
 use super::assemble::SheetFormulas;
 use super::xml::escape_into;
@@ -50,8 +54,10 @@ pub struct SaveSnapshot {
     pub(crate) edited: Vec<HashSet<(i32, i32)>>,
     /// The workbook's formats, written instead of IronCalc's.
     pub(crate) styles: crate::style::StyleBook,
-    /// Structure changes since the file was opened, for what s-io keeps.
+    /// Structure changes since the file was opened, for what `fs-io` keeps.
     pub(crate) changes: Vec<crate::structure::SheetChange>,
+    /// By sheet id: the AutoFilters.
+    pub(crate) filters: HashMap<u32, Arc<AutoFilter>>,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -69,6 +75,7 @@ impl SaveSnapshot {
         edited: Vec<HashSet<(i32, i32)>>,
         styles: crate::style::StyleBook,
         changes: Vec<crate::structure::SheetChange>,
+        filters: HashMap<u32, Arc<AutoFilter>>,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -81,6 +88,7 @@ impl SaveSnapshot {
             edited,
             styles,
             changes,
+            filters,
         }
     }
 }
@@ -595,7 +603,14 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         edited,
         styles,
         changes,
+        filters,
     } = snapshot;
+    let filters: Vec<Option<Arc<AutoFilter>>> = workbook
+        .worksheets
+        .iter()
+        .map(|w| filters.get(&w.sheet_id).cloned())
+        .collect();
+    name_filters(&mut workbook, &filters);
     let strings = std::mem::take(&mut workbook.shared_strings);
     // IronCalc doesn't write tab colors.
     let tab_colors: Vec<Option<String>> = workbook
@@ -765,14 +780,25 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 .find("<sheetData></sheetData>")
                 .ok_or_else(|| format!("{name} has no place for its cells"))?;
             let mut head = text[..at + "<sheetData>".len()].to_owned();
-            if let Some(tab) = tab_colors.get(index).cloned().flatten() {
+            let filter = filters.get(index).and_then(Option::as_ref);
+            let tab = tab_colors.get(index).cloned().flatten();
+            let filtered = filter.is_some_and(|f| f.is_active());
+            if tab.is_some() || filtered {
                 let open = head
                     .find("<worksheet")
                     .and_then(|w| head[w..].find('>').map(|g| w + g + 1))
                     .ok_or_else(|| format!("{name} has no worksheet tag"))?;
-                head.insert_str(open, &format!("<sheetPr>{tab}</sheetPr>"));
+                let mode = if filtered { " filterMode=\"1\"" } else { "" };
+                let tab = tab.unwrap_or_default();
+                head.insert_str(open, &format!("<sheetPr{mode}>{tab}</sheetPr>"));
             }
-            let tail = text.as_bytes()[at + "<sheetData>".len()..].to_vec();
+            let mut tail = text[at + "<sheetData>".len()..].to_owned();
+            if let Some(filter) = filter {
+                // Right after the cells in the schema's order (what `fs-io`
+                // keeps goes around it).
+                tail.insert_str("</sheetData>".len(), &filter.to_xml().to_xml());
+            }
+            let tail = tail.into_bytes();
             if let Some((r1, r2, c1, c2)) = dimension {
                 let mut range = Vec::new();
                 push_column(&mut range, c1);
@@ -795,13 +821,18 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                     tail,
                 }),
             ));
-        } else if name == "xl/workbook.xml" && recalc_on_load {
-            // Excel works the values out again when it opens the file.
-            let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-            if !text.contains("<calcPr/>") {
-                return Err("the engine wrote no calculation settings".to_owned());
+        } else if name == "xl/workbook.xml" {
+            let mut text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+            // Excel hides the names it gives filters' ranges.
+            let named = format!("<definedName name=\"{FILTER_NAME}\"");
+            text = text.replace(&named, &format!("{named} hidden=\"1\""));
+            if recalc_on_load {
+                // Excel works the values out again when it opens the file.
+                if !text.contains("<calcPr/>") {
+                    return Err("the engine wrote no calculation settings".to_owned());
+                }
+                text = text.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
             }
-            let text = text.replacen("<calcPr/>", "<calcPr fullCalcOnLoad=\"1\"/>", 1);
             parts.push((name, Body::Plain(text.into_bytes())));
         } else if name == "xl/styles.xml" {
             // Ours, which keep what IronCalc's lose; its conditional
@@ -829,6 +860,32 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         recalc_on_load,
         changes,
     })
+}
+
+/// The hidden name Excel gives a sheet's filtered range.
+pub(crate) const FILTER_NAME: &str = "_xlnm._FilterDatabase";
+
+/// Names the filters' ranges, as Excel does (it expects them).
+fn name_filters(workbook: &mut Workbook, filters: &[Option<Arc<AutoFilter>>]) {
+    for (i, filter) in filters.iter().enumerate() {
+        let (Some(f), Some(ws)) = (filter, workbook.worksheets.get(i)) else {
+            continue;
+        };
+        let a = f.area;
+        let name = DefinedName {
+            name: FILTER_NAME.to_owned(),
+            formula: format!(
+                "{}!${}${}:${}${}",
+                crate::structure::quote_sheet(&ws.name),
+                crate::column_letters(a.left),
+                a.top,
+                crate::column_letters(a.right),
+                a.bottom
+            ),
+            sheet_id: Some(ws.sheet_id),
+        };
+        workbook.defined_names.push(name);
+    }
 }
 
 /// A sheet's tab color as <tabColor>; None without one.

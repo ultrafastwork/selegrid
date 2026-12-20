@@ -690,6 +690,7 @@ dependencies = [
 name = "fs-calc"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crc32fast",
  "flate2",
  "ironcalc",
