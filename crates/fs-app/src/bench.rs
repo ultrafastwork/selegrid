@@ -1,5 +1,6 @@
 //! `--scroll-bench`: fills a sheet, scrolls it by itself for a few seconds
 //! and writes what each frame cost, then quits. The M1 performance check.
+//! With a file on the command line it scrolls that instead.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -24,6 +25,8 @@ pub struct ScrollBench {
     pub formatted: bool,
     /// Conditional formats over every cell (`--bench-rules`).
     pub rules: bool,
+    /// Draw the pictures of a file scrolled (`--bench-no-pictures`: don't).
+    pub pictures: bool,
 }
 
 /// The phases: how many points each frame scrolls, and for how long.

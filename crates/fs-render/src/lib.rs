@@ -5,6 +5,7 @@
 //! Sizes are points (DIPs); see [`units`] for Excel's units.
 
 pub mod axis;
+pub mod pictures;
 pub mod scene;
 pub mod text_cache;
 pub mod units;

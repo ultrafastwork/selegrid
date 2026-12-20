@@ -362,6 +362,35 @@ impl SheetLayout {
         }
     }
 
+    /// The point of the sheet at (`x`, `y`) of the view, past the cells on
+    /// screen too (a drag may leave them).
+    pub fn sheet_point(&self, vp: &Viewport, x: f64, y: f64) -> (f64, f64) {
+        let at = |view: AxisView<'_>, pos: f64| {
+            let scroll_start = view.scroll_start();
+            if view.frozen > 0 && pos < scroll_start {
+                pos - view.header
+            } else {
+                view.scroll_origin() + view.scroll + pos - scroll_start
+            }
+        };
+        (at(self.col_view(vp), x), at(self.row_view(vp), y))
+    }
+
+    /// The parts of the sheet the panes show, as [`Self::sheet_point`]s:
+    /// (from, to) along the columns, and along the rows.
+    pub fn shown_parts(&self, vp: &Viewport) -> [Vec<(f64, f64)>; 2] {
+        let parts = |view: AxisView<'_>| {
+            let start = view.scroll_start();
+            let origin = view.scroll_origin() + view.scroll;
+            let mut parts = vec![(origin, origin + (view.len - start).max(0.0))];
+            if view.frozen > 0 {
+                parts.push((0.0, start - view.header));
+            }
+            parts
+        };
+        [parts(self.col_view(vp)), parts(self.row_view(vp))]
+    }
+
     /// The cell nearest to (`x`, `y`), for drags that leave the cells:
     /// positions above or left of the cells give the first row or column
     /// shown, below or right the last.
@@ -463,6 +492,14 @@ mod tests {
         assert_eq!(s.hit(&vp, 110.0, 65.0), Hit::Cell { row: 13, col: 3 });
         assert_eq!(s.row_pos(&vp, 2), 40.0);
         assert_eq!(s.row_pos(&vp, 14), 80.0);
+        // Points of the sheet, over the frozen part and past it.
+        assert_eq!(s.sheet_point(&vp, 50.0, 30.0), (10.0, 10.0));
+        assert_eq!(s.sheet_point(&vp, 110.0, 65.0), (134.0, 245.0));
+        let [cols, rows] = s.shown_parts(&vp);
+        assert_eq!(cols, vec![(128.0, 704.0), (0.0, 64.0)]);
+        assert_eq!(rows, vec![(240.0, 400.0), (0.0, 40.0)]);
+        // Left of the headers of a sheet with nothing frozen.
+        assert_eq!(sheet().sheet_point(&view(), 30.0, 25.0), (-10.0, 5.0));
     }
 
     #[test]

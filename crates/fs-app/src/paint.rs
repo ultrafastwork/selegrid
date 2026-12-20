@@ -27,6 +27,7 @@ fn adaptive(role: Role) -> AdaptiveColor {
         Role::Button => AdaptiveColor::rgb(0xf6f6f6, 0x333333),
         Role::ButtonFrame => AdaptiveColor::rgb(0xababab, 0x6a6a6a),
         Role::ButtonMark => AdaptiveColor::rgb(0x444444, 0xd0d0d0),
+        Role::PictureFrame => AdaptiveColor::rgb(0x8a8a8a, 0xa8a8a8),
         Role::HeaderAccent | Role::SelectionBorder | Role::ResizeGuide => {
             AdaptiveColor::rgb(0x217346, 0x5dbb82)
         }
@@ -231,6 +232,36 @@ pub fn painter(
                     .translate(*x as f32, *y as f32)
                     .rotate(Radians(-(degrees.to_radians() as f32)))
                     .translate(-*x as f32, -*y as f32);
+            }
+            Item::PushFlip { x, y, h, v } => {
+                let (x, y) = (*x as f32, *y as f32);
+                let side = |flipped: bool| if flipped { -1.0_f32 } else { 1.0 };
+                p = p
+                    .save()
+                    .translate(x, y)
+                    .scale(side(*h), side(*v))
+                    .translate(-x, -y);
+            }
+            Item::Image { uri, rect } => {
+                p = p.draw_image(uri, bounds(rect));
+            }
+            Item::Handle { x, y, radius } => {
+                // White in dark mode too, as on every picture.
+                p = p
+                    .fill_style(palette.color(Role::Rgb(0xff_ff_ff)))
+                    .stroke_style(palette.color(Role::PictureFrame))
+                    .line_width(1.0)
+                    .begin_path()
+                    .arc(
+                        *x as f32,
+                        *y as f32,
+                        *radius as f32,
+                        Radians(0.0),
+                        Radians(std::f32::consts::TAU),
+                    )
+                    .fill()
+                    .stroke();
+                fill = None;
             }
             Item::PopClip => {
                 p = p.restore();

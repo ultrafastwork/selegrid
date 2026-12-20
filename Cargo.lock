@@ -714,6 +714,7 @@ name = "fs-io"
 version = "0.1.0"
 dependencies = [
  "fs-calc",
+ "image",
  "log",
  "memchr",
  "quick-xml",
@@ -1050,9 +1051,12 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

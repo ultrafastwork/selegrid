@@ -300,6 +300,8 @@ pub enum Drag {
         source: CellRange,
         target: Option<(fs_core::fill::FillDirection, CellRange)>,
     },
+    /// Moving or resizing the selected pictures ([`crate::pictures`]).
+    Picture,
 }
 
 /// The pointer's shape over the grid.
@@ -311,6 +313,11 @@ pub enum PointerShape {
     RowResize,
     /// Over the fill handle.
     Crosshair,
+    /// Over a picture.
+    Move,
+    /// Over a picture's handle, by how it resizes: in eighths of a turn
+    /// clockwise from left and right (0 to 3).
+    Handle(u8),
 }
 
 /// Modifier keys held.
@@ -465,6 +472,8 @@ pub struct GridModel {
     pub(crate) slow_export: bool,
     /// Tells this workbook from the ones opened before it.
     pub(crate) generation: u64,
+    /// The pictures over the cells.
+    pub(crate) pictures: crate::pictures::Pictures,
 }
 
 impl GridModel {
@@ -477,7 +486,8 @@ impl GridModel {
             .get(sheet as usize)
             .map(|t| t.name.clone())
             .unwrap_or_default();
-        Self {
+        let mut model = Self {
+            pictures: crate::pictures::Pictures::default(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             tabs,
             active_name,
@@ -540,7 +550,9 @@ impl GridModel {
             pending_open: None,
             last_input: Instant::now(),
             slow_export: false,
-        }
+        };
+        model.place_pictures();
+        model
     }
 
     /// The view with its row-number band as wide as the rows shown need.
@@ -619,6 +631,7 @@ impl GridModel {
             buttons: self.filter_buttons(),
             list_button: self.list_button(),
             filtered: self.filtered_span(),
+            pictures: Vec::new(),
         }
     }
 
@@ -655,7 +668,8 @@ impl GridModel {
         }
         let viewport = self.fitted_viewport();
         self.rules_left = self.ready_rules(&viewport);
-        let selection = self.selection_view();
+        let mut selection = self.selection_view();
+        selection.pictures = self.picture_views(&viewport);
         let mut cells = SheetCells {
             conds: self.workbook.engine().cond_formats(self.sheet).is_some(),
             engine: self.workbook.engine(),
@@ -705,6 +719,9 @@ impl GridModel {
     /// What the name box shows: the active cell, or the size of the block
     /// being selected.
     pub fn name_box(&self) -> String {
+        if let Some(name) = self.picked_name() {
+            return name;
+        }
         let last = self.selection.last();
         if self.drag == Some(Drag::Select) && !last.is_single_cell() {
             block_size(last)
@@ -750,6 +767,7 @@ impl GridModel {
         self.sync_sheets();
         self.layout = layout_of(self.workbook.engine(), self.sheet);
         self.viewport = self.layout.clamp_scroll(self.viewport);
+        self.place_pictures();
     }
 
     /// Runs `command` through the undo history; a failure goes to the
@@ -900,7 +918,11 @@ impl GridModel {
             Some(Drag::ResizeRow { .. }) => return PointerShape::RowResize,
             Some(Drag::Select | Drag::Point) => return PointerShape::Normal,
             Some(Drag::Fill { .. }) => return PointerShape::Crosshair,
+            Some(Drag::Picture) => return self.picture_drag_pointer(),
             None => {}
+        }
+        if let Some(shape) = self.picture_pointer(x, y) {
+            return shape;
         }
         if self.on_fill_handle(x, y) {
             return PointerShape::Crosshair;
@@ -928,12 +950,15 @@ impl GridModel {
         self.tab_origin = None;
         self.navigator.end_mode = false;
         self.message = None;
-        if self.on_fill_handle(x, y) {
-            self.press_fill_handle(clicks, mods);
-            return;
-        }
         if self.list_button().is_some_and(|r| r.contains(x, y)) {
             self.open_list();
+            return;
+        }
+        if self.press_picture(x, y, mods) {
+            return;
+        }
+        if self.on_fill_handle(x, y) {
+            self.press_fill_handle(clicks, mods);
             return;
         }
         if let Some(col) = self.filter_button_hit(x, y) {
@@ -1011,6 +1036,7 @@ impl GridModel {
             Some(Drag::Select) => self.extend_to_pointer(),
             Some(Drag::Point) => self.point_to_pointer(),
             Some(Drag::Fill { .. }) => self.fill_to_pointer(),
+            Some(Drag::Picture) => self.picture_to_pointer(),
             Some(Drag::ResizeCol {
                 col,
                 start,
@@ -1057,7 +1083,7 @@ impl GridModel {
     pub fn pointer_left(&mut self, x: f64, y: f64) {
         if !matches!(
             self.drag,
-            Some(Drag::Select | Drag::Point | Drag::Fill { .. })
+            Some(Drag::Select | Drag::Point | Drag::Fill { .. } | Drag::Picture)
         ) {
             return;
         }
@@ -1107,7 +1133,7 @@ impl GridModel {
     pub fn auto_scroll_speed(&self) -> (f64, f64) {
         if !matches!(
             self.drag,
-            Some(Drag::Select | Drag::Point | Drag::Fill { .. })
+            Some(Drag::Select | Drag::Point | Drag::Fill { .. } | Drag::Picture)
         ) {
             return (0.0, 0.0);
         }
@@ -1142,6 +1168,7 @@ impl GridModel {
         match self.drag {
             Some(Drag::Point) => self.point_to_pointer(),
             Some(Drag::Fill { .. }) => self.fill_to_pointer(),
+            Some(Drag::Picture) => self.picture_to_pointer(),
             _ => self.extend_to_pointer(),
         }
         moved || self.selection != before || self.push != pushed
@@ -1177,6 +1204,7 @@ impl GridModel {
             }
             Some(Drag::Select) => self.paint_selection(),
             Some(Drag::Fill { source, target }) => self.finish_fill(source, target),
+            Some(Drag::Picture) => self.finish_picture_drag(),
             _ => {}
         }
     }
@@ -1588,6 +1616,9 @@ impl GridModel {
         self.message = None;
         if !matches!(key, GridKey::Advance(_)) {
             self.tab_origin = None;
+        }
+        if self.picture_key(key, mods) {
+            return true;
         }
         let vp = self.fitted_viewport();
         match key {

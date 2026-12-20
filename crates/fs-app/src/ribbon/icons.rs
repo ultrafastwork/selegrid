@@ -61,6 +61,7 @@ pub enum Icon {
     Filter,
     ClearFilter,
     Reapply,
+    Pictures,
     Validation,
     Find,
     Function,
@@ -383,6 +384,12 @@ pub fn markup(icon: Icon) -> String {
         Icon::Validation => {
             line("M2 2.2H11V5.4H2ZM2 7.6H8M2 7.6V10.8H7") + &accent(GREEN, "M8.4 11.4L10.6 13.6L14.4 8.6")
         }
+        Icon::Pictures => [
+            line("M1.8 2.6H14.2V13.4H1.8Z"),
+            format!(r#"<circle cx="5.2" cy="5.8" r="1.3" stroke="{ORANGE}"/>"#),
+            accent(GREEN, "M2.4 12L6.2 8.2L8.6 10.6L11 7.6L13.8 10.8"),
+        ]
+        .concat(),
         Icon::Reapply => {
             line("M1.6 2.6H11L7.6 6.6V11L5 12.4V6.6Z")
                 + &accent(GREEN, "M14 9.6A2.8 2.8 0 1 0 14.2 12M14.2 8.2V10H12.4")

@@ -89,6 +89,8 @@ pub enum ContextKind {
     Rows,
     Cols,
     Cells,
+    /// The selected pictures.
+    Pictures,
     Nothing,
 }
 
@@ -239,6 +241,7 @@ impl GridModel {
         self.viewport.scroll_x = scroll.0;
         self.viewport.scroll_y = scroll.1;
         self.viewport = self.layout.clamp_scroll(self.viewport);
+        self.leave_pictures();
     }
 
     pub(crate) fn sheet_action(&mut self, action: SheetAction) {
@@ -428,6 +431,11 @@ impl GridModel {
         if self.editor.is_some() && !self.commit_for_save() {
             return ContextKind::Nothing;
         }
+        if self.is_on_picture(x, y) {
+            self.context_press_picture(x, y);
+            return ContextKind::Pictures;
+        }
+        self.unpick_pictures();
         let vp = self.fitted_viewport();
         let inside = |s: &Selection, c: CellRef| s.ranges().iter().any(|r| r.contains(c));
         match self.layout.hit(&vp, x, y) {
@@ -644,6 +652,7 @@ impl GridModel {
     /// Go To or the name box: a reference (`B7`, `A1:C5`, `Sheet2!B2`) or
     /// a defined name; selects it, on its sheet.
     pub(crate) fn go_to_reference(&mut self, text: &str) {
+        self.unpick_pictures();
         match find::go_to(&self.workbook, text, self.sheet) {
             Ok(target) => {
                 let hidden = self

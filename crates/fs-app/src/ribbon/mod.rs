@@ -216,6 +216,7 @@ impl Ribbon {
                     files.open(Some(path));
                 }
             }
+            FileCmd::Pictures => files.insert_pictures(),
             FileCmd::Exit => files.close(),
         }
     }

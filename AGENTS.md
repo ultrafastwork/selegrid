@@ -66,6 +66,10 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   Conditional formats: `a_million_cells_of_rules` (fs-calc, as the sort's); scrolling over them, `--bench-rules` with
   `--scroll-bench`. Against Excel: `./scripts/excel-cond.ps1 a.xlsx [b.xlsx ...]` (rules after saving, and each cell's fill,
   text color and bold) and `./scripts/excel-valid.ps1 a.xlsx [b.xlsx ...]` (validation after saving, and whether each cell fits).
+- Pictures (M9): `./scripts/excel-pictures.ps1 a.xlsx [b.xlsx ...] [-OursOnly]` compares every picture's place and size,
+  as Excel sees them, with ours and with a saved copy's; `./scripts/excel-insert.ps1 <folder>` inserts 22 pictures of every
+  kind (formats, resolutions, camera turns) in ours and in Excel and compares. Scrolling a real file: `fs-app.exe <file>
+  --scroll-bench <out>`, with `--bench-no-pictures` for the same without drawing them.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

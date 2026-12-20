@@ -15,7 +15,8 @@ pub struct Options {
     /// `--scroll-bench <file> [--bench-rows N] [--bench-cols N]
     /// [--bench-formatted] [--bench-rules]`: fill a sheet (with fonts, fills,
     /// borders and number formats; with conditional formats), scroll it, write
-    /// the frame costs to `file`, then quit.
+    /// the frame costs to `file`, then quit. With a file to open it scrolls
+    /// that one (`--bench-no-pictures`: without drawing its pictures).
     pub scroll_bench: Option<ScrollBench>,
     /// `--window-size WxH`: the window's size in points (default 1200x800).
     pub window_size: Option<(i32, i32)>,
@@ -29,7 +30,7 @@ pub struct Options {
 pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Options, String> {
     let mut options = Options::default();
     let (mut rows, mut cols) = (1_000_000u32, 10u32);
-    let (mut formatted, mut rules) = (false, false);
+    let (mut formatted, mut rules, mut pictures) = (false, false, true);
     let mut window = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -51,6 +52,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
                     cols: 0,
                     formatted: false,
                     rules: false,
+                    pictures: true,
                 });
             }
             Some("--bench-rows") => {
@@ -61,6 +63,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
             }
             Some("--bench-formatted") => formatted = true,
             Some("--bench-rules") => rules = true,
+            Some("--bench-no-pictures") => pictures = false,
             Some("--window-size") => window = Some(parse_size(&value("--window-size")?)?),
             Some(flag) if flag.starts_with("--") => {
                 return Err(format!("unknown argument {flag}"));
@@ -74,6 +77,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
         bench.cols = cols;
         bench.formatted = formatted;
         bench.rules = rules;
+        bench.pictures = pictures;
     }
     options.window_size = window;
     Ok(options)
@@ -127,6 +131,21 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_a_file_with_or_without_its_pictures() {
+        let parsed = parse_args(args(&[
+            "--scroll-bench",
+            "o",
+            "a.xlsx",
+            "--bench-no-pictures",
+        ]));
+        let Ok(options) = parsed else {
+            panic!("{parsed:?}")
+        };
+        assert_eq!(options.file, Some(PathBuf::from("a.xlsx")));
+        assert_eq!(options.scroll_bench.map(|b| b.pictures), Some(false));
+    }
+
+    #[test]
     fn parses_a_file_to_open() {
         assert_eq!(
             parse_args(args(&[r"C:\a b\Budget.xlsx"])).map(|o| o.file),
@@ -146,6 +165,7 @@ mod tests {
                 cols: 10,
                 formatted: false,
                 rules: false,
+                pictures: true,
             }))
         );
         assert!(parse_args(args(&["--scroll-bench", "s", "--bench-rows", "0"])).is_err());

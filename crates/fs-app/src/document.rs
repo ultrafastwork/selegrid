@@ -237,7 +237,7 @@ impl GridModel {
             FileFormat::Xlsx if !self.doc.lost_accepted => self.doc.kept.lost.clone(),
             FileFormat::Csv(_) if !self.doc.csv_accepted => {
                 vec![
-                    "Only the active sheet's values are saved: formulas, formatting, column widths and other sheets are lost."
+                    "Only the active sheet's values are saved: formulas, formatting, column widths, pictures and other sheets are lost."
                         .to_owned(),
                 ]
             }
@@ -416,10 +416,12 @@ impl GridModel {
         let (width, height) = (self.viewport.width, self.viewport.height);
         let stats = self.stats.take();
         let alerts = std::mem::take(&mut self.alerts);
+        let pictures = self.pictures.shown;
         *self = GridModel::new(workbook, sheet, self.measure);
         self.resize(width, height);
         self.stats = stats;
         self.alerts = alerts;
+        self.pictures.shown = pictures;
     }
 
     /// The status bar's word on file work: "Saving Budget.xlsx...".

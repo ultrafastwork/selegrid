@@ -32,10 +32,12 @@ pub mod grid;
 pub mod looks;
 pub mod model;
 pub mod paint;
+pub mod pictures;
 pub mod ribbon;
 pub mod rule_windows;
 pub mod rules;
 pub mod sheets;
+pub mod shelf;
 pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
@@ -103,7 +105,9 @@ fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
 /// The workbook the window opens with: an empty one, or the benchmark's
 /// filled one. `None` (logged) when the engine can't make one.
 fn first_workbook() -> Option<(IronCalcEngine, String)> {
-    if let Some(b) = SCROLL_BENCH.get() {
+    if let Some(b) = SCROLL_BENCH.get()
+        && FILE_ARG.get().is_none()
+    {
         let filled = bench::filled_engine(b.rows, b.cols, b.formatted).and_then(|(mut e, t)| {
             if b.rules {
                 bench::rule_cells(&mut e, b.rows, b.cols).map_err(|e| e.to_string())?;
@@ -168,6 +172,9 @@ pub fn App() -> impl IntoElement {
         grid::measure,
     ));
     let files = Files::new(grid);
+    shelf::install();
+    let pictures_task = stored(None::<Spawned<()>>);
+    pictures_task.replace(Some(grid.watch_pictures()));
     // For checking both looks without changing Windows' setting.
     match std::env::var("FS_APPEARANCE").as_deref() {
         Ok("light") => set_color_scheme(Appearance::Light),
@@ -215,7 +222,10 @@ pub fn App() -> impl IntoElement {
             }
         }
         if let Some(b) = SCROLL_BENCH.get() {
-            bench::run(grid, b.clone(), bench_header.clone());
+            match FILE_ARG.get() {
+                Some(path) => files.bench(path.clone(), b.clone()),
+                None => bench::run(grid, b.clone(), bench_header.clone()),
+            }
         }
         if !benchmarking {
             files.start(FILE_ARG.get().cloned());
@@ -253,9 +263,8 @@ pub fn App() -> impl IntoElement {
                 .bg(move || theme().background)
                 .text_color(move || theme().foreground)
                 .on_file_drop(move |e: &FileDropEvent| {
-                    if let Some(path) = e.uris.first().and_then(|u| files::path_of_file_url(u)) {
-                        files.open(Some(path));
-                    }
+                    let paths = e.uris.iter().filter_map(|u| files::path_of_file_url(u));
+                    files.dropped(paths.collect(), e.page_position);
                 })
                 .child(ribbon::view::title_row(ribbon))
                 .child(ribbon::view::ribbon_view(ribbon))

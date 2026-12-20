@@ -138,6 +138,10 @@ pub enum Input {
         id: u64,
         result: Result<u32, String>,
     },
+    /// Images read by a worker, to put on the sheet.
+    InsertPictures(Handoff<crate::pictures::Inserts>),
+    /// A command for the selected pictures.
+    Picture(crate::pictures::PictureAction),
     /// A sheet tab's command, or Ctrl+Page Up / Page Down.
     Sheet(SheetAction),
     /// Insert, delete, hide or unhide the selected rows or columns.
@@ -478,6 +482,8 @@ impl GridModel {
             Input::Paste { special, ours } => self.paste(special, ours),
             Input::PasteForeign { block, special } => self.paste_foreign(&block, special),
             Input::ClipboardWritten { id, result } => self.clipboard_written(id, result),
+            Input::InsertPictures(inserts) => self.insert_pictures(&inserts),
+            Input::Picture(action) => self.picture_action(action),
             Input::Sheet(action) => self.sheet_action(action),
             Input::Lines(action) => self.line_action(action),
             Input::Find { options, action } => self.find(&options, action),
@@ -971,8 +977,14 @@ impl GridModel {
                 return;
             }
         }
+        let on_picture = self.is_on_picture(x, y);
         self.press(x, y, mods, clicks);
-        if clicks >= 2 && matches!(hit, Hit::Cell { .. }) && !mods.shift && !mods.ctrl {
+        if clicks >= 2
+            && !on_picture
+            && matches!(hit, Hit::Cell { .. })
+            && !mods.shift
+            && !mods.ctrl
+        {
             self.drag = None;
             self.start_edit(false);
         }

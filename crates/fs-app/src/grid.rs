@@ -5,9 +5,10 @@
 //! model's dialogs.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fs_core::navigation::{Direction, NavKey};
 use fs_core::{Advance, EditMode, RecalcJob, RulesLeft};
@@ -15,7 +16,7 @@ use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
 use crate::data::{DataAction, Dialog};
-use crate::document::{FileTask, WriteTarget};
+use crate::document::{FileTask, Handoff, WriteTarget};
 use crate::filters::{FilterAction, FilterChoice};
 use crate::system_clipboard;
 use nsh_base::{alert_dialog, theme};
@@ -32,9 +33,12 @@ use crate::editing::{
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{ANT_DASH, Palette, painter};
+use crate::pictures::{Inserts, PictureAction, load};
 use crate::sheets::{ContextKind, LineAction, SheetAction};
+use crate::shelf;
 use crate::valid::ValidAction;
 use fs_calc::Axis;
+use fs_calc::drawing::Placement;
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
 
@@ -94,6 +98,9 @@ pub struct Grid {
     /// The latest clipboard write and read, on worker threads.
     clip_write: Stored<Option<Spawned<()>>>,
     clip_read: Stored<Option<Spawned<()>>>,
+    /// Image files being read, and how many are.
+    reading: Stored<Vec<Spawned<()>>>,
+    readers: Stored<usize>,
     /// The copied cells' dash offset, marching while there are any.
     ants: Stored<Option<AnimatedValue>>,
     /// A popup menu is open: the canvas captures no keys meanwhile (NSH's
@@ -414,6 +421,8 @@ impl Grid {
             writes_running: stored(0),
             clip_write: stored(None),
             clip_read: stored(None),
+            reading: stored(Vec::new()),
+            readers: stored(0),
             ants: stored(None),
             menu_open: signal(false),
             menu: stored(None),
@@ -757,12 +766,33 @@ impl Grid {
                 });
                 self.clip_write.replace(Some(task));
             }
-            ClipTask::Read { special } => {
+            ClipTask::WritePictures { id, pictures } => {
+                system_clipboard::newest(id);
                 let task = self.spawn_task(async move {
-                    let read = blocking(system_clipboard::read).await;
+                    let done =
+                        blocking(move || system_clipboard::write_pictures(id, &pictures)).await;
+                    let result = done.unwrap_or_else(|err| Err(err.to_string()));
+                    if result.as_ref().is_err_and(|e| e == "a newer copy came") {
+                        return;
+                    }
+                    grid.update(|m| m.input(Input::ClipboardWritten { id, result }));
+                });
+                self.clip_write.replace(Some(task));
+            }
+            ClipTask::Read { special } => {
+                let generation = self.model.with(|m| m.generation);
+                let task = self.spawn_task(async move {
+                    let read = blocking(move || {
+                        let found = system_clipboard::read()?;
+                        Ok(found.map(|f| f.images(generation)))
+                    })
+                    .await;
                     let read = read.unwrap_or_else(|err| Err(err.to_string()));
                     grid.update(|m| match read {
-                        Ok(Some(block)) => m.input(Input::PasteForeign {
+                        Ok(Some(Ok(images))) => {
+                            m.input(Input::InsertPictures(Handoff::new(images)));
+                        }
+                        Ok(Some(Err(block))) => m.input(Input::PasteForeign {
                             block: Arc::new(block),
                             special,
                         }),
@@ -775,6 +805,53 @@ impl Grid {
                 self.clip_read.replace(Some(task));
             }
         }
+    }
+
+    /// Reads image files on a worker and puts them on the sheet: at `at` (a
+    /// point of the window they were dropped on), else at the active cell.
+    pub fn insert_files(self, paths: Vec<PathBuf>, at: Option<Point<Points>>) {
+        let grid = self;
+        let generation = self.model.with(|m| m.generation);
+        let task = self.spawn_task(async move {
+            let canvas = grid.focus.measure().await;
+            let at = at.zip(canvas).map(|(at, canvas)| {
+                let (x, y) = point(at);
+                let (left, top) = point(canvas.page);
+                (x - left, y - top)
+            });
+            let read = blocking(move || load(&paths)).await;
+            let (ready, failed) = read.unwrap_or_else(|err| (Vec::new(), vec![err.to_string()]));
+            grid.send(Input::InsertPictures(Handoff::new(Inserts {
+                generation,
+                at,
+                ready,
+                failed,
+            })));
+            grid.refocus();
+            grid.readers.with(|n| *n = n.saturating_sub(1));
+        });
+        self.reading.with(|tasks| {
+            // The finished ones go once none runs.
+            if self.readers.with(|n| *n == 0) {
+                tasks.clear();
+            }
+            tasks.push(task);
+        });
+        self.readers.with(|n| *n += 1);
+    }
+
+    /// Draws again whenever pictures are ready, and once more when they
+    /// show: what they replace goes then.
+    pub fn watch_pictures(self) -> Spawned<()> {
+        let grid = self;
+        self.spawn_task(async move {
+            loop {
+                shelf::came().await;
+                grid.revision.update(|r| *r = r.wrapping_add(1));
+                timer(shelf::SETTLES + Duration::from_millis(20)).await;
+                grid.revision.update(|r| *r = r.wrapping_add(1));
+            }
+        })
     }
 
     /// Starts the marching ants when cells are copied and stops them after:
@@ -1126,6 +1203,11 @@ impl Grid {
             PointerShape::ColResize => Cursor::ColResize,
             PointerShape::RowResize => Cursor::RowResize,
             PointerShape::Crosshair => Cursor::Crosshair,
+            PointerShape::Move => Cursor::Move,
+            PointerShape::Handle(0) => Cursor::EwResize,
+            PointerShape::Handle(1) => Cursor::NwseResize,
+            PointerShape::Handle(2) => Cursor::NsResize,
+            PointerShape::Handle(_) => Cursor::NeswResize,
         };
         if self.cursor.get_untracked() != cursor {
             self.cursor.set(cursor);
@@ -1267,8 +1349,10 @@ impl Grid {
         canvas(move || {
             grid.revision.get();
             let palette = Palette::current();
+            let ratio = f64::from(pixel_ratio());
             let drawing = grid.model.with(|m| {
                 let started = Instant::now();
+                m.set_pixel_ratio(ratio);
                 let scene = m.scene();
                 let looks = &m.looks;
                 let drawing = grid.ants.with(|ants| {
@@ -1356,6 +1440,8 @@ impl Grid {
             let (x, y) = point(e.position);
             let dragging = grid.model.with(|m| m.is_pressed());
             if dragging && e.pressed_button.is_some() {
+                grid.model
+                    .with(|m| m.set_pointer_mods(mods_of(e.modifiers)));
                 grid.send(Input::DragTo(x, y));
                 grid.start_auto_scroll();
             } else if dragging {
@@ -1490,9 +1576,38 @@ impl Grid {
         let mut items = vec![
             MenuItem::new("Cut\tCtrl+X").on_select(send(Input::Copy { cut: true })),
             MenuItem::new("Copy\tCtrl+C").on_select(send(Input::Copy { cut: false })),
+        ];
+        if kind == ContextKind::Pictures {
+            let now = self.model.with(|m| m.picked_placement());
+            let place = |label: &'static str, placement: Placement| {
+                MenuItem::new(label)
+                    .checked(now == Some(placement))
+                    .on_select(send(Input::Picture(PictureAction::Place(placement))))
+            };
+            items.extend([
+                MenuItem::new("Paste\tCtrl+V").on_select(move || {
+                    grid.paste(PasteSpecial::default());
+                    grid.focus.focus();
+                }),
+                MenuItem::new("Delete\tDel")
+                    .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
+                MenuItem::separator(),
+                MenuItem::new("Bring to Front")
+                    .on_select(send(Input::Picture(PictureAction::BringToFront))),
+                MenuItem::new("Send to Back")
+                    .on_select(send(Input::Picture(PictureAction::SendToBack))),
+                MenuItem::separator(),
+                place("Move and size with cells", Placement::MoveAndSize),
+                place("Move but don't size with cells", Placement::Move),
+                place("Don't move or size with cells", Placement::Free),
+            ]);
+            self.show_menu(items);
+            return;
+        }
+        items.extend([
             MenuItem::submenu("Paste Options", grid.paste_items()),
             MenuItem::separator(),
-        ];
+        ]);
         match kind {
             ContextKind::Rows | ContextKind::Cols => {
                 let axis = if kind == ContextKind::Rows {
@@ -1536,7 +1651,7 @@ impl Grid {
                     MenuItem::submenu("Sort", grid.sort_items()),
                 ]);
             }
-            ContextKind::Nothing => return,
+            ContextKind::Pictures | ContextKind::Nothing => return,
         }
         self.show_menu(items);
     }

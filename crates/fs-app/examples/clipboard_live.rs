@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fs_app::system_clipboard;
+use fs_app::system_clipboard::{self, Found};
 use fs_io::clipboard::{Formats, read_xml};
 
 fn main() {
@@ -47,7 +47,9 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "get" => {
-            let read = system_clipboard::read()?.ok_or("the clipboard holds nothing to paste")?;
+            let Some(Found::Cells(read)) = system_clipboard::read()? else {
+                return Err("the clipboard holds no cells to paste".to_owned());
+            };
             let expected =
                 read_xml(&file(&folder, "xmlss.xml")?).ok_or("xmlss.xml holds no table")?;
             if read != expected {

@@ -13,6 +13,7 @@ pub mod filter;
 pub mod find;
 pub mod format;
 pub mod navigation;
+pub mod pictures;
 pub mod rules;
 pub mod selection;
 pub mod sort;

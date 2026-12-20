@@ -5,11 +5,14 @@
 //!
 //! Drawing order: per pane, the background, gridlines, cell fills, merged
 //! areas (hiding their inner gridlines), cell texts (with the gridlines
-//! they overflow hidden), cell borders, the selection's tint and borders;
-//! then the headers, the corner and the frozen-pane lines. Panes are drawn
+//! they overflow hidden), cell borders, the selection's tint and borders,
+//! pictures; then the headers, the corner and the frozen-pane lines. Panes are drawn
 //! scrolled first, frozen last, each frozen one clipped to its area.
 
+use std::sync::Arc;
+
 use crate::axis::Axis;
+use crate::pictures::PictureView;
 use crate::viewport::{Line, SheetLayout, Span, Viewport};
 
 /// The width of the widest digit, in points, for header sizing and the
@@ -47,6 +50,8 @@ pub enum Role {
     Button,
     ButtonFrame,
     ButtonMark,
+    /// The outline and handles of a selected picture.
+    PictureFrame,
     /// The accent line on selected headers' inner edge.
     HeaderAccent,
     /// The tint over selected cells.
@@ -314,7 +319,26 @@ pub enum Item {
         y: f64,
         degrees: f64,
     },
+    /// Mirrors what follows around (`x`, `y`), left to right (`h`) or top to
+    /// bottom (`v`), until the matching [`Item::PopClip`].
+    PushFlip {
+        x: f64,
+        y: f64,
+        h: bool,
+        v: bool,
+    },
     PopClip,
+    /// An image, over all of `rect`.
+    Image {
+        uri: Arc<str>,
+        rect: Rect,
+    },
+    /// A round handle around (`x`, `y`).
+    Handle {
+        x: f64,
+        y: f64,
+        radius: f64,
+    },
 }
 
 /// What a cell shows.
@@ -418,6 +442,8 @@ pub struct SelectionView {
     /// The rows a working filter judges (first, last): their numbers are
     /// blue.
     pub filtered: Option<(u32, u32)>,
+    /// The pictures over the cells, the lowest first.
+    pub pictures: Vec<PictureView>,
 }
 
 /// A button in a filter's header cell.
@@ -890,6 +916,13 @@ fn draw_pane(
 
     draw_buttons(items, pane, selection);
     draw_selection(items, pane, selection);
+    if !selection.pictures.is_empty() {
+        let by = (
+            c0.pos - layout.cols.start(c0.index),
+            r0.pos - layout.rows.start(r0.index),
+        );
+        crate::pictures::draw(items, &selection.pictures, &area, by);
+    }
 
     if pane.clip {
         items.push(Item::PopClip);

@@ -20,9 +20,11 @@ use nsh_core::element::desktop::quit;
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 
+use crate::bench::ScrollBench;
 use crate::document::{Handoff, OpenedFile, SaveState, SaveTarget, display_name};
 use crate::editing::{Alert, Input};
 use crate::grid::Grid;
+use crate::pictures::is_image_file;
 
 /// How often the status bar shows how far opening got.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
@@ -233,6 +235,65 @@ impl Files {
             if self.load(path, None).await {
                 self.clear_recovery().await;
             }
+        });
+    }
+
+    /// Insert > Pictures: asks for image files and puts them on the sheet.
+    pub fn insert_pictures(self) {
+        self.run(async move {
+            let all = fs_io::picture::EXTENSIONS;
+            let dialog = OpenDialog::files()
+                .title("Insert Picture")
+                .button_label("Insert")
+                .multiple(true)
+                .filter(FileFilter::new("All Pictures", all))
+                .filter(FileFilter::new("PNG", ["png"]))
+                .filter(FileFilter::new("JPEG", ["jpg", "jpeg", "jfif"]))
+                .filter(FileFilter::new("GIF", ["gif"]))
+                .filter(FileFilter::new("SVG", ["svg"]))
+                .filter(FileFilter::new("WebP", ["webp"]));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => self.grid.insert_files(paths, None),
+                Ok(None) => {}
+                Err(why) => self.alert(Alert::OpenFailed(why)),
+            }
+        });
+    }
+
+    /// Files dropped on the window at `at`: images go on the sheet, else the
+    /// first one opens.
+    pub fn dropped(self, paths: Vec<PathBuf>, at: Option<Point<Points>>) {
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|p| is_image_file(p));
+        if images.is_empty() {
+            if let Some(first) = others.into_iter().next() {
+                self.open(Some(first));
+            }
+        } else {
+            self.grid.insert_files(images, at);
+        }
+    }
+
+    /// Opens `path`, then runs the scroll benchmark over it.
+    pub fn bench(self, path: PathBuf, bench: ScrollBench) {
+        self.run(async move {
+            let started = Instant::now();
+            let header = if self.load(path.clone(), None).await {
+                format!(
+                    "opened {} in {:.2} s{}",
+                    crate::document::display_name(&path),
+                    started.elapsed().as_secs_f64(),
+                    if bench.pictures {
+                        ""
+                    } else {
+                        " (pictures off)"
+                    }
+                )
+            } else {
+                "could not open the file".to_owned()
+            };
+            self.grid.update(|m| m.show_pictures(bench.pictures));
+            crate::bench::run(self.grid, bench, header);
         });
     }
 

@@ -119,6 +119,8 @@ pub enum FileCmd {
     SaveAs,
     /// The n-th recent file.
     Recent(usize),
+    /// Insert > Pictures asks for files.
+    Pictures,
     Exit,
 }
 
@@ -929,6 +931,7 @@ pub struct Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TabId {
     Home,
+    Insert,
     Formulas,
     Data,
     View,
@@ -936,9 +939,10 @@ pub enum TabId {
 
 impl TabId {
     /// The tabs that hold something, in Excel's order: name and key tip.
-    /// Insert (N) and Review (R) come with their features.
-    pub const ALL: [(TabId, &'static str, &'static str); 4] = [
+    /// Review (R) comes with its features.
+    pub const ALL: [(TabId, &'static str, &'static str); 5] = [
         (TabId::Home, "Home", "H"),
+        (TabId::Insert, "Insert", "N"),
         (TabId::Formulas, "Formulas", "M"),
         (TabId::Data, "Data", "A"),
         (TabId::View, "View", "W"),
@@ -947,6 +951,7 @@ impl TabId {
     pub fn groups(self) -> &'static [Group] {
         match self {
             TabId::Home => HOME,
+            TabId::Insert => INSERT,
             TabId::Formulas => FORMULAS,
             TabId::Data => DATA,
             TabId::View => VIEW,
@@ -1406,6 +1411,21 @@ static FORMULAS: &[Group] = &[
         ],
     },
 ];
+
+static INSERT: &[Group] = &[Group {
+    name: "Illustrations",
+    icon: Icon::Pictures,
+    keys: "ZI",
+    folds: 0,
+    controls: &[Control::new(
+        "Pictures",
+        "P",
+        Icon::Pictures,
+        Kind::Button(|| Cmd::File(FileCmd::Pictures)),
+    )
+    .labelled()
+    .hint("Put pictures from your computer on the sheet.")],
+}];
 
 static DATA: &[Group] = &[SORT_FILTER, DATA_TOOLS];
 

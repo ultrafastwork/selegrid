@@ -22,6 +22,7 @@ use fs_core::{CellRange, CellRef, Workbook};
 
 use crate::editing::Alert;
 use crate::model::{Drag, GridModel, MAX_REFIT_ROWS, Mods};
+use crate::pictures::PictureWrite;
 
 /// What Paste Special pastes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,6 +83,8 @@ pub struct CopyMode {
 pub enum ClipTask {
     /// Put copy `id`'s cells on the clipboard.
     Write { id: u64, data: BlockData },
+    /// Draw copy `id`'s pictures and put them on it.
+    WritePictures { id: u64, pictures: PictureWrite },
     /// Read what another program copied, then paste it.
     Read { special: PasteSpecial },
 }
@@ -130,7 +133,7 @@ impl GridModel {
     /// Ctrl+C (`cut`: Ctrl+X): marks the selection and puts it on the
     /// clipboard.
     pub fn copy(&mut self, cut: bool) {
-        if self.editor.is_some() {
+        if self.editor.is_some() || self.copy_pictures(cut) {
             return;
         }
         if self.selection.ranges().len() > 1 {
@@ -165,6 +168,7 @@ impl GridModel {
                 return;
             }
         };
+        self.forget_copied_pictures();
         self.copies += 1;
         let id = self.copies;
         self.copied = Some(CopyMode {
@@ -195,6 +199,7 @@ impl GridModel {
                 {
                     c.seq = Some(seq);
                 }
+                self.pictures_written(id, seq);
             }
             Err(why) => self.message = Some(format!("Couldn't use the clipboard: {why}")),
         }
@@ -205,7 +210,7 @@ impl GridModel {
     pub fn clipboard_is_ours(&self, current: Option<u32>) -> bool {
         match &self.copied {
             Some(c) => c.seq.is_none() || c.seq == current,
-            None => false,
+            None => self.pictures_are_ours(current),
         }
     }
 
@@ -221,7 +226,9 @@ impl GridModel {
             return;
         }
         if ours && self.copied.is_some() {
+            self.unpick_pictures();
             self.paste_ours(special);
+        } else if ours && self.paste_pictures() {
         } else {
             self.copied = None;
             self.clip_task = Some(ClipTask::Read { special });

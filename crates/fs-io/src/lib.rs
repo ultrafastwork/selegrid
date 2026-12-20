@@ -9,6 +9,8 @@ pub mod clipboard;
 pub mod csv;
 mod drawing;
 pub mod keep;
+pub mod picture;
+pub mod picture_copy;
 pub mod recent;
 pub mod recovery;
 mod shift;
