@@ -45,7 +45,11 @@ type Xml = (String, Element, String);
 /// Cuts `text` into elements, its references and their values taken out.
 fn tree(text: &str) -> Result<(Xml, Vec<Link>), String> {
     let bad = |e: &dyn std::fmt::Display| format!("bad chart: {e}");
-    let position = |r: &Reader<&[u8]>| usize::try_from(r.buffer_position()).unwrap_or(usize::MAX);
+    // Bytes of points taken without the reader, which doesn't count them.
+    let mut skimmed = 0usize;
+    let position = |r: &Reader<&[u8]>, skimmed: usize| {
+        usize::try_from(r.buffer_position()).map_or(usize::MAX, |p| p + skimmed)
+    };
     let mut reader = Reader::from_str(text);
     let mut stack: Vec<Element> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
@@ -53,9 +57,9 @@ fn tree(text: &str) -> Result<(Xml, Vec<Link>), String> {
     let mut saved: Vec<Option<Points>> = Vec::new();
     let mut head = 0;
     loop {
-        let from = position(&reader);
+        let from = position(&reader, skimmed);
         let event = reader.read_event().map_err(|e| bad(&e))?;
-        let to = position(&reader);
+        let to = position(&reader, skimmed);
         let raw = text.get(from..to).ok_or("bad chart: positions")?;
         match event {
             Event::Start(tag) => {
@@ -66,7 +70,7 @@ fn tree(text: &str) -> Result<(Xml, Vec<Link>), String> {
                 if matches!(name.as_str(), "strCache" | "numCache" | "multiLvlStrCache")
                     && let Some(slot) = saved.last_mut()
                 {
-                    *slot = Some(read_cache(&mut reader)?);
+                    *slot = Some(read_cache(&mut reader, &mut skimmed)?);
                     continue;
                 }
                 if is_reference(&name) {
@@ -173,8 +177,40 @@ fn take_reference(
     Node::Element(element)
 }
 
+/// Points from the start of `rest` on, written as Excel does
+/// (`<c:pt idx="0"><c:v>12</c:v></c:pt>`): far quicker than event by event,
+/// and large charts hold hundreds of thousands. Gives each to `put` and
+/// returns the bytes taken; stops before anything else, which is read as
+/// any XML.
+fn skim_points(rest: &[u8], prefix: &str, mut put: impl FnMut(usize, &str)) -> usize {
+    let open = format!("<{prefix}pt idx=\"");
+    let middle = format!("\"><{prefix}v>");
+    let close = format!("</{prefix}v></{prefix}pt>");
+    let mut left = rest;
+    let mut one = || {
+        let r = left.strip_prefix(open.as_bytes())?;
+        let digits = r.iter().take(7).take_while(|b| b.is_ascii_digit()).count();
+        let at = r[..digits]
+            .iter()
+            .fold(0, |n, b| n * 10 + usize::from(b - b'0'));
+        let r = r[digits..].strip_prefix(middle.as_bytes())?;
+        let end = r.iter().position(|b| matches!(b, b'<' | b'&' | b'\r'))?;
+        let text = std::str::from_utf8(&r[..end]).ok()?;
+        let r = r[end..].strip_prefix(close.as_bytes())?;
+        if digits == 0 || at >= fs_calc::MAX_ROWS as usize {
+            return None;
+        }
+        put(at, text);
+        left = r;
+        Some(())
+    };
+    while one().is_some() {}
+    rest.len() - left.len()
+}
+
 /// The values of a `<c:strCache>` or its like, whose start tag was read.
-fn read_cache(reader: &mut Reader<&[u8]>) -> Result<Points, String> {
+/// `skimmed` grows by the bytes the reader doesn't count.
+fn read_cache(reader: &mut Reader<&[u8]>, skimmed: &mut usize) -> Result<Points, String> {
     let mut levels: Vec<Points> = Vec::new();
     let mut points = empty_points();
     let mut count = 0usize;
@@ -197,7 +233,15 @@ fn read_cache(reader: &mut Reader<&[u8]>) -> Result<Points, String> {
             }
         }
     };
+    // The prefix of the points' tags, where some may follow.
+    let mut ahead: Option<String> = None;
     loop {
+        if let Some(prefix) = ahead.take() {
+            let rest = reader.get_mut();
+            let taken = skim_points(rest, &prefix, |at, text| numbers(&mut points, at, text));
+            *rest = &rest[taken..];
+            *skimmed += taken;
+        }
         match reader.read_event().map_err(|e| format!("bad chart: {e}"))? {
             Event::Start(tag) => {
                 depth += 1;
@@ -208,8 +252,10 @@ fn read_cache(reader: &mut Reader<&[u8]>) -> Result<Points, String> {
                 }
             }
             Event::Empty(tag) => {
-                if local(tag.name().0) == "ptCount" {
+                let name = tag.name().0;
+                if local(name) == "ptCount" {
                     count = count.max(value_of(&tag));
+                    ahead = name.strip_suffix("ptCount").map(str::to_owned);
                 }
             }
             Event::Text(t) => text.push_str(&unescape(&t)),
@@ -220,7 +266,9 @@ fn read_cache(reader: &mut Reader<&[u8]>) -> Result<Points, String> {
             Event::CData(t) => text.push_str(&t),
             Event::End(tag) => {
                 depth -= 1;
-                match local(tag.name().0) {
+                let name = tag.name().0;
+                match local(name) {
+                    "pt" => ahead = name.strip_suffix("pt").map(str::to_owned),
                     "v" if leaf == "v" && at < fs_calc::MAX_ROWS as usize => {
                         numbers(&mut points, at, &text);
                     }
@@ -2150,6 +2198,66 @@ mod tests {
         Kind::Pie,
         Kind::Scatter,
     ];
+
+    /// Points as Excel writes them are taken without the XML reader: they
+    /// give what it gives, whatever lies between and after them.
+    #[test]
+    fn points_read_the_same_quickly_and_slowly() {
+        let pt = |i: usize, t: &str| format!("<c:pt idx=\"{i}\"><c:v>{t}</c:v></c:pt>");
+        let odd = [
+            pt(0, "1.5"),
+            pt(1, "a &amp; b"),
+            pt(3, "#N/A"),
+            "\n  ".to_owned(),
+            pt(4, "\u{00e9}t\u{00e9} \u{1f600}"),
+            "<c:pt idx=\"5\" formatCode=\"0%\"><c:v>7</c:v></c:pt>".to_owned(),
+            pt(6, ""),
+            pt(7, "-2E-3"),
+            pt(99_999_999, "8"),
+            "<c:pt idx=\"8\"><c:v>9</c:v><c:extLst/></c:pt>".to_owned(),
+            pt(9, "10"),
+        ]
+        .concat();
+        let file = |points: &str| {
+            let cache = |kind: &str| {
+                format!(
+                    "<c:{kind}Ref><c:f>S!$A$1:$A$12</c:f><c:{kind}Cache><c:ptCount val=\"12\"/>\
+                     {points}</c:{kind}Cache></c:{kind}Ref>"
+                )
+            };
+            let levels = format!(
+                "<c:multiLvlStrRef><c:f>S!$A$1:$B$12</c:f><c:multiLvlStrCache>\
+                 <c:ptCount val=\"12\"/><c:lvl>{points}</c:lvl><c:lvl>{points}</c:lvl>\
+                 </c:multiLvlStrCache></c:multiLvlStrRef>"
+            );
+            format!(
+                "<c:chartSpace><c:ser><c:tx>{}</c:tx><c:cat>{levels}</c:cat><c:val>{}</c:val>\
+                 <c:smooth val=\"0\"/></c:ser><c:end a=\"1\">text</c:end></c:chartSpace>\n",
+                cache("str"),
+                cache("num")
+            )
+        };
+        let quick = ok(tree(&file(&odd)));
+        // Other quotes are XML just as good, and not Excel's.
+        let slow = ok(tree(&file(&odd.replace("idx=\"", "idx =\""))));
+        assert_eq!(quick.0, slow.0);
+        assert_eq!(quick.1.len(), 3);
+        for (q, s) in quick.1.iter().zip(&slow.1) {
+            let (q, s) = (q.saved.as_deref(), s.saved.as_deref());
+            let (Some(q), Some(s)) = (q, s) else {
+                panic!("nothing saved");
+            };
+            assert!(same_points(q, s), "{q:?}\n{s:?}");
+            assert_eq!(q.len(), 12);
+            assert_eq!(q.numbers[0], 1.5);
+            assert_eq!(q.numbers[9], 10.0);
+            assert_eq!(q.text(1).map(|t| &**t), Some("a & b"));
+        }
+        let taken = skim_points(odd.as_bytes(), "c:", |_, _| {});
+        assert_eq!(taken, pt(0, "1.5").len(), "the next one is XML's to read");
+        let plain = pt(0, "1") + &pt(1, "2");
+        assert_eq!(skim_points(plain.as_bytes(), "c:", |_, _| {}), plain.len());
+    }
 
     #[test]
     fn every_kind_reads_back_as_written() {
