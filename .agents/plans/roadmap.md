@@ -80,3 +80,21 @@ charts so their commands land in the right tab from the start.
 - Zoom, print, and export to PDF.
 - Dark mode following Windows, high-DPI and multi-monitor support.
 - Installer.
+
+# Next plan (agreed with the owner 2026-12-20, after M11)
+
+The order may still change: a milestone for the app's look (icons, ribbon groups, colors) is being discussed with the owner.
+
+## M12 — Nothing lost on saving
+- Formatting of parts of a cell's text is kept, shown in the cell and printed.
+- PivotTables stay in the file (kept as they are, not edited here).
+
+## M13 — Automatic updates
+- NSH's updater: check, download, verify, install on quit. Waits for two decisions of the owner ("Open questions" in
+  `progress.md`): where the downloads live, and who keeps the signing key.
+
+## M14 — Shapes and text boxes
+- Shapes and text boxes of a file show and print where Excel has them.
+
+## M15 — Move or Copy Sheet
+- Copy a sheet with everything on it, as Excel's Move or Copy does.
