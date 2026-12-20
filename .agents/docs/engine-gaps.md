@@ -71,6 +71,7 @@ Fill gaps in our own code only when the owner agrees (see `architecture.md`).
 | 27 | Conditional formats are evaluated for every cell of every rule after each recalculation, and its model doesn't hold all a file's rule can say. | Too slow for rules over a million rows; lost details. | **M8: our own rules** (`cond.rs` keeps the file's XML beside a typed view) **and evaluation** (`cond_eval.rs`, only the cells drawn); IronCalc only runs their formulas. |
 | 28 | `SHEET()` gives an error for `OFFSET`, `INDIRECT` and other functions that return a reference; whole-column references are walked cell by cell (about 7 ms for each `COUNTA(A:A)`). | A validation list from another sheet. | **Worked around (M8)**: `sheet_of` and `pinned_to_used` in `valid_eval.rs`. |
 | 29 | `SUBTOTAL` doesn't know AutoFilters, and looks every row up in a list (quadratic). | Wrong totals under a filter; minutes over a filtered million rows. | **Fixed (M8)**: `subtotal.rs` works out each `SUBTOTAL` of plain ranges itself and puts its number in for the time of a recalculation. |
+| 30 | Defined names are parsed as one reference: a list of areas (`Sheet1!$1:$2,Sheet1!$A:$A`) is cut at the first comma. | Print titles of rows and columns, and print areas with several parts, were lost. | **Worked around (M11)**: `fs-calc/src/xlsx/names.rs` keeps the file's text. |
 
 Merged cells, frozen panes (not split panes), hidden rows/columns, sheet add/rename/delete/move/hide, tab color
 (in memory), defined names and conditional formatting (including data bars) are supported in the model.

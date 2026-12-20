@@ -6,6 +6,28 @@ Keep this current. A new session should be able to pick up from this file alone.
 M10 — Charts is done (2026-12-20), seen on screen in light and dark mode beside Excel; waiting for the owner. The next one is
 M11 (polish).
 
+## M11 — Polish (2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. The owner's workbooks folder has no
+  workbook with charts yet (14 looked through).
+- **Shortcuts and menus**: Ctrl+1 Format Cells (Number, Alignment, Font, Border, Fill), Insert and Delete for single cells,
+  F4 and Ctrl+Y as repeat, F8, F9, dates and times (Ctrl+; and Ctrl+Shift+;), Alt+; and the rest listed in `shortcuts.rs`;
+  right-click menus as Excel's.
+- **Zoom**: Ctrl+wheel (15% a notch), the View tab, the status bar's slider and percent menu, Zoom to Selection; saved per sheet.
+- **Printing**: Page Layout tab, Page Setup, Print page (Ctrl+P) with a preview, Export to PDF, Windows' printers. Print
+  area, title rows and columns, breaks, margins, scaling, headers and footers; pictures and charts included. Off the UI thread.
+- **Compared with Excel** (`excel-print.ps1`): pages, breaks and page setup, after saving twice, are the same on the owner's
+  workbooks but two (below, "Known gaps": rich text; and a font that isn't installed). Lines, fills and pictures are
+  within 0.1 pt of Excel's PDF, texts within about 1 pt.
+- **Windows fit a narrow app window**; their buttons always stay in view.
+- **Installer** (`build-installer.ps1`, Inno Setup, 11.7 MB, for one user): "Open with" for .xlsx and .csv, never the default.
+  Tested here: Windows lists the app beside Excel, Excel stays the default, and uninstalling leaves the file types exactly
+  as they were.
+- **Found by testing, and fixed**: an installer or Windows shutting down closed the app without asking, and unsaved changes were
+  gone (the AutoRecover copy too, as the exit counted as clean). Now Windows is held while the app asks; where nobody can
+  be asked a copy is kept and offered at the next start; and our installer refuses to run while the app is open.
+- **Fixed on the way**: print titles of rows and columns (a name listing two areas) were cut at the first comma on
+  opening and saving.
+
 ## M10 — Charts (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
 - **Charts in files show** at Excel's place and size: column, bar, line, pie and scatter, also stacked, on two axes, with
@@ -451,6 +473,18 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M11) Formatting of parts of a text inside a cell is lost on saving (with a warning first). Excel then makes some rows
+  taller, so one workbook's page breaks differ after saving.
+- (M11) Shapes and text boxes aren't drawn or printed, so a page only a shape reaches is missing.
+- (M11) No Page Break Preview or Page Layout view, no zoom in the print preview, no printing of notes.
+- (M11) When a printer lacks the chosen paper size, the printer's own is used.
+- (M11) Dotted borders print with 2:2 dots (Excel 1:1), and double borders a little closer together.
+- (M11) Format Cells has no Protection page, and no Merge box on Alignment (it is on the Home tab).
+- (M11) No Move or Copy Sheet, no Select All Sheets. Left out as rare: Ctrl+[ and ], Ctrl+\, Ctrl+6, Ctrl+Shift+U, Ctrl+F3, F11,
+  F9 on a part of a formula. Their features don't exist yet: Ctrl+E, Ctrl+T, Ctrl+K, Shift+F2, F7, Ctrl+Q.
+- (M11) The installer isn't signed, so Windows SmartScreen warns on other computers. No automatic updates yet: NSH has an updater
+  (`nsh-updater`), see "Open questions".
+- (M11) A half-typed entry (still in the editor) isn't in the copy kept when Windows ends the app.
 - (M9) No rotating with the mouse (turned pictures show and keep their angle), no crop tool, no Picture Format tab, no Alt
   text window, no renaming in the name box, no Tab key to the next picture, and no "Place in Cell".
 - (M10) Charts of other kinds (doughnut, area, radar, 3-D, stock, bubble, the newer Excel ones) show a placeholder only.
@@ -754,6 +788,15 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | M10 opened / input waits / written by `open_file`, M9, then M10: the picture workbook | 0.05–0.06 / 0.00 / 0.28–0.36, then 0.06–0.07 / 0.00 / 0.27–0.28 s |
 | 2026-12-20 | Same, the 50.6 MB file | 1.48–1.54 / 0.32–0.34 / 1.09–1.10, then 1.48–1.54 / 0.30–0.33 / 1.08–1.14 s |
 | 2026-12-20 | Same, two charts over 100,000 points each | 0.04–0.05 / 0.01 / 0.05, then 0.05 / 0.01 / 0.07 s |
+| 2026-12-20 | M11 cold start to first frame, dev-release (target < 500 ms), 7 runs each, M10's build and M11's in turn | median 185 / 184 ms |
+| 2026-12-20 | M11 scroll 1,000,000 × 10 formatted cells, 1200 × 600 pt, 2 runs, M10 / M11 at 100%: grid code mean (frame gap 16.7 ms in all) | wheel 0.81–1.32 / 0.81–1.29, fast 2.30–3.43 / 2.26–3.27, jumps 1.46–2.06 / 1.48–1.98 ms |
+| 2026-12-20 | Same, M11 at 50% (four times the cells): frame gap mean / grid code mean | 16.7–16.9 / wheel 1.55–2.05, fast 3.34–4.79, jumps 2.90–3.90 ms; 3 late frames (25–26 ms) in one of the 2 runs |
+| 2026-12-20 | Same, M11 at 200% | 16.6–16.7 / wheel 0.78–0.85, fast 1.69–1.72, jumps 1.02–1.03 ms |
+| 2026-12-20 | M11 opened / input waits / written by `open_file`, 2 runs, M10, then M11: 1M cells | 0.15–0.16 / 0.04 / 0.23–0.48, then 0.16 / 0.03–0.05 / 0.19–0.20 s |
+| 2026-12-20 | Same: 50.6 MB, 11.3M cells | 1.69–2.58 / 0.40–0.50 / 1.58–2.27, then 2.26–2.69 / 0.41–0.51 / 1.58–2.51 s |
+| 2026-12-20 | Same: the picture workbook (212 MB) | 0.09–0.30 / 0.00 / 0.30–0.49, then 0.09–0.10 / 0.00 / 0.31–0.35 s |
+| 2026-12-20 | M11 picture workbook once open, private memory / highest working set, 1 run, M10, then M11 | 62 / 90, then 70 / 92 MB |
+| 2026-12-20 | M11 PDF: the picture workbook, 172 pages with its pictures (23 MB) / Workbook A, 13 pages (0.5 MB) | 8.0 / 0.09 s, on workers |
 
 ## Decisions made without the owner
 
@@ -871,7 +914,14 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M5) The fill handle answers within 4 pt of the selection's corner; Ctrl while dragging turns one number into a
   series and anything else into copies, as in Excel.
 ## Open questions for the owner
-None open. Answers (2026-12-19):
+1. **Automatic updates** (asked by the owner, 2026-12-20). `nsh-updater` 0.10.1 works for Rust apps: the app reads a signed
+   `latest.json`, downloads, checks and swaps its own files. It needs two decisions: where the downloads live (this
+   repository is private, so its releases can't be read without signing in: a public repository for releases only, or a
+   web address), and who keeps the secret signing key (`nsh keygen`; whoever has it can update every installed app). Our own
+   folder is put there by Inno Setup, so try first whether the swap leaves `unins000.*` alone, or let the updater fetch the
+   installer instead.
+
+Earlier answers (2026-12-19):
 1. Real files: the owner gave `<owner's workbooks folder>` (copy, never edit in place). Done above.
 2. Big files: **"Performance is important."** So the slow big-file open/save is not accepted as is: a performance
    pass on files comes next (prompt in `.agents/prompts/m3-performance.md`), before M4.

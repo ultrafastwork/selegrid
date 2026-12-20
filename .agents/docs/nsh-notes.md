@@ -324,6 +324,21 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   joins stay set until changed back.
 - Alt with a function key reaches the canvas's `on_key_down` as any other key (Alt+F1).
 
+## Learned while polishing (M11, 0.10.1)
+
+- **Shutdown and installers skip the close button.** `WM_QUERYENDSESSION` goes to NSH's hidden main window, and by default the
+  app just ends. `set_quit_request_options(QuitRequestOptions::default().system(true))` with an `on_quit_request` listener
+  holds a shutdown so the app can ask; answer with `quit()` or `cancel_quit_request()` (110 s at most). We switch it on only
+  while there are unsaved changes. An installer's request (Restart Manager) and a forced end are never held.
+- `on_app_quit` runs on those ends too. Its future gets 200 ms, but what the closure does before returning it is waited for,
+  so the recovery copy is written there.
+- NSH's windows take the program's icon from resource number 1 (`build.rs`, `set_icon_with_id(.., "1")`).
+- A UI test in the real window (`--target windows`) can't turn the wheel ("headless only for now"), and the computer-use tool's
+  scroll can't hold a key: check Ctrl+wheel with real input sent while our test window is in front.
+- **Updater**: `nsh-updater` has the parts without network or UI (config, signed manifest, checked download, install); the
+  ready-made prompt is in `nsh_base::updater_prompt`. `nsh keygen` and `nsh update-manifest` make the key and the manifest.
+  Not used yet (see "Open questions" in `progress.md`).
+
 ## Verified on this machine (2026-12-18, nsh 0.9.0)
 
 - `cargo run -p fs-app` opens the window (Win32 + Direct2D). It compiled on the first try against the APIs above.
