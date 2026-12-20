@@ -72,6 +72,10 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   as Excel sees them, with ours and with a saved copy's; `./scripts/excel-insert.ps1 <folder>` inserts 22 pictures of every
   kind (formats, resolutions, camera turns) in ours and in Excel and compares. Scrolling a real file: `fs-app.exe <file>
   --scroll-bench <out>`, with `--bench-no-pictures` for the same without drawing them.
+- Charts (M10): `./scripts/excel-charts.ps1 a.xlsx [b.xlsx ...] [-Made]` compares every chart's type, place, size, titles, legend
+  and series, as Excel sees them, with ours and with a copy saved twice; `-Made` also makes 56 charts with the app's own code
+  and has Excel make the same. `fs-app.exe <file> --chart-images <folder>` writes a picture of every chart, to lay beside
+  Excel's own (`Chart.Export`).
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

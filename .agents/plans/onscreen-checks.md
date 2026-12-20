@@ -362,3 +362,18 @@ it.
 - [x] A picture file copied as Explorer copies it (Windows' own file object) pastes with Ctrl+V. Excel pastes nothing.
 - [x] Dragging a picture with Ctrl held copies it, with Shift it moves straight, with Alt it goes to the cells' edges. (By
       `nsh test` in the app's own window, `crates/fs-app/ui-tests`: the computer-use tool can't hold a key while it drags.)
+
+## M10 — Charts
+
+Checked on screen by Claude beside Excel (computer use, 2026-12-20, dev-release build), on copies and made files. Light mode,
+unless it says both.
+
+- [x] Both modes: the charts of a file look like Excel's; placeholders name the kinds we can't draw (dark).
+- [x] Alt, N, then C1 C, C1 B, N1, Q (dark) and D insert the five kinds; Alt+F1 too; the Chart Design tab opens, and goes when the
+      chart is let go.
+- [x] Both modes: the Edit Chart window opens on a double-click. Light: titles, a title from a cell, legend, series renamed and
+      moved; a wrong reference is explained and nothing typed is lost; Escape.
+- [x] Drag, corner handle, arrows, Delete, the right-click menu, copy, cut and paste, also to another sheet; Ctrl+Z.
+- [x] A chart copied here pastes in Excel as a picture, and Excel's here.
+- [x] Typing, a hidden row, sorting and filtering change the chart at once, with 100,000 points too (typing).
+- [x] The file saved from the window opens in Excel without repairs, with the same 36 charts.

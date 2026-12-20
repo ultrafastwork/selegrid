@@ -3,8 +3,30 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M9 — Images is done (2026-12-20), seen on screen in light and dark mode beside Excel; waiting for the owner. The next one is
-M10 (charts).
+M10 — Charts is done (2026-12-20), seen on screen in light and dark mode beside Excel; waiting for the owner. The next one is
+M11 (polish).
+
+## M10 — Charts (2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
+- **Charts in files show** at Excel's place and size: column, bar, line, pie and scatter, also stacked, on two axes, with
+  dates, log scales and data labels. Any other kind shows a placeholder that names it and stays in the file as it was.
+- **Insert** from a selection: Insert tab (Alt, N, then C1 column or bar, N1 line, Q pie, D scatter) or Alt+F1. Headers,
+  categories and series are picked by rules read off the installed Excel (`fs-core/src/charts.rs`).
+- **Edit**: the Chart Design tab (Alt, J, C) with Add Chart Element and Select Data, a double-click, or the right-click menu. One
+  window holds the titles (text, or a cell), legend, and the series: name, values, categories, order, add, remove.
+- **Like pictures**: select, move, resize, arrows, Delete, copy, cut, paste, order and the three placements. Everything is undone
+  with Ctrl+Z.
+- **They follow their data**: typing, recalculation, sorting, filtering, hidden rows, inserted and deleted rows, columns and
+  sheets, renamed sheets.
+- **Compared with Excel** (`excel-charts.ps1`): type, place, size, title, series and ranges of 67 charts in 5 made files are the
+  same after saving twice; 56 of 56 charts made by the app are as Excel makes them; no repairs. The 14 copies of the
+  owner's workbooks hold no charts. Our pictures of 57 charts were laid beside Excel's.
+- **Found by comparing with Excel, and fixed**:
+  - New workbooks of ours had no default row height, so Excel showed their rows, and charts, a little shorter.
+  - A blank cell beside the data made the chart one series too many; a chart without series is blank, as in Excel.
+  - Fonts that aren't installed (Aptos Narrow here) show in Calibri, in cells too.
+  - Opening and saving charts of 100,000 points was three times slower at first; their saved values are read directly now.
+  - The window listed series by their cell; it lists the names now. Alt+F1 didn't go to the Chart Design tab.
 
 ## M9 — Images (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. New crate: `image` 0.25 (PNG,
@@ -431,7 +453,15 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 ## Known gaps
 - (M9) No rotating with the mouse (turned pictures show and keep their angle), no crop tool, no Picture Format tab, no Alt
   text window, no renaming in the name box, no Tab key to the next picture, and no "Place in Cell".
-- (M9) Charts and shapes from the file are kept and move with their cells, but aren't drawn before M10.
+- (M10) Charts of other kinds (doughnut, area, radar, 3-D, stock, bubble, the newer Excel ones) show a placeholder only.
+- (M10) Shapes, text boxes and charts inside groups stay in the file but aren't drawn.
+- (M10) Trendlines, error bars and rounded corners are kept but not drawn; only the first 2,000 data labels are drawn.
+- (M10) Names that calculate (OFFSET) and references to other workbooks show the values saved in the file.
+- (M10) No Change Chart Type, Switch Row/Column, Quick Layout, chart styles, colors or formatting windows, no chart sheets (F11).
+- (M10) The chart window's cells are typed, not picked with the mouse; typed-in values ({1,2,3}) are kept but can't be entered.
+- (M10) A chart goes to and comes from other programs, Excel too, as a picture.
+- (M10) In a very narrow app window (about 460 px) the wide windows (Edit Chart, Sort, Manage Rules) are cut off at the
+  sides; Enter and Escape still work. All our windows have fixed widths: for M11.
 - (M9) Formatting buttons still act on the cells while a picture is selected.
 - (M9) An inserted image stays in memory until the workbook is closed, also after it is deleted (Undo may need it).
 - (M9) The default digit width of a font outside the table (24 fonts, 11 sizes) is taken as Arial's.
@@ -710,9 +740,27 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | Same, highest private memory with pictures / without drawing them (`--bench-no-pictures`) | 145 / 60 MB |
 | 2026-12-20 | M9 scroll 1,000,000 × 10 plain cells, 2 runs, M8 / M9: grid code mean (frame gap 16.7 ms in all) | wheel 1.15–1.19 / 1.10–1.24, fast 2.73–3.82 / 2.69–3.76, jumps 1.73–2.19 / 1.58–1.99 ms |
 | 2026-12-20 | Same with a format on every cell, M8 / M9 | wheel 1.29–1.30 / 1.27–1.28, fast 2.91–3.03 / 2.91–2.95, jumps 1.94–2.40 / 1.89–1.99 ms |
+| 2026-12-20 | M10 cold start to first frame, dev-release (target < 500 ms), 7 runs each, M9's build and M10's in turn | median 188 / 189 ms |
+| 2026-12-20 | M10 launch to title, 3 runs, M9 / M10: the picture workbook | 338, 292, 272 / 289, 291, 293 ms |
+| 2026-12-20 | Same: two charts over 100,000 points each (M10: 4 runs, the first start of a new exe took 796) | 304, 252, 255, 238 / 262, 286, 271 ms |
+| 2026-12-20 | Same: 34 charts | 250, 230, 227 / 243, 231, 229 ms |
+| 2026-12-20 | M10 once open, private memory / highest working set, M9, then M10: the picture workbook | 59–61 / 86, then 57–58 / 86–90 MB |
+| 2026-12-20 | Same: two charts over 100,000 points each | 56–61 / 94–97, then 61–69 / 112–114 MB |
+| 2026-12-20 | Same: 34 charts | 43–50 / 74, then 46–53 / 75 MB |
+| 2026-12-20 | M10 scroll 1,000,000 × 10 plain cells, 1200 × 600 pt, 2 runs, M9 / M10: grid code mean (frame gap 16.7 ms in all) | wheel 0.74 / 0.74, fast 2.06–2.12 / 2.05–2.14, jumps 1.19–1.26 / 1.17–1.21 ms |
+| 2026-12-20 | Same with a format on every cell | wheel 0.91–0.94 / 0.92–0.96, fast 2.39–2.43 / 2.37–2.39, jumps 1.52–1.54 / 1.55–1.56 ms |
+| 2026-12-20 | Same, the picture workbook | wheel 0.89–0.92 / 0.93–1.01, fast 1.91–2.00 / 2.04–2.05, jumps 0.24–0.26 / 0.24–0.25 ms |
+| 2026-12-20 | Same, wheel over two charts of 100,000 points / over 34 charts | 0.25 / 0.27–0.28 and 0.09–0.10 / 0.12–0.13 ms; no late frames |
+| 2026-12-20 | M10 opened / input waits / written by `open_file`, M9, then M10: the picture workbook | 0.05–0.06 / 0.00 / 0.28–0.36, then 0.06–0.07 / 0.00 / 0.27–0.28 s |
+| 2026-12-20 | Same, the 50.6 MB file | 1.48–1.54 / 0.32–0.34 / 1.09–1.10, then 1.48–1.54 / 0.30–0.33 / 1.08–1.14 s |
+| 2026-12-20 | Same, two charts over 100,000 points each | 0.04–0.05 / 0.01 / 0.05, then 0.05 / 0.01 / 0.07 s |
 
 ## Decisions made without the owner
 
+- (M10) Titles, legend and data are edited in one window with two pages; Excel edits titles on the chart itself.
+- (M10) In dark mode a chart's white, black and grey parts turn with the app; colors chosen for series stay.
+- (M10) Alt+F1 and the Insert tab make Excel's default chart: 360 × 216 pt, in the middle of the window, moving and sizing
+  with its cells. New charts get no style and color parts; Excel opens and edits them without.
 - (M9) Several pictures inserted at once lie 16 px apart, as pasted ones do (Excel: 15.75).
 - (M9) In dark mode, a dark font color on a cell without a fill is lightened on screen until it reads (contrast 4.5); the
   file keeps its color. Excel keeps its cells white instead.
@@ -843,8 +891,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M9.
+1. Wait for the owner after M10.
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
-4. M10 (charts) from `.agents/plans/roadmap.md`.
+4. M11 (polish) from `.agents/plans/roadmap.md`.

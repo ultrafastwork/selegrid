@@ -257,7 +257,7 @@ As built in M1:
 ## Pictures (M9)
 
 - **The model** (`fs-calc/src/drawing.rs`): each sheet has a list of `Drawn` in drawing order: pictures, and the charts and
-  shapes the file has (kept and moved with their cells, not shown before M10). Lengths are EMU, the file's unit. An
+  shapes the file has (charts: below; shapes are kept and moved with their cells, not shown). Lengths are EMU, the file's unit. An
   `Anchor` is one of Excel's three placements: two cells (move and size), one cell (move only), or a place on the sheet. The
   list lives beside the sheet's filters and rules, goes to the worker and back with them, and follows inserted, deleted,
   hidden, sorted, copied and cut cells as the installed Excel does.
@@ -273,6 +273,22 @@ As built in M1:
   NSH's own cache holds at most 128 MB).
 - **On the sheet**: places, handles and hit tests are plain maths in `fs-render/src/pictures.rs`; selecting, dragging and keys
   are in `fs-app/src/pictures.rs`, on `GridModel`, tested without a window.
+
+## Charts (M10)
+
+- **The model** (`fs-calc/src/chart.rs`): a chart is one of the sheet's `Drawn`. It holds its own XML cut into elements, with the
+  references to cells taken out; those follow inserted, deleted, moved and renamed cells as formulas do. `Spec` says what the XML
+  describes, as far as we can draw it. Whatever we don't know stays in the XML.
+- **Files** (`fs-io/src/chart.rs`) read and write that XML. An edit changes only the elements it is about. The values a file
+  repeats from the cells are left out while the chart is open and written anew from the cells.
+- **Inserting** (`fs-core/src/charts.rs`): which cells are names, categories and values, by Excel's rules.
+- **Drawing** (`fs-app/src/charts/`) goes in steps: the cells are read in slices of at most 4 ms per frame; `data.rs`
+  makes series and extents of them; `plan.rs` places title, legend, axes and plot (the only step that measures text, so it stays
+  on the UI thread); `marks.rs` makes the shapes, never more than the pixels can show. Over 20,000 points, `data.rs` and
+  `marks.rs` run on a worker while the old picture stays. The result is kept until the chart, its size or its values
+  change; scrolling only moves it.
+- **Editing** (`fs-app/src/chart_edit.rs`, drawn by `chart_windows.rs`) works on a draft; OK makes one undoable edit, by the same
+  `SetDrawings` as pictures. Selecting, dragging, keys and the clipboard are the pictures' own code.
 
 ## Commands and undo
 

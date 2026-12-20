@@ -40,7 +40,6 @@ use crate::sheets::{ContextKind, LineAction, SheetAction};
 use crate::shelf;
 use crate::valid::ValidAction;
 use fs_calc::Axis;
-use fs_calc::chart::Kind;
 use fs_calc::drawing::{Drawn, Media, NewImage, Piece, Placement};
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
@@ -1586,10 +1585,6 @@ impl Grid {
             (true, false, false) if code == "Digit0" => lines(LineAction::Hide(Axis::Cols)),
             (true, true, false) if code == "Digit9" => lines(LineAction::Unhide(Axis::Rows)),
             (true, true, false) if code == "Digit0" => lines(LineAction::Unhide(Axis::Cols)),
-            // Excel's default chart.
-            (false, false, true) if e.key.as_ref() == "F1" => {
-                Some(Input::Chart(ChartAction::Insert(Kind::Column)))
-            }
             (false, true, false) if e.key.as_ref() == "F11" => {
                 Some(Input::Sheet(SheetAction::InsertBefore))
             }

@@ -313,6 +313,17 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - `request_animation_frame(f)`, `timer(duration)`, `set_timeout`, `set_interval`.
 - `run_on_main_thread(f)` only for APIs that must run on the Win32 UI thread.
 
+## Learned while building charts (M10, 0.10.1; seen on screen 2026-12-20)
+
+- `Painter::render(size, options)` draws a painter to a PNG without a window (`bench.rs`, `chart_images`): the way to look at what
+  we draw without a screenshot. Set `options.scale = Some(1.0)` for one pixel per point.
+- A canvas font is a CSS font: `11px Aptos Narrow, Calibri` falls back to the next family when the first isn't installed. Name a
+  fallback always (`Face::css` in `looks.rs`).
+- Measured text widths come in whole points. Measure at 8 times the size and divide (`charts/mod.rs`, `FINER`).
+- `Painter::arc` takes `Radians`; the other way round is `arc_counterclockwise`. `line_dash(&[])` ends a dashed line, and line caps and
+  joins stay set until changed back.
+- Alt with a function key reaches the canvas's `on_key_down` as any other key (Alt+F1).
+
 ## Verified on this machine (2026-12-18, nsh 0.9.0)
 
 - `cargo run -p fs-app` opens the window (Win32 + Direct2D). It compiled on the first try against the APIs above.

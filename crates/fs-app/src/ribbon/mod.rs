@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fs_calc::Axis;
+use fs_calc::chart::Kind;
 use fs_calc::style::{Color, FormatChange};
 use fs_core::format::BorderPreset;
 use nsh_core::element::desktop::MenuItem;
@@ -496,6 +497,11 @@ impl Ribbon {
             }
             if e.code.as_ref() == "Equal" && !m.shift {
                 self.run(Cmd::Send(Input::Action(Action::AutoSum("SUM"))));
+                return true;
+            }
+            // Excel's default chart.
+            if e.key.as_ref() == "F1" && !m.shift {
+                self.run(Cmd::Send(Input::Chart(ChartAction::Insert(Kind::Column))));
                 return true;
             }
         }
