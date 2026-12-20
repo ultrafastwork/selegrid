@@ -162,6 +162,7 @@ impl GridModel {
     /// Shows the active sheet as it was left, else as the file has it.
     pub(crate) fn enter_view(&mut self) {
         let left = self.views.get(&self.active_id).cloned();
+        self.select_mode = crate::shortcuts::SelectMode::Normal;
         match left {
             Some(left) => {
                 self.view = left.shown;

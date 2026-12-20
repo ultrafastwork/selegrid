@@ -1049,7 +1049,7 @@ impl IronCalcEngine {
 
     /// Takes away the cells at `at`, and what dynamic formulas among them
     /// spilled.
-    fn remove_cells(
+    pub(crate) fn remove_cells(
         &mut self,
         sheet: u32,
         at: impl Iterator<Item = (i32, i32)>,

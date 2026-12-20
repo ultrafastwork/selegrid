@@ -84,6 +84,10 @@ pub enum Dialog {
     Valid(Box<ValidDraft>),
     /// A chart's titles, legend and data.
     Chart(Box<ChartDraft>),
+    /// Format Cells.
+    Format(Box<crate::format_cells::FormatDraft>),
+    /// Insert or Delete: what shifts.
+    Cells(crate::shortcuts::CellsChoice),
 }
 
 impl GridModel {

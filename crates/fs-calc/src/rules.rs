@@ -85,10 +85,15 @@ pub(crate) trait Ruled: Clone {
             let areas: Vec<CellArea> = self
                 .areas()
                 .iter()
-                .filter_map(|a| shifted_area(a, shift))
+                .flat_map(|a| shifted_areas(a, shift))
                 .collect();
             if areas.is_empty() {
                 return None;
+            }
+            if !self.areas().iter().all(|a| shift.covers_area(a)) {
+                rule.map_formulas(&mut |f| shift_formula_text(f, here, target, shift));
+                rule.change_areas(areas);
+                return Some(rule);
             }
             // Lines that stay: the formula is read from the first of them
             // where it loses no reference. (Excel cuts the rule up, with
@@ -316,17 +321,17 @@ pub(crate) fn subtract(a: &CellArea, hole: &CellArea) -> Vec<CellArea> {
     out
 }
 
-fn shifted_area(a: &CellArea, shift: &LineShift) -> Option<CellArea> {
-    Some(match shift.axis {
-        Axis::Rows => {
-            let (top, bottom) = shift.span(a.top, a.bottom)?;
-            CellArea { top, bottom, ..*a }
-        }
-        Axis::Cols => {
-            let (left, right) = shift.span(a.left, a.right)?;
-            CellArea { left, right, ..*a }
-        }
-    })
+/// Where the cells of `a` go: in pieces when only some of them shift.
+fn shifted_areas(a: &CellArea, shift: &LineShift) -> Vec<CellArea> {
+    if shift.covers_area(a) {
+        return shift.moved_area(a).into_iter().collect();
+    }
+    let reach = shift.reach();
+    let mut out = subtract(a, &reach);
+    if let Some(inside) = overlap(a, &reach) {
+        out.extend(shift.moved_area(&inside));
+    }
+    out
 }
 
 /// The areas a `sqref` lists (`A1:B2 D5`, also `A:A` and `3:4`).

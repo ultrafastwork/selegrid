@@ -78,9 +78,88 @@ pub struct LineShift {
     /// Several separate blocks deleted at once (the rows a filter shows),
     /// or put back by undo: sorted, apart from each other.
     runs: Option<Arc<[Run]>>,
+    /// Only cells shift, not whole lines: the columns (for rows: how far
+    /// down or up cells go) or rows they are in, first and last.
+    band: Option<(u32, u32)>,
 }
 
 impl LineShift {
+    /// The cells of `area` inserted (the ones there go down or right) or
+    /// deleted (the ones after them come up or left).
+    pub fn cells(axis: Axis, area: CellArea, insert: bool) -> Self {
+        let (at, end, band) = match axis {
+            Axis::Rows => (area.top, area.bottom, (area.left, area.right)),
+            Axis::Cols => (area.left, area.right, (area.top, area.bottom)),
+        };
+        let lines = if insert { Self::insert } else { Self::delete };
+        Self {
+            band: Some(band),
+            ..lines(axis, at, end - at + 1)
+        }
+    }
+
+    /// Whether only some of the lines' cells shift.
+    pub fn is_cells(&self) -> bool {
+        self.band.is_some()
+    }
+
+    /// Whether what spans the lines `first..=last` of the other axis goes
+    /// along: all of it must lie in the cells that shift.
+    pub fn covers(&self, first: u32, last: u32) -> bool {
+        self.band.is_none_or(|(a, b)| a <= first && last <= b)
+    }
+
+    /// As [`LineShift::covers`], for the cells of `a`.
+    pub fn covers_area(&self, a: &CellArea) -> bool {
+        match self.axis {
+            Axis::Rows => self.covers(a.left, a.right),
+            Axis::Cols => self.covers(a.top, a.bottom),
+        }
+    }
+
+    /// Where the cell at (`row`, `col`) goes, `None` when it is deleted or
+    /// pushed off the sheet.
+    pub fn cell(&self, row: u32, col: u32) -> Option<(u32, u32)> {
+        match self.axis {
+            Axis::Rows if self.covers(col, col) => Some((self.line(row)?, col)),
+            Axis::Cols if self.covers(row, row) => Some((row, self.line(col)?)),
+            _ => Some((row, col)),
+        }
+    }
+
+    /// Where the cells of `a` go, with what is inserted between them;
+    /// `None` when all are deleted.
+    pub fn moved_area(&self, a: &CellArea) -> Option<CellArea> {
+        if !self.covers_area(a) {
+            return Some(*a);
+        }
+        Some(match self.axis {
+            Axis::Rows => {
+                let (top, bottom) = self.span(a.top, a.bottom)?;
+                CellArea { top, bottom, ..*a }
+            }
+            Axis::Cols => {
+                let (left, right) = self.span(a.left, a.right)?;
+                CellArea { left, right, ..*a }
+            }
+        })
+    }
+
+    /// Whether only a part of `a` goes along, which takes it apart.
+    pub fn pulls(&self, a: &CellArea) -> bool {
+        !self.covers_area(a) && crate::rules::overlap(a, &self.reach()).is_some()
+    }
+
+    /// The cells that may move or go: from the first line on, in the band.
+    pub fn reach(&self) -> CellArea {
+        let mut all = self.area();
+        match self.axis {
+            Axis::Rows => all.bottom = MAX_ROWS,
+            Axis::Cols => all.right = MAX_COLS,
+        }
+        all
+    }
+
     /// `count` new lines before line `at`.
     pub fn insert(axis: Axis, at: u32, count: u32) -> Self {
         Self {
@@ -89,6 +168,7 @@ impl LineShift {
             count,
             insert: true,
             runs: None,
+            band: None,
         }
     }
 
@@ -100,6 +180,7 @@ impl LineShift {
             count,
             insert: false,
             runs: None,
+            band: None,
         }
     }
 
@@ -254,17 +335,24 @@ impl LineShift {
 
     /// The cells of the lines inserted or deleted.
     pub fn area(&self) -> CellArea {
+        let (first, last) = self.band.unwrap_or((
+            1,
+            match self.axis {
+                Axis::Rows => MAX_COLS,
+                Axis::Cols => MAX_ROWS,
+            },
+        ));
         match self.axis {
             Axis::Rows => CellArea {
                 top: self.at,
-                left: 1,
+                left: first,
                 bottom: self.last(),
-                right: MAX_COLS,
+                right: last,
             },
             Axis::Cols => CellArea {
-                top: 1,
+                top: first,
                 left: self.at,
-                bottom: MAX_ROWS,
+                bottom: last,
                 right: self.last(),
             },
         }
@@ -401,6 +489,22 @@ pub fn shift_reference(token: &str, shift: &LineShift) -> Option<String> {
     if parts.iter().any(|p| coord(p).is_none()) {
         // Whole lines of the other kind (`A:A` when rows move).
         return Some(token.to_owned());
+    }
+    if shift.is_cells() {
+        let across = |p: &Part| match shift.axis {
+            Axis::Rows => p.col,
+            Axis::Cols => p.row,
+        };
+        let a = across(&parts[0]).map(|c| c.1);
+        let b = across(&parts[parts.len() - 1]).map(|c| c.1);
+        // Whole lines reach past the cells that shift.
+        let inside = match (a, b) {
+            (Some(a), Some(b)) => shift.covers(a.min(b), a.max(b)),
+            _ => false,
+        };
+        if !inside {
+            return Some(token.to_owned());
+        }
     }
     let a = coord(&parts[0]).map_or(0, |c| c.1);
     let b = coord(&parts[parts.len() - 1]).map_or(0, |c| c.1);
@@ -619,7 +723,11 @@ pub(crate) fn shifted_rc(
             continue;
         }
         let mut gone = false;
-        if on == target {
+        let across = match shift.axis {
+            Axis::Rows => (cols.0.min(cols.1) as u32, cols.0.max(cols.1) as u32),
+            Axis::Cols => (rows.0.min(rows.1) as u32, rows.0.max(rows.1) as u32),
+        };
+        if on == target && shift.covers(across.0, across.1) {
             let lines = match shift.axis {
                 Axis::Rows => &mut rows,
                 Axis::Cols => &mut cols,
@@ -876,11 +984,19 @@ impl IronCalcEngine {
                 Axis::Cols => crate::to_u32(c),
             }
         };
+        let covered = |r: i32, c: i32| match shift.axis {
+            Axis::Rows => shift.covers(crate::to_u32(c), crate::to_u32(c)),
+            Axis::Cols => shift.covers(crate::to_u32(r), crate::to_u32(r)),
+        };
+        if shift.is_cells() {
+            self.check_cells(sheet, shift)?;
+        }
         if shift.insert {
             // Excel refuses to push anything but formats off the sheet.
             let room = shift.axis.max() - shift.count;
             for (r, c, cell) in ws.sheet_data.cells() {
-                if line_of(r, c) > room && !matches!(*cell, Cell::EmptyCell { .. }) {
+                if line_of(r, c) > room && covered(r, c) && !matches!(*cell, Cell::EmptyCell { .. })
+                {
                     return Err(CalcError(
                         "To prevent possible loss of data, FastSpreadsheet can't shift nonblank \
                          cells off of the worksheet. Select another location in which to insert \
@@ -904,7 +1020,10 @@ impl IronCalcEngine {
                 Axis::Cols => (crate::to_u32(c), crate::to_u32(*w)),
             };
             let last = first + size.max(1) - 1;
-            let broken = if shift.insert {
+            let whole = array_area(r, c, *w, *h);
+            let broken = if !shift.covers_area(&whole) {
+                crate::rules::overlap(&whole, &shift.reach()).is_some()
+            } else if shift.insert {
                 first < shift.at && shift.at <= last
             } else {
                 shift.deletes_part(first, last)
@@ -912,6 +1031,30 @@ impl IronCalcEngine {
             if broken {
                 return Err(CalcError(ARRAY_PART.to_owned()));
             }
+        }
+        Ok(())
+    }
+
+    /// What Excel refuses when only cells shift: taking a part of a table or
+    /// a filter's list along.
+    fn check_cells(&self, sheet: u32, shift: &LineShift) -> Result<(), CalcError> {
+        let reach = shift.reach();
+        let pulls = |a: &CellArea| shift.pulls(a);
+        if self.tables_of(sheet).iter().any(pulls) {
+            return Err(CalcError(
+                "This won't work because it would move cells in a table on your worksheet."
+                    .to_owned(),
+            ));
+        }
+        let ws = self.model.workbook.worksheet(sheet)?;
+        if let Some(f) = self.filters.get(&ws.sheet_id)
+            && (pulls(&f.area) || f.is_active() && crate::rules::overlap(&f.area, &reach).is_some())
+        {
+            return Err(CalcError(
+                "This won't work because it would move cells in a filtered list. Clear the \
+                 filter first, or insert or delete whole rows or columns."
+                    .to_owned(),
+            ));
         }
         Ok(())
     }
@@ -930,10 +1073,7 @@ impl IronCalcEngine {
                 };
                 let from = (crate::to_u32(row), crate::to_u32(col));
                 let to = if here == sheet {
-                    match shift.axis {
-                        Axis::Rows => shift.line(from.0).map(|r| (r, from.1)),
-                        Axis::Cols => shift.line(from.1).map(|c| (from.0, c)),
-                    }
+                    shift.cell(from.0, from.1)
                 } else {
                     Some(from)
                 };
@@ -980,6 +1120,9 @@ impl IronCalcEngine {
                 .line(u32::try_from(p).ok()?)
                 .and_then(|q| i32::try_from(q).ok())
         };
+        if shift.is_cells() {
+            return self.move_cells_of(sheet, shift);
+        }
         // The anchor of an array's cell moves with it.
         let fix = |cell: Cell| -> Cell {
             match cell {
@@ -1025,6 +1168,45 @@ impl IronCalcEngine {
                     data.set_row(r, moved);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// As [`IronCalcEngine::move_lines`], when only cells shift.
+    fn move_cells_of(&mut self, sheet: u32, shift: &LineShift) -> Result<(), CalcError> {
+        let place = |r: i32, c: i32| -> Option<(i32, i32)> {
+            let (r, c) = shift.cell(u32::try_from(r).ok()?, u32::try_from(c).ok()?)?;
+            Some((i32::try_from(r).ok()?, i32::try_from(c).ok()?))
+        };
+        let reach = shift.reach();
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        let data = &mut ws.sheet_data;
+        let mut moving = Vec::new();
+        for r in data.rows() {
+            if !(reach.top..=reach.bottom).contains(&crate::to_u32(r)) {
+                continue;
+            }
+            for (c, cell) in data.cells_in_row(r) {
+                if (reach.left..=reach.right).contains(&crate::to_u32(c)) {
+                    moving.push((r, c, cell.into_owned()));
+                }
+            }
+        }
+        self.remove_cells(sheet, moving.iter().map(|&(r, c, _)| (r, c)))?;
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        for (r, c, cell) in moving {
+            let Some((r, c)) = place(r, c) else {
+                continue;
+            };
+            let cell = match cell {
+                Cell::SpillCell { s, a, v } => Cell::SpillCell {
+                    s,
+                    a: place(a.0, a.1).unwrap_or(a),
+                    v,
+                },
+                other => other,
+            };
+            ws.sheet_data.set_cell(r, c, cell);
         }
         Ok(())
     }
@@ -1151,8 +1333,10 @@ impl IronCalcEngine {
         } else {
             let gone = |line: u32| shift.line(line).is_none();
             Some(match shift.axis {
-                Axis::Rows => self.copy_rows_where(sheet, shift.area(), true, gone)?,
-                Axis::Cols => self.copy_cells(sheet, shift.area(), true)?,
+                Axis::Rows if !shift.is_cells() => {
+                    self.copy_rows_where(sheet, shift.area(), true, gone)?
+                }
+                _ => self.copy_cells(sheet, shift.area(), true)?,
             })
         };
         let plan = self.plan_rewrites(sheet, &shift, &names);
@@ -1228,6 +1412,9 @@ impl IronCalcEngine {
         let Some(old) = self.filters.get(&sheet_id).cloned() else {
             return Ok(None);
         };
+        if !shift.covers_area(&old.area) {
+            return Ok(None);
+        }
         let (new, lost) = old.shifted(shift);
         if lost {
             // What it covers now, so that what it hid is found.
@@ -1275,7 +1462,7 @@ impl IronCalcEngine {
         self.reset_spills(sheet)?;
         self.move_lines(sheet, &back)?;
         let ws = self.model.workbook.worksheet_mut(sheet)?;
-        if shift.axis == Axis::Rows {
+        if shift.axis == Axis::Rows && !shift.is_cells() {
             let rows = std::mem::take(&mut ws.rows);
             ws.rows = rows
                 .into_iter()
@@ -1338,6 +1525,7 @@ impl IronCalcEngine {
             Some((i32::try_from(f).ok()?, i32::try_from(l).ok()?))
         };
         match shift.axis {
+            _ if shift.is_cells() => {}
             Axis::Rows => {
                 let rows = std::mem::take(&mut ws.rows);
                 let mut kept = Vec::with_capacity(rows.len());
@@ -1372,7 +1560,21 @@ impl IronCalcEngine {
         ws.merged_cells = merged
             .into_iter()
             .filter_map(|mut m| {
+                // Merged cells that are pulled apart are merged no more.
+                if shift.pulls(&CellArea {
+                    top: crate::to_u32(m.row),
+                    left: crate::to_u32(m.column),
+                    bottom: crate::to_u32(m.last_row()),
+                    right: crate::to_u32(m.last_column()),
+                }) {
+                    return None;
+                }
                 match shift.axis {
+                    Axis::Rows
+                        if !shift
+                            .covers(crate::to_u32(m.column), crate::to_u32(m.last_column())) => {}
+                    Axis::Cols
+                        if !shift.covers(crate::to_u32(m.row), crate::to_u32(m.last_row())) => {}
                     Axis::Rows => {
                         let (f, l) = span(m.row, m.last_row())?;
                         m.row = f;
@@ -1391,11 +1593,8 @@ impl IronCalcEngine {
         ws.links = links
             .into_iter()
             .filter_map(|((r, c), link)| {
-                let at = match shift.axis {
-                    Axis::Rows => (line(r)?, c),
-                    Axis::Cols => (r, line(c)?),
-                };
-                Some((at, link))
+                let (r, c) = shift.cell(u32::try_from(r).ok()?, u32::try_from(c).ok()?)?;
+                Some(((i32::try_from(r).ok()?, i32::try_from(c).ok()?), link))
             })
             .collect();
         let comments = std::mem::take(&mut ws.comments);
@@ -1438,7 +1637,7 @@ impl IronCalcEngine {
                 // All of it deleted: Excel deletes the table.
                 continue;
             };
-            if shift.axis == Axis::Cols {
+            if shift.axis == Axis::Cols && shift.covers_area(&area) {
                 let (left, right) = (area.left, area.right);
                 if shift.insert && left < shift.at && shift.at <= right {
                     let place = shift.at - left;
@@ -1499,6 +1698,9 @@ impl IronCalcEngine {
     fn copy_formats_into(&mut self, sheet: u32, shift: &LineShift) -> Result<(), CalcError> {
         if shift.at <= 1 {
             return Ok(());
+        }
+        if shift.is_cells() {
+            return self.copy_cell_formats(sheet, shift);
         }
         let before = i32::try_from(shift.at - 1).unwrap_or(1);
         let first = i32::try_from(shift.at).unwrap_or(1);
@@ -1567,6 +1769,47 @@ impl IronCalcEngine {
         Ok(())
     }
 
+    /// As [`IronCalcEngine::copy_formats_into`], when only cells shift.
+    fn copy_cell_formats(&mut self, sheet: u32, shift: &LineShift) -> Result<(), CalcError> {
+        let new = shift.area();
+        let before = match shift.axis {
+            Axis::Rows => CellArea {
+                top: new.top - 1,
+                bottom: new.top - 1,
+                ..new
+            },
+            Axis::Cols => CellArea {
+                left: new.left - 1,
+                right: new.left - 1,
+                ..new
+            },
+        };
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
+        let data = &mut ws.sheet_data;
+        let mut styled = Vec::new();
+        for r in data.rows() {
+            if !(before.top..=before.bottom).contains(&crate::to_u32(r)) {
+                continue;
+            }
+            for (c, cell) in data.cells_in_row(r) {
+                if (before.left..=before.right).contains(&crate::to_u32(c)) && cell.get_style() != 0
+                {
+                    styled.push((r, c, cell.get_style()));
+                }
+            }
+        }
+        for (r, c, s) in styled {
+            for k in 1..=i32::try_from(shift.count).unwrap_or(0) {
+                let (r, c) = match shift.axis {
+                    Axis::Rows => (r + k, c),
+                    Axis::Cols => (r, c + k),
+                };
+                data.set_cell(r, c, Cell::EmptyCell { s });
+            }
+        }
+        Ok(())
+    }
+
     /// Moves the sheet's record of edited cells and its formula texts from
     /// the file with its lines; the texts of other sheets' formulas follow
     /// the lines they point at (`names`: every sheet's name). A kept text
@@ -1575,11 +1818,8 @@ impl IronCalcEngine {
     fn shift_edits(&mut self, sheet: u32, shift: &LineShift, names: &[String]) {
         let name = names.get(sheet as usize).map_or("", String::as_str);
         let place = |(r, c): (i32, i32)| -> Option<(i32, i32)> {
-            let p = |v: i32| i32::try_from(shift.line(u32::try_from(v).ok()?)?).ok();
-            match shift.axis {
-                Axis::Rows => Some((p(r)?, c)),
-                Axis::Cols => Some((r, p(c)?)),
-            }
+            let (r, c) = shift.cell(u32::try_from(r).ok()?, u32::try_from(c).ok()?)?;
+            Some((i32::try_from(r).ok()?, i32::try_from(c).ok()?))
         };
         if let Some(cells) = self.edited.get_mut(sheet as usize)
             && !cells.is_empty()
@@ -1609,8 +1849,23 @@ impl IronCalcEngine {
                 kept.groups = groups
                     .into_iter()
                     .filter_map(|mut g| {
-                        g.anchor = place(g.anchor)?;
                         let (r1, c1, r2, c2) = g.range;
+                        if shift.is_cells() {
+                            let all = CellArea {
+                                top: crate::to_u32(r1),
+                                left: crate::to_u32(c1),
+                                bottom: crate::to_u32(r2),
+                                right: crate::to_u32(c2),
+                            };
+                            if !shift.covers_area(&all) {
+                                // Pulled apart, they share no text; else it
+                                // stays, with its references moved.
+                                let apart = crate::rules::overlap(&all, &shift.reach()).is_some();
+                                g.text = shift_formula_text(&g.text, name, name, shift);
+                                return (!apart).then_some(g);
+                            }
+                        }
+                        g.anchor = place(g.anchor)?;
                         let span = |a: i32, b: i32| -> Option<(i32, i32)> {
                             let (f, l) =
                                 shift.span(u32::try_from(a).ok()?, u32::try_from(b).ok()?)?;
@@ -2183,6 +2438,16 @@ fn default_row_height() -> Result<f64, CalcError> {
 }
 
 /// The cells of a table's reference (`A1:D20`).
+fn array_area(r: i32, c: i32, w: i32, h: i32) -> CellArea {
+    let (top, left) = (crate::to_u32(r), crate::to_u32(c));
+    CellArea {
+        top,
+        left,
+        bottom: top + crate::to_u32(h).max(1) - 1,
+        right: left + crate::to_u32(w).max(1) - 1,
+    }
+}
+
 fn table_area(reference: &str) -> Option<CellArea> {
     let mut parts = reference.split(':');
     let a = parse_part(parts.next()?)?;
@@ -2512,6 +2777,108 @@ mod engine_tests {
         ok(Engine::unshift_lines(&mut all, undo));
         all.evaluate();
         assert_eq!(state(&all), before);
+    }
+
+    fn cells_of(text: &str, axis: Axis, insert: bool) -> LineShift {
+        let area = table_area(text).unwrap_or_else(|| panic!("{text}"));
+        LineShift::cells(axis, area, insert)
+    }
+
+    /// As Excel moved them (asked by script, M11).
+    #[test]
+    fn cells_shift_with_what_points_at_them() {
+        let mut e = engine();
+        for row in 1..=10 {
+            for col in 1..=4 {
+                set(&mut e, 0, row, col, &(row * 10 + col).to_string());
+            }
+        }
+        let formulas = [
+            "=SUM(B2:B8)",
+            "=SUM(A2:C8)",
+            "=B5",
+            "=SUM(B4:B5)",
+            "=SUM(B:B)",
+            "=SUM(2:8)",
+        ];
+        for (row, f) in (1..).zip(formulas) {
+            set(&mut e, 0, row, 6, f);
+        }
+        set(&mut e, 0, 9, 2, "=A9+B8");
+        e.evaluate();
+        let before = picture(&e, 12, 6);
+        let texts = |e: &IronCalcEngine| -> Vec<String> {
+            (1..=6).map(|row| content(e, 0, row, 6)).collect()
+        };
+
+        let down = ok(e.shift_lines(0, cells_of("B4:B5", Axis::Rows, true)));
+        assert_eq!(
+            texts(&e),
+            [
+                "=SUM(B2:B10)",
+                "=SUM(A2:C8)",
+                "=B7",
+                "=SUM(B6:B7)",
+                "=SUM(B:B)",
+                "=SUM(2:8)"
+            ]
+        );
+        assert_eq!(content(&e, 0, 4, 2), "");
+        assert_eq!(content(&e, 0, 6, 2), "42");
+        assert_eq!(content(&e, 0, 6, 3), "63", "the column beside it stays");
+        assert_eq!(content(&e, 0, 11, 2), "=A9+B10");
+        ok(e.unshift_lines(down));
+        e.evaluate();
+        assert_eq!(picture(&e, 12, 6), before);
+
+        let up = ok(e.shift_lines(0, cells_of("B5:B5", Axis::Rows, false)));
+        assert_eq!(
+            texts(&e)[..4],
+            ["=SUM(B2:B7)", "=SUM(A2:C8)", "=#REF!", "=SUM(B4:B4)"]
+        );
+        assert_eq!(content(&e, 0, 5, 2), "62");
+        ok(e.unshift_lines(up));
+        e.evaluate();
+        assert_eq!(picture(&e, 12, 6), before);
+
+        let right = ok(e.shift_lines(0, cells_of("B3:B4", Axis::Cols, true)));
+        assert_eq!(content(&e, 0, 3, 3), "32");
+        assert_eq!(content(&e, 0, 3, 7), "=B5");
+        assert_eq!(content(&e, 0, 5, 2), "52");
+        ok(e.unshift_lines(right));
+        let left = ok(e.shift_lines(0, cells_of("A1:A1", Axis::Cols, false)));
+        assert_eq!(content(&e, 0, 1, 5), "=SUM(B2:B8)");
+        assert_eq!(content(&e, 0, 1, 1), "12");
+        ok(e.unshift_lines(left));
+        e.evaluate();
+        assert_eq!(picture(&e, 12, 6), before);
+    }
+
+    #[test]
+    fn inserted_cells_take_the_format_before_them_and_merges_come_apart() {
+        let mut e = engine();
+        let bold = ok(e.style_with(0, &crate::style::FormatChange::Bold(true)));
+        ok(e.set_style_index(0, 3, 5, bold));
+        ok(e.shift_lines(0, cells_of("E4:E5", Axis::Rows, true)));
+        assert!(e.style_look(e.style_index(0, 5, 5)).font.bold);
+        ok(e.merge(
+            0,
+            CellArea {
+                top: 10,
+                left: 2,
+                bottom: 11,
+                right: 3,
+            },
+        ));
+        let undo = ok(e.shift_lines(0, cells_of("B2:B2", Axis::Rows, true)));
+        assert!(e.merged_areas(0).is_empty());
+        ok(e.unshift_lines(undo));
+        assert_eq!(e.merged_areas(0).len(), 1);
+        ok(e.shift_lines(0, cells_of("B2:C2", Axis::Rows, true)));
+        assert_eq!(e.merged_areas(0)[0].top, 11);
+        // Below the merged cells nothing comes apart.
+        ok(e.shift_lines(0, cells_of("B20:B20", Axis::Rows, true)));
+        assert_eq!(e.merged_areas(0).len(), 1);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! of (sheet names as they are at that point; `|` separates):
 //! `insert-rows|Sheet|at|count`, `delete-rows|Sheet|at|count`,
 //! `insert-cols|Sheet|at|count`, `delete-cols|Sheet|at|count`,
-//! `hide-rows|Sheet|first|last`, `hide-cols|Sheet|first|last`,
+//! `insert-cells|Sheet|B4:C5|down` (or `right`), `delete-cells|Sheet|B4:C5|up`
+//! (or `left`), `hide-rows|Sheet|first|last`, `hide-cols|Sheet|first|last`,
 //! `add-sheet|before-index`, `delete-sheet|Sheet`, `rename|Sheet|New`,
 //! `move|Sheet|to-index`, `sort|Sheet|A2:F90|B,D-[|case]` (the range without
 //! its header; by column B, then D from the largest),
@@ -104,6 +105,16 @@ fn command(wb: &Workbook, edit: &str) -> Result<Box<dyn Command>, String> {
             number(parts.get(2))?,
             number(parts.get(3))?,
         )),
+        "insert-cells" | "delete-cells" => {
+            let text = parts.get(2).copied().unwrap_or_default();
+            let range = CellRange::parse(text).map_err(|e| format!("{text}: {e}"))?;
+            let axis = match parts.get(3).copied() {
+                Some("down" | "up") => Axis::Rows,
+                _ => Axis::Cols,
+            };
+            let insert = kind == "insert-cells";
+            Box::new(ShiftLines::cells(wb, sheet()?, axis, &range, insert))
+        }
         "hide-rows" | "hide-cols" => Box::new(HideLines::new(
             sheet()?,
             axis(kind),

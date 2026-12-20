@@ -57,7 +57,7 @@ fn names<const N: usize>(
 }
 
 /// A menu of colors, `none` first when the color can be left out.
-fn color_choice(
+pub(crate) fn color_choice(
     grid: Grid,
     none: Option<&'static str>,
     get: impl Fn() -> Option<Color> + Copy + 'static,

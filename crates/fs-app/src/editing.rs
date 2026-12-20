@@ -18,6 +18,7 @@ use fs_core::format::{FormatCells, Formatting, MergeKind};
 use crate::clipboard::PasteSpecial;
 use crate::formatting::FormatAction;
 use crate::sheets::{FindAction, LineAction, SheetAction};
+use crate::shortcuts::{QuickKey, SelectMode};
 use crate::view::ViewAction;
 use fs_core::find::FindOptions;
 use fs_io::FileFormat;
@@ -154,6 +155,8 @@ pub enum Input {
     Lines(LineAction),
     /// A command of the Data tab.
     Data(DataAction),
+    /// One of Excel's keys that are no button.
+    Quick(QuickKey),
     /// Find and Replace.
     Find {
         options: FindOptions,
@@ -204,6 +207,8 @@ pub enum EditKey {
     CycleReference,
     /// F2.
     ToggleMode,
+    /// Ctrl+Delete: the selected text, or the rest of the line.
+    DeleteToEnd,
 }
 
 /// A question and what each answer does.
@@ -386,6 +391,7 @@ impl GridModel {
     }
 
     fn take_in(&mut self, input: Input) {
+        self.remember_action(&input);
         match input {
             Input::Resize(w, h) => self.resize(w, h),
             Input::Wheel { dx, dy, x, y } => {
@@ -498,6 +504,7 @@ impl GridModel {
             Input::Lines(action) => self.line_action(action),
             Input::Find { options, action } => self.find(&options, action),
             Input::Data(action) => self.data_action(action),
+            Input::Quick(key) => self.quick_key(key),
         }
     }
 
@@ -658,6 +665,7 @@ impl GridModel {
             None => {
                 // Typing ends copy mode, as in Excel.
                 self.copied = None;
+                self.select_mode = SelectMode::Normal;
                 let cell = self.selection.active();
                 self.editor = Some(CellEditor::typing(cell, text));
                 self.reveal(cell);
@@ -677,6 +685,7 @@ impl GridModel {
         }
         self.message = None;
         self.navigator.end_mode = false;
+        self.select_mode = SelectMode::Normal;
         self.unpick_pictures();
         let cell = self.selection.active();
         let content = match self
@@ -762,6 +771,20 @@ impl GridModel {
                 self.push += 1;
             }
             EditKey::ToggleMode => editor.toggle_mode(),
+            EditKey::DeleteToEnd => {
+                let (anchor, caret) = editor.selection();
+                let chars: Vec<char> = editor.text().chars().collect();
+                let start = anchor.min(caret).min(chars.len());
+                let end = if anchor == caret {
+                    let line = chars[start..].iter().position(|&c| c == '\n');
+                    line.map_or(chars.len(), |n| start + n)
+                } else {
+                    anchor.max(caret).min(chars.len())
+                };
+                let text: String = chars[..start].iter().chain(&chars[end..]).collect();
+                editor.text_changed(&text, start, start);
+                self.push += 1;
+            }
         }
     }
 

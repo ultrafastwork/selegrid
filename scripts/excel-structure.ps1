@@ -4,7 +4,8 @@
 # (excel-compare.ps1). The original is only read.
 # Usage: ./scripts/excel-structure.ps1 original.xlsx out-folder edit [edit ...]
 #   edits as structure_edits takes them: 'insert-rows|Sheet1|5|2',
-#   'delete-cols|Data|3|1', 'add-sheet|1', 'delete-sheet|Old', 'rename|A|B',
+#   'insert-cells|Sheet1|B4:C5|down' (or right), 'delete-cells|Sheet1|B4:C5|up'
+#   (or left), 'delete-cols|Data|3|1', 'add-sheet|1', 'delete-sheet|Old', 'rename|A|B',
 #   'move|Data|0', 'hide-rows|Sheet1|4|6', 'sort|Sheet1|A2:F90|B,D-[|case]',
 #   'filter|Sheet1|A1:F90|2|>=5&<9' (or '=a*', 'values:a;b', 'top:10', 'above')
 # Filtered sheets are also compared by which rows Excel shows of each file,
@@ -33,6 +34,8 @@ try {
             'delete-rows' { $ws = $wb.Worksheets.Item($p[1]); $a = [int]$p[2]; $b = $a + [int]$p[3] - 1; [void]$ws.Rows("${a}:${b}").Delete() }
             'insert-cols' { $ws = $wb.Worksheets.Item($p[1]); $a = [int]$p[2]; $b = $a + [int]$p[3] - 1; [void]$ws.Range($ws.Columns($a), $ws.Columns($b)).Insert() }
             'delete-cols' { $ws = $wb.Worksheets.Item($p[1]); $a = [int]$p[2]; $b = $a + [int]$p[3] - 1; [void]$ws.Range($ws.Columns($a), $ws.Columns($b)).Delete() }
+            'insert-cells' { [void]$wb.Worksheets.Item($p[1]).Range($p[2]).Insert($(if ($p[3] -eq 'down') { -4121 } else { -4161 })) }
+            'delete-cells' { [void]$wb.Worksheets.Item($p[1]).Range($p[2]).Delete($(if ($p[3] -eq 'up') { -4162 } else { -4159 })) }
             'hide-rows' { $ws = $wb.Worksheets.Item($p[1]); $ws.Rows("$($p[2]):$($p[3])").Hidden = $true }
             'hide-cols' { $ws = $wb.Worksheets.Item($p[1]); $ws.Range($ws.Columns([int]$p[2]), $ws.Columns([int]$p[3])).Hidden = $true }
             'add-sheet' {

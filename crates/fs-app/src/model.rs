@@ -30,7 +30,9 @@ use crate::filters::FilterChoice;
 use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
 use crate::sheets::{SheetTab, tabs_of};
+use crate::shortcuts::SelectMode;
 use crate::view::LeftView;
+use fs_core::find::FindOptions;
 
 use crate::data::Dialog;
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
@@ -434,6 +436,12 @@ pub struct GridModel {
     pub(crate) pending_fit: Option<(CellRef, bool)>,
     /// The format painter, armed.
     pub(crate) painter: Option<Painter>,
+    /// What F4 makes again.
+    pub(crate) last_action: Option<Input>,
+    /// What Shift+F4 looks for again.
+    pub last_find: Option<FindOptions>,
+    /// F8 or Shift+F8 is on.
+    pub(crate) select_mode: SelectMode,
     /// The cells copied or cut (marching ants), if any.
     pub copied: Option<CopyMode>,
     /// How many copies were made (each copy's id).
@@ -564,6 +572,9 @@ impl GridModel {
             tab_origin: None,
             pending_fit: None,
             painter: None,
+            last_action: None,
+            last_find: None,
+            select_mode: SelectMode::Normal,
             copied: None,
             copies: 0,
             clip_task: None,
@@ -793,6 +804,11 @@ impl GridModel {
         if self.navigator.end_mode {
             parts.push("End Mode".to_owned());
         }
+        match self.select_mode {
+            SelectMode::Normal => {}
+            SelectMode::Extend => parts.push("Extend Selection".to_owned()),
+            SelectMode::Add(_) => parts.push("Add or Remove Selection".to_owned()),
+        }
         if self.exporting.is_none()
             && self
                 .calc_since
@@ -862,8 +878,10 @@ impl GridModel {
             (EditKind::Undo, _) => "Undoing...",
             (EditKind::Redo, _) => "Redoing...",
             (_, "Fill") => "Filling...",
-            (_, "Insert Rows" | "Insert Columns") => "Inserting...",
-            (_, "Delete Rows" | "Delete Columns" | "Delete Sheet") => "Deleting...",
+            (_, "Insert Rows" | "Insert Columns" | "Insert Cells") => "Inserting...",
+            (_, "Delete Rows" | "Delete Columns" | "Delete Cells" | "Delete Sheet") => {
+                "Deleting..."
+            }
             (_, "Replace") => "Replacing...",
             (_, "Sort") => "Sorting...",
             (_, "Filter") => "Filtering...",
@@ -1016,6 +1034,7 @@ impl GridModel {
             return;
         }
         let vp = self.fitted_viewport();
+        let mods = self.press_mods(mods);
         match self.layout.hit(&vp, x, y) {
             Hit::Corner => self.selection.select_all(),
             Hit::ColumnEdge { col } if clicks >= 2 => self.autofit_cols(col),
@@ -1252,7 +1271,10 @@ impl GridModel {
                     self.default_height(),
                 )));
             }
-            Some(Drag::Select) => self.paint_selection(),
+            Some(Drag::Select) => {
+                self.keep_added();
+                self.paint_selection();
+            }
             Some(Drag::Fill { source, target }) => self.finish_fill(source, target),
             Some(Drag::Picture) => self.finish_picture_drag(),
             _ => {}
@@ -1495,8 +1517,8 @@ impl GridModel {
             self.message = Some("The workbook is recalculating; try again in a moment.".to_owned());
             return;
         }
-        let refit = match &formatting {
-            Formatting::Change(change) => matches!(
+        let resizes = |change: &FormatChange| {
+            matches!(
                 change,
                 FormatChange::FontName(_)
                     | FormatChange::FontSize(_)
@@ -1504,15 +1526,21 @@ impl GridModel {
                     | FormatChange::Rotation(_)
                     | FormatChange::NamedStyle(_)
                     | FormatChange::Clear
-            ),
+            )
+        };
+        let refit = match &formatting {
+            Formatting::Change(change) => resizes(change),
+            Formatting::Cells { changes, .. } => changes.iter().any(resizes),
             Formatting::Paste { .. } => true,
             Formatting::Borders(_) => false,
         };
         // A number format change (Excel widens columns for those).
-        let widen = matches!(
-            &formatting,
-            Formatting::Change(FormatChange::NumberFormat(_))
-        );
+        let number = |change: &FormatChange| matches!(change, FormatChange::NumberFormat(_));
+        let widen = match &formatting {
+            Formatting::Change(change) => number(change),
+            Formatting::Cells { changes, .. } => changes.iter().any(number),
+            _ => false,
+        };
         let before = self.history.changes();
         self.run(Box::new(FormatCells::new(
             self.sheet,
@@ -1675,6 +1703,7 @@ impl GridModel {
                 self.sheet_action(crate::sheets::SheetAction::Step(step));
             }
             GridKey::Nav(nav) => {
+                let mods = self.before_move(mods);
                 let ctx = self.nav_context(&vp);
                 let (top, left) = self.layout.top_left(&vp);
                 let data = Shown {
@@ -1716,6 +1745,7 @@ impl GridModel {
                 } else {
                     self.selection.active()
                 };
+                self.after_move(mods);
                 self.reveal(target);
             }
             GridKey::SelectAll => {
@@ -1732,7 +1762,7 @@ impl GridModel {
                 self.selection.to_whole_cols();
             }
             GridKey::Undo => self.undo(),
-            GridKey::Redo => self.redo(),
+            GridKey::Redo => self.repeat_action(),
             GridKey::Delete => self.clear_contents(),
             GridKey::Backspace => self.type_text(""),
             GridKey::StartEdit => self.start_edit(false),
@@ -1743,6 +1773,7 @@ impl GridModel {
             }
             GridKey::Escape => {
                 self.painter = None;
+                self.select_mode = SelectMode::Normal;
                 self.cancel_copy();
             }
             GridKey::FillDown => self.fill_from(FillDirection::Down),

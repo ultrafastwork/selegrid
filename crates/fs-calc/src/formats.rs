@@ -367,23 +367,13 @@ impl IronCalcEngine {
         {
             return None;
         }
-        let v = match &*cell {
-            Cell::NumberCell { v, .. }
-            | Cell::SpillCell {
-                v: SpillValue::Number(v),
-                ..
-            }
-            | Cell::CellFormula {
-                v: FormulaValue::Number(v),
-                ..
-            }
-            | Cell::ArrayFormula {
-                v: FormulaValue::Number(v),
-                ..
-            } => *v,
-            _ => return None,
-        };
-        numfmt::general_fit(v, chars)
+        numfmt::general_fit(number_of(&cell)?, chars)
+    }
+
+    /// The number a cell holds or its formula made.
+    pub(crate) fn number_in(&self, sheet: u32, row: i32, col: i32) -> Option<f64> {
+        let ws = self.model.workbook.worksheet(sheet).ok()?;
+        number_of(&*ws.cell(row, col)?)
     }
 
     fn to_shown(&self, f: Formatted) -> Shown {
@@ -694,4 +684,43 @@ pub(crate) fn fallback_styles(styles: &ironcalc::base::types::Styles) -> StyleBo
 /// Whether a number format code shows a date (for IronCalc-free callers).
 pub fn is_date_format(code: &str) -> bool {
     numfmt::NumberFormat::parse(code).is_date()
+}
+
+/// The number in a cell, typed or a formula's.
+fn number_of(cell: &Cell) -> Option<f64> {
+    match cell {
+        Cell::NumberCell { v, .. }
+        | Cell::SpillCell {
+            v: SpillValue::Number(v),
+            ..
+        }
+        | Cell::CellFormula {
+            v: FormulaValue::Number(v),
+            ..
+        }
+        | Cell::ArrayFormula {
+            v: FormulaValue::Number(v),
+            ..
+        } => Some(*v),
+        _ => None,
+    }
+}
+
+/// Today's date or the time now, as Ctrl+; and Ctrl+Shift+; type them
+/// (read as typed input: en-US).
+pub fn now_text(time: bool) -> String {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    if time {
+        let hour = now.hour();
+        let twelve = if hour.is_multiple_of(12) {
+            12
+        } else {
+            hour % 12
+        };
+        let half = if hour < 12 { "AM" } else { "PM" };
+        format!("{twelve}:{:02} {half}", now.minute())
+    } else {
+        format!("{}/{}/{}", now.month(), now.day(), now.year())
+    }
 }

@@ -30,6 +30,8 @@ pub mod files;
 pub mod filter_menu;
 pub mod filters;
 pub mod find_bar;
+pub mod format_cells;
+pub mod format_windows;
 pub mod formatting;
 pub mod grid;
 pub mod looks;
@@ -41,6 +43,7 @@ pub mod rule_windows;
 pub mod rules;
 pub mod sheets;
 pub mod shelf;
+pub mod shortcuts;
 pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
@@ -213,10 +216,15 @@ pub fn App() -> impl IntoElement {
     shortcut("ctrl+h", move || panel.set(Some(find_bar::Panel::Replace)));
     shortcut("ctrl+g", move || panel.set(Some(find_bar::Panel::GoTo)));
     shortcut("f5", move || panel.set(Some(find_bar::Panel::GoTo)));
+    shortcut("shift+f5", move || panel.set(Some(find_bar::Panel::Find)));
+    // One workbook a window: closing it closes the window.
+    shortcut("ctrl+w", move || files.close());
+    shortcut("ctrl+f4", move || files.close());
 
     let renaming = signal(None::<(u32, String)>);
     let ribbon = Ribbon::new(grid, files, panel, renaming);
     shortcut("ctrl+f1", move || ribbon.toggle_collapsed());
+    shortcut("shift+f3", move || ribbon.insert_function());
 
     // Time to the first frame (for `--startup-bench`), then the scroll
     // benchmark if asked, else the files (recent, AutoRecover, the one on

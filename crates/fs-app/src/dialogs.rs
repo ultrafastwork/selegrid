@@ -13,6 +13,7 @@ use crate::chart_windows::chart_window;
 use crate::data::{DataAction, Dialog, SortSpec, data_rows};
 use crate::editing::Input;
 use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
+use crate::format_windows::{cells_window, format_window};
 use crate::grid::{Grid, bind_ok, open_selected};
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
@@ -35,6 +36,8 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
                 Dialog::Rules(list) => rules_window(grid, *list).into_element(),
                 Dialog::Valid(draft) => validation_window(grid, *draft).into_element(),
                 Dialog::Chart(draft) => chart_window(grid, *draft).into_element(),
+                Dialog::Format(draft) => format_window(grid, *draft).into_element(),
+                Dialog::Cells(choice) => cells_window(grid, choice).into_element(),
             })
             .into_iter()
             .collect::<Vec<_>>()
@@ -134,6 +137,36 @@ pub fn button(label: &'static str, on_press: impl Fn() + 'static) -> View {
         .label(label)
         .on_press(on_press)
         .child(text(label).text_sm().whitespace_nowrap())
+}
+
+/// The tabs of a window with several pages.
+pub fn page_tabs<T: Copy + PartialEq + 'static>(
+    page: Signal<T>,
+    pages: &[(&'static str, T)],
+) -> View {
+    let mut tabs = view().flex_row().flex_wrap().gap_1();
+    for &(name, which) in pages {
+        tabs = tabs.child(
+            view()
+                .px_2()
+                .h(px(26.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(move || {
+                    if page.get() == which {
+                        theme().accent
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(|s| s.bg(hover()))
+                .label(name)
+                .on_press(move || page.set(which))
+                .child(text(name).text_sm()),
+        );
+    }
+    tabs
 }
 
 /// A box to tick with its label.

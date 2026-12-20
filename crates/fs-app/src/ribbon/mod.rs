@@ -141,6 +141,8 @@ impl Ribbon {
             key: Rc::new(move |e| ribbon.key(e)),
             character: Rc::new(move || ribbon.eats_character()),
             press: Rc::new(move || ribbon.dismiss()),
+            ask: Rc::new(move |prompt| ribbon.ask(prompt)),
+            find: Rc::new(move || panel.set(Some(Panel::Find))),
         });
         // Editing a cell ends the key tips.
         let editing = computed(move || grid.ribbon.with(|s| s.editing));
@@ -254,7 +256,6 @@ impl Ribbon {
     /// Opens the strip that asks for `prompt`'s value.
     fn ask(self, prompt: Prompt) {
         let start = self.grid.model.with(|m| match prompt {
-            Prompt::NumberFormat => m.active_look().number_format_code,
             Prompt::FontName => m.active_look().font.name,
             Prompt::FontSize => m.active_look().font.size.to_string(),
             Prompt::RowHeight => m.active_size(Axis::Rows).to_string(),
@@ -321,6 +322,15 @@ impl Ribbon {
         // a folded group's button does in Excel.
         self.tips.set(None);
         self.show(self.entries(menu), at);
+    }
+
+    /// Shift+F3: the functions by kind.
+    pub fn insert_function(self) {
+        let at = Point {
+            x: Points(8.0),
+            y: Points(view::ROW_BOTTOM),
+        };
+        self.open_menu(Menu::MoreFunctions, at);
     }
 
     fn show(self, entries: Vec<Entry>, at: Point<Points>) {
@@ -696,7 +706,6 @@ fn answer(prompt: Prompt, text: &str) -> Result<Option<Input>, String> {
             .ok_or_else(|| "Type a number.".to_owned())
     };
     Ok(Some(match prompt {
-        Prompt::NumberFormat => set(FormatChange::NumberFormat(text.to_owned())),
         Prompt::FontName => set(FormatChange::FontName(text.to_owned())),
         Prompt::FontSize => {
             let size = number()?;

@@ -317,7 +317,7 @@ pub(crate) fn sheet_fragment(
                 } else {
                     Axis::Cols
                 };
-                if axis != shift.axis {
+                if axis != shift.axis || shift.is_cells() {
                     return TagAct::Keep;
                 }
                 let Some(id) = xml::attr(attrs, "id").and_then(|v| v.parse::<u32>().ok()) else {
@@ -437,6 +437,16 @@ fn vml_shape(shape: &str, shift: &LineShift) -> Option<String> {
         Axis::Cols => ("x:Column", [0, 4]),
     };
     let mut out = shape.to_owned();
+    if shift.is_cells() {
+        let part = |tag| element_text(shape, tag)?.2.trim().parse::<u32>().ok();
+        let across = match shift.axis {
+            Axis::Rows => part("x:Column"),
+            Axis::Cols => part("x:Row"),
+        };
+        if !across.is_some_and(|p0| shift.covers(p0 + 1, p0 + 1)) {
+            return Some(out);
+        }
+    }
     if let Some((start, end, value)) = element_text(&out, cell_tag)
         && let Ok(p0) = value.trim().parse::<u32>()
     {
@@ -564,7 +574,8 @@ pub(crate) fn table(
         .unwrap_or(1);
     let mut column = 0u32;
     let deleted = |i: u32| -> bool {
-        shift.axis == Axis::Cols && !shift.insert && {
+        let moves = shift_sqref(&old_ref, shift).as_deref() != Some(old_ref.as_str());
+        moves && shift.axis == Axis::Cols && !shift.insert && {
             let c = left + i;
             c >= shift.at && c <= shift.last()
         }

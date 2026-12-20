@@ -140,12 +140,47 @@ impl Place {
     }
 }
 
+/// The lines the Format Cells window draws: around the block and between
+/// its cells (`None`: as they are).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BlockBorders {
+    pub left: Option<Edge>,
+    pub top: Option<Edge>,
+    pub right: Option<Edge>,
+    pub bottom: Option<Edge>,
+    /// Between columns.
+    pub vertical: Option<Edge>,
+    /// Between rows.
+    pub horizontal: Option<Edge>,
+}
+
+impl BlockBorders {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn edges(&self, at: Place) -> FormatChange {
+        let pick = |outer: bool, a, b| if outer { a } else { b };
+        FormatChange::Edges {
+            left: pick(at.left, self.left, self.vertical),
+            top: pick(at.top, self.top, self.horizontal),
+            right: pick(at.right, self.right, self.vertical),
+            bottom: pick(at.bottom, self.bottom, self.horizontal),
+        }
+    }
+}
+
 /// What a [`FormatCells`] does to each cell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Formatting {
     /// The same change everywhere.
     Change(FormatChange),
     Borders(BorderPreset),
+    /// The Format Cells window: these changes one after another, and lines.
+    Cells {
+        changes: Vec<FormatChange>,
+        borders: BlockBorders,
+    },
     /// The format painter: the copied block's formats (row by row,
     /// `rows` × `cols`), repeated over the target.
     Paste {
@@ -184,6 +219,9 @@ impl Targets<'_> {
         let place = match self.formatting {
             Formatting::Change(_) => None,
             Formatting::Borders(_) => Some(Place::of(range, row, col)),
+            Formatting::Cells { borders, .. } => {
+                (!borders.is_empty()).then(|| Place::of(range, row, col))
+            }
             Formatting::Paste {
                 rows, cols, styles, ..
             } => {
@@ -201,6 +239,16 @@ impl Targets<'_> {
                 wb.engine_mut().style_with(old, &preset.edges(at))?
             }
             (Formatting::Change(change), _) => wb.engine_mut().style_with(old, change)?,
+            (Formatting::Cells { changes, borders }, at) => {
+                let mut style = old;
+                for change in changes {
+                    style = wb.engine_mut().style_with(style, change)?;
+                }
+                match at {
+                    Some(at) => wb.engine_mut().style_with(style, &borders.edges(at))?,
+                    None => style,
+                }
+            }
             _ => old,
         };
         self.known.insert((old, place), new);
@@ -236,7 +284,7 @@ impl FormatCells {
             Formatting::Change(FormatChange::Clear) => "Clear",
             Formatting::Change(FormatChange::NamedStyle(_)) => "Style",
             Formatting::Change(FormatChange::NumberFormat(_)) => "Number Format",
-            Formatting::Change(_) => "Format Cells",
+            Formatting::Change(_) | Formatting::Cells { .. } => "Format Cells",
             Formatting::Borders(_) => "Borders",
             Formatting::Paste { .. } => "Paste Formatting",
         };
@@ -568,7 +616,12 @@ fn edge_lines(
     targets: &mut Targets,
     undo: &mut Undo,
 ) -> Result<(), CalcError> {
-    if !matches!(targets.formatting, Formatting::Borders(_)) {
+    let lines = match targets.formatting {
+        Formatting::Borders(_) => true,
+        Formatting::Cells { borders, .. } => !borders.is_empty(),
+        _ => false,
+    };
+    if !lines {
         return Ok(());
     }
     let mut blocks = Vec::new();
@@ -1137,6 +1190,41 @@ mod tests {
             ),
         );
         assert_eq!(edges(&wb, 2, 2), [(LineStyle::None, 0); 5]);
+    }
+
+    #[test]
+    fn the_format_window_changes_several_things_at_once() {
+        let mut w = wb();
+        let mut h = History::new();
+        let line = |style| Some(edge(style));
+        let window = Formatting::Cells {
+            changes: vec![
+                FormatChange::Bold(true),
+                FormatChange::NumberFormat("0.0%".to_owned()),
+            ],
+            borders: BlockBorders {
+                left: line(LineStyle::Medium),
+                horizontal: line(LineStyle::Hair),
+                ..BlockBorders::default()
+            },
+        };
+        let cells = block(2, 2, 4, 3);
+        run(&mut w, &mut h, FormatCells::new(0, vec![cells], window));
+        let look = |w: &Workbook, r, c| w.engine().style_look(w.engine().style_index(0, r, c));
+        let first = look(&w, 2, 2);
+        assert!(first.font.bold);
+        assert_eq!(first.number_format_code, "0.0%");
+        // Left, top, right, bottom.
+        assert_eq!(first.edges[0].0, LineStyle::Medium);
+        assert_eq!(first.edges[1].0, LineStyle::None);
+        assert_eq!(first.edges[3].0, LineStyle::Hair);
+        let last = look(&w, 4, 3);
+        assert_eq!(last.edges[0].0, LineStyle::None);
+        assert_eq!(last.edges[1].0, LineStyle::Hair);
+        assert_eq!(last.edges[3].0, LineStyle::None);
+        undo(&mut w, &mut h);
+        assert!(!bold(&w, 2, 2));
+        assert_eq!(look(&w, 2, 2).edges[0].0, LineStyle::None);
     }
 
     #[test]

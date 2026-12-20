@@ -64,6 +64,13 @@ pub enum LineAction {
     Delete(Axis),
     Hide(Axis),
     Unhide(Axis),
+    /// Inserts or deletes only the selected cells: those below (`Rows`) or
+    /// beside them shift. `sure`: merged cells may come apart.
+    Cells {
+        insert: bool,
+        axis: Axis,
+        sure: bool,
+    },
 }
 
 /// What Find and Replace does.
@@ -96,7 +103,9 @@ const SEARCH_HERE: u64 = 100_000;
 
 /// The labels of structure commands and sorts, whose refusals Excel shows in a
 /// dialog.
-const STRUCTURE_LABELS: [&str; 6] = [
+const STRUCTURE_LABELS: [&str; 8] = [
+    "Insert Cells",
+    "Delete Cells",
     "Insert Rows",
     "Insert Columns",
     "Delete Rows",
@@ -341,12 +350,16 @@ impl GridModel {
 
     pub(crate) fn line_action(&mut self, action: LineAction) {
         self.message = None;
+        if let LineAction::Cells { insert, axis, sure } = action {
+            return self.shift_cells(insert, axis, sure);
+        }
         let mut ranges = self.selection.ranges().to_vec();
         if action == LineAction::Delete(Axis::Rows) {
             // On a filtered sheet, only the rows that show.
             ranges = visible_parts(&self.workbook, self.sheet, &ranges);
         }
         let mut commands: Vec<Box<dyn Command>> = match action {
+            LineAction::Cells { .. } => return,
             LineAction::Delete(Axis::Rows) => {
                 let blocks = line_blocks(&ranges, Axis::Rows);
                 let command = ShiftLines::delete_rows(&self.workbook, self.sheet, blocks);
@@ -466,6 +479,7 @@ impl GridModel {
         if self.editor.is_some() && !self.commit_for_save() {
             return;
         }
+        self.last_find = Some(options.clone());
         let within = self.find_within();
         match action {
             FindAction::Next { backwards } => self.find_next(options, within, backwards, None),

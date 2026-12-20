@@ -8,7 +8,9 @@
 
 use fs_calc::{Axis, CalcError, LineShift, LinesUndo, SheetColor, SheetUndo};
 
+use crate::clipboard::area;
 use crate::command::Command;
+use crate::selection::CellRange;
 use crate::workbook::Workbook;
 use crate::{MAX_COLS, MAX_ROWS};
 
@@ -44,6 +46,12 @@ impl ShiftLines {
         Self::new(wb, sheet, LineShift::delete_rows(blocks))
     }
 
+    /// The cells of `range` inserted (those there go down for rows, right
+    /// for columns) or deleted (those after them come up or left).
+    pub fn cells(wb: &Workbook, sheet: u32, axis: Axis, range: &CellRange, insert: bool) -> Self {
+        Self::new(wb, sheet, LineShift::cells(axis, area(range), insert))
+    }
+
     fn new(wb: &Workbook, sheet: u32, shift: LineShift) -> Self {
         Self {
             sheet,
@@ -65,6 +73,8 @@ impl ShiftLines {
 impl Command for ShiftLines {
     fn label(&self) -> &'static str {
         match (self.shift.insert, self.shift.axis) {
+            (true, _) if self.shift.is_cells() => "Insert Cells",
+            (false, _) if self.shift.is_cells() => "Delete Cells",
             (true, Axis::Rows) => "Insert Rows",
             (true, Axis::Cols) => "Insert Columns",
             (false, Axis::Rows) => "Delete Rows",

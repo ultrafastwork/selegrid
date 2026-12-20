@@ -447,7 +447,7 @@ impl GridModel {
 
     /// The active cell (with the cells merged with it) in view points, when
     /// it shows.
-    fn active_rect(&self) -> Option<Rect> {
+    pub(crate) fn active_rect(&self) -> Option<Rect> {
         let active = self.selection.active();
         let vp = self.fitted_viewport();
         let (rows, cols) = (self.layout.visible_rows(&vp), self.layout.visible_cols(&vp));

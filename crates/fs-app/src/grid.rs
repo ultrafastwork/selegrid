@@ -34,12 +34,15 @@ use crate::actions::{RibbonKey, RibbonState};
 use crate::editing::{
     Alert, Ask, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of,
 };
+use crate::format_cells::FormatPage;
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{ANT_DASH, Palette, chart_painter, painter};
 use crate::pictures::{Inserts, PictureAction, PictureWrite, load};
+use crate::ribbon::spec::Prompt;
 use crate::sheets::{ContextKind, LineAction, SheetAction};
 use crate::shelf;
+use crate::shortcuts::QuickKey;
 use crate::valid::ValidAction;
 use fs_calc::Axis;
 use fs_calc::drawing::{Drawn, Media, NewImage, Piece, Placement};
@@ -60,6 +63,10 @@ pub struct Hooks {
     pub character: Rc<dyn Fn() -> bool>,
     /// A press on the cells.
     pub press: Rc<dyn Fn()>,
+    /// Asks for a value (Row Height...).
+    pub ask: Rc<dyn Fn(Prompt)>,
+    /// Opens Find.
+    pub find: Rc<dyn Fn()>,
 }
 
 /// The grid's state in the reactive system: the model, a counter bumped on
@@ -152,7 +159,7 @@ pub struct Grid {
 
 /// The keys the canvas takes before the platform's own defaults (focus
 /// moves, the Alt menu). Others, such as Alt+F4, keep their usual meaning.
-fn captured_keys() -> KeyCapture {
+fn captured_names() -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for key in [
         "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
@@ -189,10 +196,22 @@ fn captured_keys() -> KeyCapture {
         "ctrl+alt+l",
         "ctrl+shift+l",
         "alt+down",
+        "ctrl+shift+space",
+        "ctrl+backspace",
+        "shift+backspace",
+        "alt+backspace",
+        "shift+delete",
+        "ctrl+insert",
+        "shift+insert",
+        "alt+;",
     ] {
         names.push(key.to_owned());
     }
-    let keys: Arc<[Keystroke]> = names
+    names
+}
+
+fn captured_keys() -> KeyCapture {
+    let keys: Arc<[Keystroke]> = captured_names()
         .iter()
         .filter_map(|name| match Keystroke::parse_with(name, false) {
             Ok(k) => Some(k),
@@ -212,6 +231,7 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
     let key = |k| Some(Input::Key(k, mods));
     let nav = |k| key(GridKey::Nav(k));
     let format = |a| Some(Input::Format(a));
+    let quick = |k| Some(Input::Quick(k));
     let plain = !m.ctrl && !m.alt;
     match e.key.as_ref() {
         "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
@@ -240,10 +260,28 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
         } else {
             Advance::Right
         })),
+        " " if m.ctrl && m.shift => quick(QuickKey::EntireSheet),
         "F2" if plain && !m.shift => key(GridKey::StartEdit),
+        "F4" if plain && !m.shift => quick(QuickKey::Repeat),
+        "F4" if !m.alt && m.shift => quick(QuickKey::FindAgain { backwards: m.ctrl }),
+        "F8" if plain && !m.shift => quick(QuickKey::ExtendMode),
+        "F8" if plain => quick(QuickKey::AddMode),
+        "F9" if plain => quick(QuickKey::Calculate),
         "Delete" if plain && !m.shift => key(GridKey::Delete),
+        "Delete" if plain => Some(Input::Copy { cut: true }),
+        "Insert" if m.ctrl && !m.alt && !m.shift => Some(Input::Copy { cut: false }),
+        "Insert" if plain && m.shift => Some(Input::Paste {
+            special: PasteSpecial::default(),
+            ours: false,
+        }),
         "Backspace" if plain && !m.shift => key(GridKey::Backspace),
+        "Backspace" if plain => quick(QuickKey::OnlyActive),
+        "Backspace" if m.ctrl && !m.alt && !m.shift => quick(QuickKey::ShowActive),
+        "Backspace" if m.alt && !m.ctrl && !m.shift => key(GridKey::Undo),
         "Escape" if plain && !m.shift => key(GridKey::Escape),
+        _ if m.alt && !m.ctrl && !m.shift && e.code.as_ref() == "Semicolon" => {
+            quick(QuickKey::VisibleCells)
+        }
         _ if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyL" => {
             Some(Input::Data(DataAction::Filter(FilterAction::Reapply)))
         }
@@ -271,6 +309,11 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
             "KeyI" | "Digit3" => format(FormatAction::Italic),
             "KeyU" | "Digit4" => format(FormatAction::Underline(Underline::Single)),
             "Digit5" => format(FormatAction::Strike),
+            "Digit1" => quick(QuickKey::FormatCells(FormatPage::Number)),
+            "Semicolon" => quick(QuickKey::Now { time: false }),
+            "Quote" => quick(QuickKey::CopyAbove { value: false }),
+            "Period" => quick(QuickKey::NextCorner),
+            "NumpadMultiply" => quick(QuickKey::Region),
             _ => None,
         },
         _ if m.ctrl && !m.alt && m.shift => {
@@ -286,6 +329,19 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
                 "Digit7" => return format(FormatAction::Borders(BorderPreset::Outside)),
                 "Minus" => return format(FormatAction::Borders(BorderPreset::None)),
                 "KeyL" => return Some(Input::Data(DataAction::Filter(FilterAction::Toggle))),
+                "Digit8" => return quick(QuickKey::Region),
+                "Semicolon" => return quick(QuickKey::Now { time: true }),
+                "Quote" => return quick(QuickKey::CopyAbove { value: true }),
+                "KeyF" | "KeyP" => return quick(QuickKey::FormatCells(FormatPage::Font)),
+                "KeyV" => {
+                    return Some(Input::Paste {
+                        special: PasteSpecial {
+                            what: PasteKind::Values,
+                            ..PasteSpecial::default()
+                        },
+                        ours: false,
+                    });
+                }
                 _ => return None,
             };
             let code = shortcut_code(c)?;
@@ -1359,6 +1415,12 @@ impl Grid {
         bind("escape", key(EditKey::Cancel));
         bind("f4", key(EditKey::CycleReference));
         bind("f2", key(EditKey::ToggleMode));
+        bind("ctrl+delete", key(EditKey::DeleteToEnd));
+        let quick = move |k: QuickKey| move || grid.send(Input::Quick(k));
+        bind("ctrl+;", quick(QuickKey::Now { time: false }));
+        bind("ctrl+shift+;", quick(QuickKey::Now { time: true }));
+        bind("ctrl+'", quick(QuickKey::CopyAbove { value: false }));
+        bind("ctrl+shift+'", quick(QuickKey::CopyAbove { value: true }));
         // The arrows point or commit in Enter and Point modes; in Edit
         // mode they move the caret, as the text box does on its own.
         let arrows_act = move || {
@@ -1599,6 +1661,12 @@ impl Grid {
             grid.release_at(x, y);
         })
         .on_context_menu(move |e: &ContextMenuEvent| {
+            if e.pointer_type.is_none() {
+                // The Menu key or Shift+F10: at the active cell.
+                let (px, py) = point(e.page_position);
+                let (x, y) = point(e.position);
+                return grid.keyboard_menu(px - x, py - y);
+            }
             let (x, y) = grid.at(e.position);
             grid.context_menu(x, y);
         })
@@ -1616,6 +1684,14 @@ impl Grid {
             }
             match canvas_input(e) {
                 Some(Input::Paste { special, .. }) => grid.paste(special),
+                // Nothing looked for yet: Find opens.
+                Some(Input::Quick(QuickKey::FindAgain { .. }))
+                    if grid.model.with(|m| m.last_find.is_none()) =>
+                {
+                    if let Some(hooks) = grid.hooks() {
+                        (hooks.find)();
+                    }
+                }
                 Some(input) => grid.send(input),
                 None => {}
             }
@@ -1632,12 +1708,10 @@ impl Grid {
         let lines = |a: LineAction| Some(Input::Lines(a));
         let input = match (m.ctrl, m.shift, m.alt) {
             (true, _, false) if code == "NumpadAdd" || (m.shift && code == "Equal") => {
-                self.lines_command(true);
-                return true;
+                Some(Input::Quick(QuickKey::AskCells { insert: true }))
             }
             (true, false, false) if code == "Minus" || code == "NumpadSubtract" => {
-                self.lines_command(false);
-                return true;
+                Some(Input::Quick(QuickKey::AskCells { insert: false }))
             }
             (true, false, false) if code == "Digit9" => lines(LineAction::Hide(Axis::Rows)),
             (true, false, false) if code == "Digit0" => lines(LineAction::Hide(Axis::Cols)),
@@ -1657,39 +1731,36 @@ impl Grid {
         }
     }
 
-    /// Insert (or Delete) on the selection: whole rows or columns at once,
-    /// else a menu asks which, as Excel's dialog does.
-    pub fn lines_command(self, insert: bool) {
-        let grid = self;
-        let make = move |axis: Axis| {
-            if insert {
-                LineAction::Insert(axis)
-            } else {
-                LineAction::Delete(axis)
-            }
-        };
-        match self.model.with(|m| m.selected_axis()) {
-            Some(axis) => self.send(Input::Lines(make(axis))),
-            None => self.show_menu(vec![
-                MenuItem::new("Entire row").on_select(move || {
-                    grid.send(Input::Lines(make(Axis::Rows)));
-                    grid.focus.focus();
-                }),
-                MenuItem::new("Entire column").on_select(move || {
-                    grid.send(Input::Lines(make(Axis::Cols)));
-                    grid.focus.focus();
-                }),
-            ]),
-        }
-    }
-
     /// A right-click on the grid: Excel's menu for cells, rows or columns.
     fn context_menu(self, x: f64, y: f64) {
-        let grid = self;
         if self.model.with(|m| m.is_busy()) {
             return;
         }
         let kind = self.update(|m| m.context_press(x, y));
+        if kind != ContextKind::Nothing {
+            self.show_menu(self.context_items(kind));
+        }
+    }
+
+    /// The menu the keyboard asks for, under the active cell; the canvas
+    /// starts at (`left`, `top`) in the window.
+    fn keyboard_menu(self, left: f64, top: f64) {
+        if self.model.with(|m| m.is_busy() || m.editor.is_some()) {
+            return;
+        }
+        let (kind, (x, y), zoom) = self
+            .model
+            .with(|m| (m.context_kind(), m.menu_point(), m.zoom()));
+        let at = Point {
+            x: Points((left + x * zoom) as f32),
+            y: Points((top + y * zoom) as f32),
+        };
+        self.show_menu_at(self.context_items(kind), Some(at), || {});
+    }
+
+    /// The right-click menu of what was hit.
+    fn context_items(self, kind: ContextKind) -> Vec<MenuItem> {
+        let grid = self;
         let send = move |input: Input| {
             move || {
                 grid.send(input.clone());
@@ -1738,9 +1809,16 @@ impl Grid {
                 place("Move but don't size with cells", Placement::Move),
                 place("Don't move or size with cells", Placement::Free),
             ]);
-            self.show_menu(items);
-            return;
+            return items;
         }
+        // What opens a window, which takes the keyboard.
+        let open = |label: &'static str, key: QuickKey| {
+            MenuItem::new(label).on_select(move || grid.send(Input::Quick(key)))
+        };
+        let format_cells = open(
+            "Format Cells...\tCtrl+1",
+            QuickKey::FormatCells(FormatPage::Number),
+        );
         items.extend([
             MenuItem::submenu("Paste Options", grid.paste_items()),
             MenuItem::separator(),
@@ -1752,45 +1830,42 @@ impl Grid {
                 } else {
                     Axis::Cols
                 };
+                let (label, prompt) = match axis {
+                    Axis::Rows => ("Row Height...", Prompt::RowHeight),
+                    Axis::Cols => ("Column Width...", Prompt::ColumnWidth),
+                };
                 items.extend([
                     MenuItem::new("Insert").on_select(send(Input::Lines(LineAction::Insert(axis)))),
                     MenuItem::new("Delete").on_select(send(Input::Lines(LineAction::Delete(axis)))),
                     MenuItem::new("Clear Contents")
                         .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
                     MenuItem::separator(),
+                    format_cells,
+                    MenuItem::new(label).on_select(move || {
+                        if let Some(hooks) = grid.hooks() {
+                            (hooks.ask)(prompt);
+                        }
+                    }),
                     MenuItem::new("Hide").on_select(send(Input::Lines(LineAction::Hide(axis)))),
                     MenuItem::new("Unhide").on_select(send(Input::Lines(LineAction::Unhide(axis)))),
                 ]);
             }
             ContextKind::Cells => {
-                let line = |label: &'static str, a: LineAction| {
-                    MenuItem::new(label).on_select(send(Input::Lines(a)))
-                };
                 items.extend([
-                    MenuItem::submenu(
-                        "Insert",
-                        vec![
-                            line("Entire row", LineAction::Insert(Axis::Rows)),
-                            line("Entire column", LineAction::Insert(Axis::Cols)),
-                        ],
-                    ),
-                    MenuItem::submenu(
-                        "Delete",
-                        vec![
-                            line("Entire row", LineAction::Delete(Axis::Rows)),
-                            line("Entire column", LineAction::Delete(Axis::Cols)),
-                        ],
-                    ),
+                    open("Insert...", QuickKey::AskCells { insert: true }),
+                    open("Delete...", QuickKey::AskCells { insert: false }),
                     MenuItem::new("Clear Contents")
                         .on_select(send(Input::Key(GridKey::Delete, Mods::default()))),
                     MenuItem::separator(),
                     MenuItem::submenu("Filter", grid.filter_items()),
                     MenuItem::submenu("Sort", grid.sort_items()),
+                    MenuItem::separator(),
+                    format_cells,
                 ]);
             }
-            ContextKind::Pictures | ContextKind::Nothing => return,
+            ContextKind::Pictures | ContextKind::Nothing => return Vec::new(),
         }
-        self.show_menu(items);
+        items
     }
 
     /// The right-click menu's Filter.
@@ -1935,4 +2010,16 @@ fn selection_input(grid: Grid, s: &Selection) -> Input {
             caret: chars_of(text, s.end),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_captured_key_has_a_name_nsh_knows() {
+        for name in captured_names() {
+            assert!(Keystroke::parse_with(&name, false).is_ok(), "{name}");
+        }
+    }
 }

@@ -15,12 +15,14 @@ use crate::data::{ColumnKind, DataAction};
 use crate::editing::Input;
 use crate::filters::FilterAction;
 use crate::find_bar::Panel;
+use crate::format_cells::FormatPage;
 use crate::formatting::FormatAction;
 use crate::model::{GridKey, Mods};
 use crate::ribbon::functions::Category;
 use crate::ribbon::icons::Icon;
 use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
 use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
+use crate::shortcuts::QuickKey;
 use crate::valid::ValidAction;
 use crate::view::ViewAction;
 use fs_calc::chart::{Kind as ChartKind, Side};
@@ -130,7 +132,6 @@ pub enum FileCmd {
 /// A value asked for in the strip under the ribbon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
-    NumberFormat,
     FontName,
     FontSize,
     RowHeight,
@@ -167,6 +168,14 @@ fn act(action: Action) -> Cmd {
 
 fn format(action: FormatAction) -> Cmd {
     Cmd::Send(Input::Format(action))
+}
+
+fn quick(key: QuickKey) -> Cmd {
+    Cmd::Send(Input::Quick(key))
+}
+
+fn format_window() -> Cmd {
+    quick(QuickKey::FormatCells(FormatPage::Number))
 }
 
 fn view(action: ViewAction) -> Cmd {
@@ -454,11 +463,7 @@ impl Menu {
                     })
                     .collect();
                 items.push(Entry::separator());
-                items.push(Entry::new(
-                    "More Number Formats...",
-                    'M',
-                    Cmd::Prompt(Prompt::NumberFormat),
-                ));
+                items.push(Entry::new("More Number Formats...", 'M', format_window()));
                 items
             }
             Menu::Accounting => {
@@ -472,7 +477,7 @@ impl Menu {
                 items.push(Entry::new(
                     "More Accounting Formats...",
                     'M',
-                    Cmd::Prompt(Prompt::NumberFormat),
+                    format_window(),
                 ));
                 items
             }
@@ -489,6 +494,11 @@ impl Menu {
                 })
                 .collect(),
             Menu::Insert => vec![
+                Entry::new(
+                    "Insert Cells...",
+                    'I',
+                    quick(QuickKey::AskCells { insert: true }),
+                ),
                 lines("Insert Sheet Rows", 'R', LineAction::Insert(Axis::Rows)),
                 lines("Insert Sheet Columns", 'C', LineAction::Insert(Axis::Cols)),
                 Entry::separator(),
@@ -500,6 +510,11 @@ impl Menu {
                 .shortcut("Shift+F11"),
             ],
             Menu::Delete => vec![
+                Entry::new(
+                    "Delete Cells...",
+                    'D',
+                    quick(QuickKey::AskCells { insert: false }),
+                ),
                 lines("Delete Sheet Rows", 'R', LineAction::Delete(Axis::Rows)),
                 lines("Delete Sheet Columns", 'C', LineAction::Delete(Axis::Cols)),
                 Entry::separator(),
@@ -916,6 +931,8 @@ fn format_entries(cx: &MenuContext) -> Vec<Entry> {
         )
         .disabled(right.is_none()),
         Entry::sub("Tab Color", 'T', colors),
+        Entry::separator(),
+        Entry::new("Format Cells...", 'E', format_window()).shortcut("Ctrl+1"),
     ]
 }
 

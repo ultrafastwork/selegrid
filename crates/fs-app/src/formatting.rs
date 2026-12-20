@@ -4,8 +4,8 @@
 
 use fs_calc::style::{FormatChange, HAlign, Underline, VAlign};
 use fs_core::format::{
-    self, BorderPreset, Formatting, MergeCells, MergeKind, UnmergeCells, codes, copy_formats,
-    merge_loses_values,
+    self, BlockBorders, BorderPreset, Formatting, MergeCells, MergeKind, UnmergeCells, codes,
+    copy_formats, merge_loses_values,
 };
 use fs_core::{CellRange, CellRef};
 
@@ -21,6 +21,11 @@ pub enum FormatAction {
     /// The same change on every selected cell.
     Set(FormatChange),
     Borders(BorderPreset),
+    /// The Format Cells window's OK.
+    Cells {
+        changes: Vec<FormatChange>,
+        borders: BlockBorders,
+    },
     /// On or off by the active cell, as Excel's toggle buttons.
     Bold,
     Italic,
@@ -70,6 +75,9 @@ impl GridModel {
         let formatting = match action {
             FormatAction::Set(change) => set(change),
             FormatAction::Borders(preset) => Some(Formatting::Borders(preset)),
+            FormatAction::Cells { changes, borders } => (!changes.is_empty()
+                || !borders.is_empty())
+            .then_some(Formatting::Cells { changes, borders }),
             FormatAction::Bold => set(FormatChange::Bold(!look.font.bold)),
             FormatAction::Italic => set(FormatChange::Italic(!look.font.italic)),
             FormatAction::Underline(kind) => {

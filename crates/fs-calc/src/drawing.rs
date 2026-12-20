@@ -724,9 +724,28 @@ impl IronCalcEngine {
         let Some(old) = self.drawings_of(sheet) else {
             return;
         };
+        let sizes = if shift.is_cells() {
+            self.sizes_of(sheet).ok()
+        } else {
+            None
+        };
+        // One that reaches past the cells that shift stays, as in Excel.
+        let goes = |d: &Drawn| {
+            let Some(sizes) = &sizes else {
+                return !shift.is_cells();
+            };
+            let (from, to) = d.anchor.ends(sizes);
+            match shift.axis {
+                Axis::Rows => shift.covers(from.col, to.col),
+                Axis::Cols => shift.covers(from.row, to.row),
+            }
+        };
         let new: Vec<Drawn> = old
             .iter()
             .filter_map(|d| {
+                if !goes(d) {
+                    return Some(d.clone());
+                }
                 let anchor = d.anchor.shifted(shift)?;
                 Some(Drawn {
                     anchor,

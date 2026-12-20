@@ -40,7 +40,7 @@ pub use cond::{CondCopy, CondFormats, CondKind, CondRule};
 pub use cond_eval::{BarLook, CondLook};
 pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
-pub use formats::{Shown, is_date_format};
+pub use formats::{Shown, is_date_format, now_text};
 pub use sort::{SortKey, SortOn, SortUndo};
 use style::{CellLook, FormatChange, StyleBook};
 
@@ -211,6 +211,11 @@ pub trait Engine: Send {
     /// A number shown in General in at most `chars` characters, as Excel
     /// shows it in a narrow column; `None` for other cells and formats.
     fn general_fit(&self, _sheet: u32, _row: u32, _col: u32, _chars: usize) -> Option<String> {
+        None
+    }
+
+    /// The number in a cell, typed or a formula's.
+    fn number_at(&self, _sheet: u32, _row: u32, _col: u32) -> Option<f64> {
         None
     }
 
@@ -2060,6 +2065,11 @@ impl Engine for IronCalcEngine {
     fn general_fit(&self, sheet: u32, row: u32, col: u32, chars: usize) -> Option<String> {
         let (row, col) = coords(row, col).ok()?;
         self.general_fit_at(sheet, row, col, chars)
+    }
+
+    fn number_at(&self, sheet: u32, row: u32, col: u32) -> Option<f64> {
+        let (row, col) = coords(row, col).ok()?;
+        self.number_in(sheet, row, col)
     }
 
     fn style_with(&mut self, index: u32, change: &FormatChange) -> Result<u32, CalcError> {

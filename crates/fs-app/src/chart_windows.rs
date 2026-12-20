@@ -7,10 +7,9 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::chart_edit::{ChartAction, ChartDraft, ChartPage, SeriesDraft, TitleDraft};
-use crate::dialogs::{button, check, choice, field, window};
+use crate::dialogs::{button, check, choice, field, page_tabs, window};
 use crate::editing::Input;
 use crate::grid::{Grid, open_selected};
-use crate::ribbon::view::hover;
 
 const PAGES: [(&str, ChartPage); 2] = [
     ("Titles and Legend", ChartPage::Titles),
@@ -54,28 +53,6 @@ pub fn chart_window(grid: Grid, start: ChartDraft) -> impl IntoElement {
         draft.page = page.get_untracked();
         grid.close_dialog_then(Input::Chart(ChartAction::Apply(draft)));
     };
-    let mut tabs = view().flex_row().gap_1();
-    for (name, which) in PAGES {
-        tabs = tabs.child(
-            view()
-                .px_2()
-                .h(px(26.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .bg(move || {
-                    if page.get() == which {
-                        theme().accent
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|s| s.bg(hover()))
-                .label(name)
-                .on_press(move || page.set(which))
-                .child(text(name).text_sm()),
-        );
-    }
     let shown = dynamic(move || {
         let opening = first.replace(false);
         vec![match page.get() {
@@ -86,7 +63,7 @@ pub fn chart_window(grid: Grid, start: ChartDraft) -> impl IntoElement {
     let body = view()
         .flex_col()
         .gap_3()
-        .child(tabs)
+        .child(page_tabs(page, &PAGES))
         .child(view().flex_col().h(px(300.0)).child(shown));
     window(grid, "Edit Chart", 560.0, false, ok, body)
 }

@@ -268,6 +268,9 @@ impl AutoFilter {
     pub(crate) fn shifted(&self, shift: &LineShift) -> (Option<AutoFilter>, bool) {
         let mut out = self.clone();
         let mut lost = false;
+        if !shift.covers_area(&self.area) {
+            return (Some(out), false);
+        }
         match shift.axis {
             Axis::Rows => {
                 if shift.line(self.area.top).is_none() {
