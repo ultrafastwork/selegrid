@@ -11,7 +11,8 @@ M13 (Nothing lost on saving) is next and hasn't started.
 - **Icons**: Microsoft's Fluent UI System Icons (20 px regular) in the ribbon, windows, File page, strips, formula bar and Quick
   Access Toolbar; only those in use are in the repository, with their license, which the installer ships too. Four are ours, in
   the same style (`icons/own`): Top, Middle and Bottom Align, and Headings.
-- **Ribbon groups** are soft panels with rounded corners; the ribbon is as tall as before.
+- **Ribbon groups** have a thin rounded frame, with 4 px free under it (2026-12-21, the owner's choice; they were soft panels at
+  first, which touched the ribbon's lower edge); the ribbon is as tall as before.
 - **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
 - **Message boxes and menus** are drawn by us now, as NSH and Windows gave them colors of their own.
 - **Files and paper are untouched**: 25 PDFs of the owner's copies and the chart files are byte for byte the same as before.
@@ -961,6 +962,7 @@ The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The l
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
+- (M12, 2026-12-21) **Ribbon groups get a border instead of a background**, and a gap under them. Replaces the soft panels below.
 - (After M11, 2026-12-20) **New look**: Fluent icons instead of our own drawings, soft panels for the ribbon's groups instead of
   lines or outlined boxes, and Supabase's colors (not its layout, name, logo or fonts) in dark and light mode.
 - (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins

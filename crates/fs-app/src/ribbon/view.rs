@@ -21,12 +21,16 @@ use crate::ribbon::{Flyout, Ribbon};
 pub const TITLE_HEIGHT: f32 = 34.0;
 /// The tab names.
 const TABS_HEIGHT: f32 = 30.0;
-/// The row of buttons, with space above and under it.
-const ROW_HEIGHT: f32 = 32.0;
-/// The group names under it.
+/// Above the buttons, with the frame's line in it.
+const ROW_TOP: f32 = 3.0;
+/// The row of buttons, with the space above and under it.
+const ROW_HEIGHT: f32 = ROW_TOP + BUTTON + 1.0;
+/// The group names under it, and the frame's line under them.
 const NAMES_HEIGHT: f32 = 15.0;
+/// Between the groups' frames and the ribbon's lower edge.
+const FRAME_GAP: f32 = 4.0;
 /// Where the row of buttons ends in the window: menus open here.
-pub const ROW_BOTTOM: f32 = TITLE_HEIGHT + TABS_HEIGHT + ROW_HEIGHT - 2.0;
+pub const ROW_BOTTOM: f32 = TITLE_HEIGHT + TABS_HEIGHT + ROW_HEIGHT;
 
 /// An icon's side: Fluent's drawings are made for 20 pixels.
 const ICON: f32 = 20.0;
@@ -451,7 +455,7 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
     )
 }
 
-/// A group's panel, with its name under the buttons.
+/// A group's frame, with its name under the buttons.
 fn group_frame(slot: GroupSlot, name: &'static str) -> View {
     view()
         .absolute()
@@ -460,16 +464,17 @@ fn group_frame(slot: GroupSlot, name: &'static str) -> View {
         .w(px(slot.width))
         .h(px(ROW_HEIGHT + NAMES_HEIGHT))
         .flex_col()
-        .justify_end()
+        .pt(px(ROW_HEIGHT))
         .child(
             view()
                 .absolute()
                 .left(px(PANEL_GAP / 2.0))
                 .right(px(PANEL_GAP / 2.0))
                 .top(px(1.0))
-                .bottom(px(1.0))
+                .bottom(px(0.0))
                 .rounded(px(6.0))
-                .bg(AdaptiveColor::from(colors::PANEL)),
+                .border(px(1.0))
+                .border_color(move || theme().border),
         )
         .child(
             view()
@@ -489,7 +494,7 @@ fn group_frame(slot: GroupSlot, name: &'static str) -> View {
 fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
     let level = Level::Tab(tab);
     let specs = tab.groups();
-    let top = px((ROW_HEIGHT - BUTTON) / 2.0);
+    let top = px(ROW_TOP);
     let mut out: Vec<AnyElement> = Vec::new();
     for &slot in &layout.groups {
         let group = &specs[slot.group];
@@ -562,7 +567,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
 fn body(ribbon: Ribbon) -> View {
     view()
         .relative()
-        .h(px(ROW_HEIGHT + NAMES_HEIGHT + 1.0))
+        .h(px(ROW_HEIGHT + NAMES_HEIGHT + FRAME_GAP + 1.0))
         .bg(AdaptiveColor::from(colors::CHROME))
         .border_b(px(1.0))
         .border_color(move || theme().border)

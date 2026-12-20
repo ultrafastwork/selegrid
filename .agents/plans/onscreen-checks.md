@@ -401,5 +401,5 @@ and pressed by a script or the computer-use tool.
 - [x] Both modes at 100%: Insert and Delete cells, quick rules, Manage Rules, Row Height, Go To, Find and Replace, the filter's
       list, deleting a sheet; arrows, Tab, Enter and Escape in message boxes, with the button that has the keyboard marked.
 - [x] Windows switched to light and back while open: the window and its menus follow.
-- [ ] The look itself: whether the greens, the panels and the icons please. (Owner: a matter of taste.)
+- [ ] The look itself: whether the greens, the groups' frames and the icons please. (Owner: a matter of taste.)
 - [x] The hint under a resting pointer, in dark mode (light: the same tokens, tested for contrast).

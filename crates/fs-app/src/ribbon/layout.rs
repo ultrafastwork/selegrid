@@ -9,9 +9,9 @@ use crate::ribbon::spec::{Control, Group, Kind};
 /// A button's side, and the width its ▾ adds.
 pub const BUTTON: f32 = 24.0;
 pub const ARROW: f32 = 11.0;
-/// Space between a group's panel and the next one's.
+/// Space between a group's frame and the next one's.
 pub const PANEL_GAP: f32 = 4.0;
-/// Space at each side of a group: half a gap, then inside its panel.
+/// Space at each side of a group: half a gap, then inside its frame.
 pub const GROUP_PAD: f32 = 6.0;
 /// A folded group's button.
 const FOLDED: f32 = BUTTON + ARROW;

@@ -88,7 +88,8 @@ First, so that the buttons and windows of the later milestones get the new look 
 - **Icons**: Microsoft's Fluent UI System Icons (MIT, `@fluentui/svg-icons`, 20 px regular) replace our own drawings everywhere:
   ribbon, menus, windows, Quick Access Toolbar. Only the SVGs we use go into the repository, with their license. What Fluent
   lacks is drawn by us in the same style. The color bar under Fill Color and Font Color, and the borders preview, stay.
-- **Ribbon groups**: soft panels (a slightly lighter background, rounded corners, no outline) instead of separator lines. Group
+- **Ribbon groups**: rounded frames (a thin line, no background of their own; the owner's choice after seeing soft panels) with a
+  small gap under them, instead of separator lines. Group
   names, folding in narrow windows and key tips work as before; the ribbon gets no taller.
 - **Colors**: Supabase's palette in dark and light mode, through NSH's theme and the grid's palette (`paint.rs`): near-black
   with a slight green tint and the green #3ECF8E in dark mode, a darker, readable green in light mode. Start from the values in

@@ -35,10 +35,10 @@ pub const BACKGROUND: Pair = pair(0xFD_FDFD, 0x13_1413);
 pub const TEXT: Pair = pair(0x03_0303, 0xED_EFEE);
 /// `muted-foreground`: secondary text.
 pub const TEXT_MUTED: Pair = pair(0x46_4646, 0xBC_BDBC);
-/// The title bar, the tabs and behind the ribbon's panels (`accent` in
-/// light, where the canvas must be darker than a white panel).
+/// The title bar, the tabs and the ribbon (`accent` in light, to stand
+/// apart from the white cells).
 pub const CHROME: Pair = pair(0xF3_F3F3, 0x13_1413);
-/// A group of the ribbon (`card` in light, `secondary` in dark).
+/// NSH's cards (`card` in light, `secondary` in dark).
 pub const PANEL: Pair = pair(0xFF_FFFF, 0x1E_201F);
 /// `muted`: quiet strips, as the status bar.
 pub const MUTED: Pair = pair(0xF7_F7F7, 0x1A_1B1A);
