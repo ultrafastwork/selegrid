@@ -4,7 +4,7 @@ Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
 M11 — Polish is done (2026-12-20), seen on screen in light and dark mode and at 100, 125, 150 and 200%. It was the last
-milestone in the roadmap; waiting for the owner to choose what comes next.
+milestone of the first roadmap. The next plan is M12 to M16 in `roadmap.md`; M12 (New look) comes first and hasn't started.
 
 ## M11 — Polish (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. The owner's workbooks folder has no
@@ -937,6 +937,8 @@ The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The l
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
+- (After M11, 2026-12-20) **New look**: Fluent icons instead of our own drawings, soft panels for the ribbon's groups instead of
+  lines or outlined boxes, and Supabase's colors (not its layout, name, logo or fonts) in dark and light mode.
 - (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins
   `=0.10.1`). Each milestone starts by checking for a newer release; steps in `nsh-notes.md` ("Version").
 - (Start of M1, recommended answers applied because the owner gave none.) Keep wrapping IronCalc's `Model`, not
@@ -946,8 +948,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M11. Suggested, most useful first: keep formatting of parts of a cell's text on saving; keep
-   PivotTables on saving; automatic updates (two decisions, "Open questions"); draw shapes and text boxes; Move or Copy Sheet.
+1. M12 (New look) from `roadmap.md`, when the owner says to start. M14 (automatic updates) needs two decisions first ("Open
+   questions").
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.

@@ -83,18 +83,30 @@ charts so their commands land in the right tab from the start.
 
 # Next plan (agreed with the owner 2026-12-20, after M11)
 
-The order may still change: a milestone for the app's look (icons, ribbon groups, colors) is being discussed with the owner.
+## M12 — New look
+First, so that the buttons and windows of the later milestones get the new look from the start.
+- **Icons**: Microsoft's Fluent UI System Icons (MIT, `@fluentui/svg-icons`, 20 px regular) replace our own drawings everywhere:
+  ribbon, menus, windows, Quick Access Toolbar. Only the SVGs we use go into the repository, with their license. What Fluent
+  lacks is drawn by us in the same style. The color bar under Fill Color and Font Color, and the borders preview, stay.
+- **Ribbon groups**: soft panels (a slightly lighter background, rounded corners, no outline) instead of separator lines. Group
+  names, folding in narrow windows and key tips work as before; the ribbon gets no taller.
+- **Colors**: Supabase's palette in dark and light mode, through NSH's theme and the grid's palette (`paint.rs`): near-black
+  with a slight green tint and the green #3ECF8E in dark mode, a darker, readable green in light mode. Start from the values in
+  supabase/supabase `packages/ui/build/css/themes`. Covers the ribbon, grid, headers, selection, menus, windows, File page
+  and Print page. Excel's layout and density stay; no Supabase name, logo or fonts. Colors in files never change.
+- **Done when**: seen on screen in both modes, at 100, 125, 150 and 200% and in a narrow window; text meets a contrast of 4.5:1;
+  startup and scrolling are as fast as after M11.
 
-## M12 — Nothing lost on saving
+## M13 — Nothing lost on saving
 - Formatting of parts of a cell's text is kept, shown in the cell and printed.
 - PivotTables stay in the file (kept as they are, not edited here).
 
-## M13 — Automatic updates
+## M14 — Automatic updates
 - NSH's updater: check, download, verify, install on quit. Waits for two decisions of the owner ("Open questions" in
   `progress.md`): where the downloads live, and who keeps the signing key.
 
-## M14 — Shapes and text boxes
+## M15 — Shapes and text boxes
 - Shapes and text boxes of a file show and print where Excel has them.
 
-## M15 — Move or Copy Sheet
+## M16 — Move or Copy Sheet
 - Copy a sheet with everything on it, as Excel's Move or Copy does.
