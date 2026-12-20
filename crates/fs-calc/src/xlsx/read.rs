@@ -19,7 +19,6 @@ use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 use crate::cond::{COND_EXT, CondFormats};
-use crate::drawing::DEFAULT_SIZES;
 use crate::filter::AutoFilter;
 use crate::valid::{VALID_EXT, Validations};
 
@@ -50,8 +49,9 @@ pub struct SheetRules {
     pub filter: Option<AutoFilter>,
     pub conds: Option<CondFormats>,
     pub valids: Option<Validations>,
-    /// The default row height (points) and column width (characters).
-    pub defaults: (f64, f64),
+    /// The default row height (points) and column width (characters), if
+    /// the file says them, and the digits it has instead of the latter.
+    pub defaults: (Option<f64>, Option<f64>, f64),
 }
 
 /// The sheet elements the engine reads and writes itself ([`take_rules`]).
@@ -100,24 +100,29 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
 }
 
 /// The sizes `<sheetFormatPr>`, before the rows, gives those without their
-/// own; Excel's for what it doesn't say.
-fn default_sizes(head: &[u8]) -> Result<(f64, f64), String> {
-    let mut sizes = DEFAULT_SIZES;
+/// own, and the digits of a column (8) if it gives no width.
+fn default_sizes(head: &[u8]) -> Result<(Option<f64>, Option<f64>, f64), String> {
+    let (mut height, mut width, mut base) = (None, None, 8.0);
     let mut tokens = Tokens::new(head);
     while let Some(tok) = tokens.next()? {
         match tok {
             Tok::Start(b"sheetFormatPr", a) | Tok::Empty(b"sheetFormatPr", a) => {
                 for (key, value) in attrs(a) {
-                    let size = match key {
-                        b"defaultRowHeight" => &mut sizes.0,
-                        b"defaultColWidth" => &mut sizes.1,
-                        _ => continue,
-                    };
+                    if !matches!(
+                        key,
+                        b"defaultRowHeight" | b"defaultColWidth" | b"baseColWidth"
+                    ) {
+                        continue;
+                    }
                     if let Ok(v) = attr_value(value)?.parse::<f64>()
                         && v.is_finite()
                         && v > 0.0
                     {
-                        *size = v;
+                        match key {
+                            b"defaultRowHeight" => height = Some(v),
+                            b"defaultColWidth" => width = Some(v),
+                            _ => base = v.min(255.0),
+                        }
                     }
                 }
                 break;
@@ -126,7 +131,7 @@ fn default_sizes(head: &[u8]) -> Result<(f64, f64), String> {
             _ => {}
         }
     }
-    Ok(sizes)
+    Ok((height, width, base))
 }
 
 /// The same from a whole package, for a workbook IronCalc's importer read.

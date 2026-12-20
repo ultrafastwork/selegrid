@@ -65,6 +65,8 @@ pub struct SaveSnapshot {
     pub(crate) rules: RuleSet,
     /// By sheet id: the default row height and column width its file gives.
     pub(crate) defaults: HashMap<u32, (f64, f64)>,
+    /// Pixels of the default font's widest digit.
+    pub(crate) digit: f64,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -86,6 +88,7 @@ impl SaveSnapshot {
         filters: HashMap<u32, Arc<AutoFilter>>,
         rules: RuleSet,
         defaults: HashMap<u32, (f64, f64)>,
+        digit: f64,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -101,6 +104,7 @@ impl SaveSnapshot {
             filters,
             rules,
             defaults,
+            digit,
         }
     }
 }
@@ -623,14 +627,17 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         filters,
         rules,
         defaults,
+        digit,
     } = snapshot;
     let drawings = workbook
         .worksheets
         .iter()
         .filter_map(|w| {
             let drawn = rules.drawings.get(&w.sheet_id)?.clone();
-            let defaults = defaults.get(&w.sheet_id).copied().unwrap_or(DEFAULT_SIZES);
-            Some((w.sheet_id, (drawn, Sizes::of(w, defaults))))
+            let defaults = defaults.get(&w.sheet_id).copied();
+            let defaults = defaults
+                .unwrap_or_else(|| (DEFAULT_SIZES.0, crate::widths::default_width(8.0, digit)));
+            Some((w.sheet_id, (drawn, Sizes::of(w, defaults, digit))))
         })
         .collect();
     let rules: Vec<_> = workbook

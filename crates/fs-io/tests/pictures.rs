@@ -383,3 +383,35 @@ fn a_new_workbook_takes_pictures() {
     assert_eq!(d.frame(&sizes), frame, "before it is turned");
     assert_eq!(d.turn.degrees, 90.0);
 }
+
+/// Excel counts columns in digits of the workbook's font: in a workbook of
+/// Excel's newer theme they are 72 pixels where the PC lacks the font, and
+/// what lies over them moves along.
+#[test]
+fn columns_are_as_wide_as_the_workbooks_font_says() {
+    let path = out_dir().join("aptos-original.xlsx");
+    let mut wb = Workbook::new();
+    ok(wb.use_excel_2023_theme());
+    let ws = wb.add_worksheet();
+    ok(ws.insert_image(1, 2, &ok(Image::new_from_buffer(&png(40, 20, [9, 9, 9])))));
+    ok(wb.save(&path));
+    let mut o = open(&path);
+    let digit = o.engine.digit_width();
+    assert_eq!(digit, 8.0);
+    let columns = |o: &Opened| {
+        let (_, chars) = o.engine.default_sizes(0);
+        ((256.0 * chars + 16.0) / 256.0 * digit).trunc() as i64
+    };
+    let wide = columns(&o);
+    assert_eq!(seen(&o, 0)[0].1.x, 2 * wide * PX);
+    // Moved, saved and opened again, it is where it was put.
+    let sizes = ok(o.engine.sizes(0));
+    let mut all = drawn(&o, 0);
+    let mut frame = all[0].frame(&sizes);
+    frame.x = (3 * wide + 5) * PX;
+    all[0] = all[0].at_frame(frame, Placement::MoveAndSize, &sizes);
+    set(&mut o, 0, all);
+    let saved = out_dir().join("aptos.xlsx");
+    save(&o, &saved);
+    assert_eq!(seen(&open(&saved), 0)[0].1, frame);
+}

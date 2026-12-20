@@ -2,12 +2,11 @@
 //!
 //! Screen sizes are points (DIPs, 1/96 inch): one point is one pixel at
 //! 100% scaling, as in Excel's own pixel sizes. Excel stores column widths
-//! in characters of the default font's widest digit (7 pixels for Calibri
-//! and Aptos 11) plus 5 pixels of padding, and row heights in typographic
+//! in characters of the workbook's default font's widest digit (`digit`
+//! pixels: 7 for Calibri 11) plus padding, and row heights in typographic
 //! points (1/72 inch).
 
-/// Width in pixels of the widest digit of Excel's default font (Calibri 11,
-/// Aptos Narrow 11) at 96 DPI.
+/// Width in pixels of the widest digit of Calibri 11 at 96 DPI.
 pub const MAX_DIGIT_WIDTH: f64 = 7.0;
 
 /// Excel's default column width as stored in files (8.43 characters shown,
@@ -25,21 +24,20 @@ pub const MAX_COLUMN_WIDTH_CHARS: f64 = 255.0;
 
 /// Screen width of a column whose file width is `chars` (Excel's
 /// `Truncate(((256 * w + Truncate(128 / mdw)) / 256) * mdw)`).
-pub fn column_chars_to_points(chars: f64) -> f64 {
+pub fn column_chars_to_points(chars: f64, digit: f64) -> f64 {
     if !chars.is_finite() || chars <= 0.0 {
         return 0.0;
     }
-    let mdw = MAX_DIGIT_WIDTH;
-    (((256.0 * chars + (128.0 / mdw).trunc()) / 256.0) * mdw).trunc()
+    (((256.0 * chars + (128.0 / digit).trunc()) / 256.0) * digit).trunc()
 }
 
 /// File width of a column `points` wide (Excel's
 /// `Truncate(pixels / mdw * 256) / 256`), whole pixels only.
-pub fn column_points_to_chars(points: f64) -> f64 {
+pub fn column_points_to_chars(points: f64, digit: f64) -> f64 {
     if !points.is_finite() || points <= 0.0 {
         return 0.0;
     }
-    ((points.round() / MAX_DIGIT_WIDTH * 256.0).trunc() / 256.0).min(MAX_COLUMN_WIDTH_CHARS)
+    ((points.round() / digit * 256.0).trunc() / 256.0).min(MAX_COLUMN_WIDTH_CHARS)
 }
 
 /// Screen height of a row of `pt` typographic points: whole pixels, rounded
@@ -67,8 +65,15 @@ mod tests {
 
     #[test]
     fn excel_defaults() {
-        assert_eq!(column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS), 64.0);
-        assert_eq!(column_points_to_chars(64.0), DEFAULT_COLUMN_WIDTH_CHARS);
+        let seven = MAX_DIGIT_WIDTH;
+        assert_eq!(
+            column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS, seven),
+            64.0
+        );
+        assert_eq!(
+            column_points_to_chars(64.0, seven),
+            DEFAULT_COLUMN_WIDTH_CHARS
+        );
         assert_eq!(row_pt_to_points(DEFAULT_ROW_HEIGHT_PT), 20.0);
         assert_eq!(row_points_to_pt(20.0), 15.0);
     }
@@ -77,7 +82,12 @@ mod tests {
     fn round_trips_whole_pixels() {
         for px in 1..=1000 {
             let px = f64::from(px);
-            assert_eq!(column_chars_to_points(column_points_to_chars(px)), px);
+            for digit in [5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 20.0] {
+                let chars = column_points_to_chars(px, digit);
+                if chars < MAX_COLUMN_WIDTH_CHARS {
+                    assert_eq!(column_chars_to_points(chars, digit), px);
+                }
+            }
         }
         for px in 1..=545 {
             let px = f64::from(px);
@@ -111,16 +121,19 @@ mod tests {
 
     #[test]
     fn zero_and_garbage() {
-        assert_eq!(column_chars_to_points(0.0), 0.0);
-        assert_eq!(column_chars_to_points(f64::NAN), 0.0);
-        assert_eq!(column_points_to_chars(-3.0), 0.0);
+        assert_eq!(column_chars_to_points(0.0, 7.0), 0.0);
+        assert_eq!(column_chars_to_points(f64::NAN, 7.0), 0.0);
+        assert_eq!(column_points_to_chars(-3.0, 7.0), 0.0);
         assert_eq!(row_pt_to_points(-1.0), 0.0);
         assert_eq!(row_points_to_pt(f64::INFINITY), 0.0);
     }
 
     #[test]
     fn clamps_to_excel_limits() {
-        assert_eq!(column_points_to_chars(100_000.0), MAX_COLUMN_WIDTH_CHARS);
+        assert_eq!(
+            column_points_to_chars(100_000.0, 7.0),
+            MAX_COLUMN_WIDTH_CHARS
+        );
         assert_eq!(row_points_to_pt(10_000.0), MAX_ROW_HEIGHT_PT);
     }
 }

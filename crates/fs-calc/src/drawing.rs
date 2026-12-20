@@ -587,13 +587,13 @@ pub struct Sizes {
 
 impl Sizes {
     /// A sheet's, with the default height (points) and width (characters)
-    /// its file gives.
-    pub(crate) fn of(ws: &Worksheet, defaults: (f64, f64)) -> Sizes {
-        Sizes::with(&ws.rows, ws, defaults)
+    /// its file gives, and the pixels of a digit of the workbook's font.
+    pub(crate) fn of(ws: &Worksheet, defaults: (f64, f64), digit: f64) -> Sizes {
+        Sizes::with(&ws.rows, ws, defaults, digit)
     }
 
     /// The same, the rows' records being elsewhere.
-    pub(crate) fn with(rows: &[Row], ws: &Worksheet, defaults: (f64, f64)) -> Sizes {
+    pub(crate) fn with(rows: &[Row], ws: &Worksheet, defaults: (f64, f64), digit: f64) -> Sizes {
         let rows = rows
             .iter()
             .filter(|r| r.r >= 1 && (r.hidden || !crate::no_height(r)))
@@ -607,13 +607,17 @@ impl Sizes {
             .iter()
             .filter(|c| c.custom_width || c.hidden)
             .map(|c| {
-                let size = if c.hidden { 0 } else { col_size(c.width) };
+                let size = if c.hidden {
+                    0
+                } else {
+                    col_size(c.width, digit)
+                };
                 (to_u32(c.min), to_u32(c.max), size)
             })
             .collect();
         Sizes {
             rows: Lines::new(row_size(defaults.0), MAX_ROWS, rows),
-            cols: Lines::new(col_size(defaults.1), MAX_COLS, cols),
+            cols: Lines::new(col_size(defaults.1, digit), MAX_COLS, cols),
         }
     }
 
@@ -645,9 +649,9 @@ fn row_size(pt: f64) -> i64 {
     px((pt * 20.0 + 1.0) / 15.0 + 1e-9)
 }
 
-/// EMU of a column `chars` wide (Excel's formula for a digit of 7 pixels).
-fn col_size(chars: f64) -> i64 {
-    px((256.0 * chars + 18.0) / 256.0 * 7.0)
+/// EMU of a column `chars` wide, for digits of `digit` pixels.
+fn col_size(chars: f64, digit: f64) -> i64 {
+    px(crate::widths::pixels(chars, digit))
 }
 
 fn px(n: f64) -> i64 {
@@ -666,12 +670,20 @@ pub type Drawings = Arc<Vec<Drawn>>;
 impl IronCalcEngine {
     pub(crate) fn default_sizes_of(&self, sheet: u32) -> (f64, f64) {
         let sizes = self.sheet_key(sheet).and_then(|id| self.defaults.get(&id));
-        sizes.copied().unwrap_or(DEFAULT_SIZES)
+        sizes.copied().unwrap_or_else(|| {
+            let digit = self.digit();
+            (DEFAULT_SIZES.0, crate::widths::default_width(8.0, digit))
+        })
+    }
+
+    /// Pixels of the widest digit of the workbook's default font.
+    pub(crate) fn digit(&self) -> f64 {
+        crate::widths::digit_width(self.styles.default_font())
     }
 
     pub(crate) fn sizes_of(&self, sheet: u32) -> Result<Sizes, CalcError> {
         let ws = self.model.workbook.worksheet(sheet)?;
-        Ok(Sizes::of(ws, self.default_sizes_of(sheet)))
+        Ok(Sizes::of(ws, self.default_sizes_of(sheet), self.digit()))
     }
 
     pub(crate) fn drawings_of(&self, sheet: u32) -> Option<Drawings> {

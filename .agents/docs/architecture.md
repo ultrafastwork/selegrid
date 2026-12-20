@@ -108,7 +108,9 @@ As built in M1:
 - `fs-app/src/model.rs` (`GridModel`) turns input into those calls and is tested without a window (text
   measurement is injected); `fs-app/src/grid.rs` is only the NSH canvas forwarding events to it.
 - Sizes are kept in Excel's file units in the engine (column width in characters, row height in pt) and converted
-  to screen points with Excel's default font metrics (max digit width 7 px) in `fs_render::units`.
+  to screen points in `fs_render::units`, counting columns in the widest digit of the workbook's default font
+  (`Engine::digit_width`, a table asked of Excel in `fs-calc/src/widths.rs`: Calibri 11 is 7 px, Aptos Narrow 11 is 8 px where
+  Office hasn't installed the font for other programs, as Arial) and rounding rows as Excel does (down, unless within 1/20 pt).
 
 ## Editing and recalculation (M2)
 

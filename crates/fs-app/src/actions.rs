@@ -604,7 +604,8 @@ impl GridModel {
                     let points = self.fit_width(l)?;
                     Some((
                         l,
-                        column_points_to_chars(points).min(MAX_COLUMN_WIDTH_CHARS),
+                        column_points_to_chars(points, self.layout.digit)
+                            .min(MAX_COLUMN_WIDTH_CHARS),
                     ))
                 }
             })
@@ -620,7 +621,7 @@ impl GridModel {
         let a = self.selection.active();
         let size = match axis {
             Axis::Rows => row_points_to_pt(self.layout.rows.size(a.row)),
-            Axis::Cols => column_points_to_chars(self.layout.cols.size(a.col)),
+            Axis::Cols => column_points_to_chars(self.layout.cols.size(a.col), self.layout.digit),
         };
         (size * 100.0).round() / 100.0
     }

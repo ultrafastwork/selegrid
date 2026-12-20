@@ -19,6 +19,9 @@ pub struct SheetLayout {
     pub frozen_rows: u32,
     /// Columns `1..=frozen_cols` stay on screen while scrolling.
     pub frozen_cols: u32,
+    /// Pixels of the widest digit of the workbook's default font, which
+    /// column widths are counted in ([`crate::units`]).
+    pub digit: f64,
 }
 
 /// A grid view on screen and how far it scrolled.
@@ -232,6 +235,7 @@ impl SheetLayout {
             cols: Axis::new(cols, col_width),
             frozen_rows: 0,
             frozen_cols: 0,
+            digit: crate::units::MAX_DIGIT_WIDTH,
         }
     }
 

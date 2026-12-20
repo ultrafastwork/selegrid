@@ -28,6 +28,7 @@ pub mod style;
 mod subtotal;
 pub mod valid;
 mod valid_eval;
+mod widths;
 #[doc(hidden)]
 pub mod xlsx;
 
@@ -724,6 +725,12 @@ pub trait Engine: Send {
         drawing::DEFAULT_SIZES
     }
 
+    /// Pixels of the widest digit of the workbook's default font, which
+    /// column widths are counted in.
+    fn digit_width(&self) -> f64 {
+        7.0
+    }
+
     /// The sizes of its rows and columns, to place what lies over them.
     fn sizes(&self, _sheet: u32) -> Result<Sizes, CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
@@ -1099,9 +1106,13 @@ impl IronCalcEngine {
             if let Some(v) = rules.valids {
                 self.valids.insert(ws.sheet_id, Arc::new(v));
             }
-            if rules.defaults != drawing::DEFAULT_SIZES {
-                self.defaults.insert(ws.sheet_id, rules.defaults);
-            }
+            let (height, width, base) = rules.defaults;
+            let digit = widths::digit_width(self.styles.default_font());
+            let defaults = (
+                height.unwrap_or(drawing::DEFAULT_SIZES.0),
+                width.unwrap_or_else(|| widths::default_width(base, digit)),
+            );
+            self.defaults.insert(ws.sheet_id, defaults);
         }
     }
 
@@ -1842,6 +1853,10 @@ impl Engine for IronCalcEngine {
         self.default_sizes_of(sheet)
     }
 
+    fn digit_width(&self) -> f64 {
+        self.digit()
+    }
+
     fn sizes(&self, sheet: u32) -> Result<Sizes, CalcError> {
         self.sizes_of(sheet)
     }
@@ -1969,6 +1984,7 @@ impl Engine for IronCalcEngine {
             self.filters.clone(),
             self.rule_set(),
             self.defaults.clone(),
+            self.digit(),
         ))
     }
 

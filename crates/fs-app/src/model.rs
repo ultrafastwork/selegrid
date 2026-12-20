@@ -1044,7 +1044,7 @@ impl GridModel {
                 initial,
                 ..
             }) => {
-                let max = column_chars_to_points(MAX_COLUMN_WIDTH_CHARS);
+                let max = column_chars_to_points(MAX_COLUMN_WIDTH_CHARS, self.layout.digit);
                 let size = (x - grab - start).clamp(0.0, max);
                 self.drag = Some(Drag::ResizeCol {
                     col,
@@ -1183,7 +1183,7 @@ impl GridModel {
             Some(Drag::ResizeCol {
                 col, size, initial, ..
             }) if (size - initial).abs() >= 0.5 => {
-                let chars = column_points_to_chars(size);
+                let chars = column_points_to_chars(size, self.layout.digit);
                 let widths = self.col_targets(col).into_iter().map(|c| (c, chars));
                 self.run(Box::new(SetColumnWidths::new(
                     self.sheet,
@@ -1255,7 +1255,7 @@ impl GridModel {
                 let points = self.fit_width(c)?;
                 Some((
                     c,
-                    column_points_to_chars(points).min(MAX_COLUMN_WIDTH_CHARS),
+                    column_points_to_chars(points, self.layout.digit).min(MAX_COLUMN_WIDTH_CHARS),
                 ))
             })
             .collect();
@@ -1558,7 +1558,7 @@ impl GridModel {
             .map(|(c, points)| {
                 (
                     c,
-                    column_points_to_chars(points).min(MAX_COLUMN_WIDTH_CHARS),
+                    column_points_to_chars(points, self.layout.digit).min(MAX_COLUMN_WIDTH_CHARS),
                 )
             })
             .collect();
@@ -1758,12 +1758,14 @@ fn block_size(range: CellRange) -> String {
 /// frozen panes. What the engine can't read is logged and left default.
 pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
     let (height, width) = engine.default_sizes(sheet);
+    let digit = engine.digit_width();
     let mut layout = SheetLayout::new(
         MAX_ROWS,
         MAX_COLS,
         row_pt_to_points(height),
-        column_chars_to_points(width),
+        column_chars_to_points(width, digit),
     );
+    layout.digit = digit;
     // Heights Excel fitted to the text first; the user's own win.
     let points = |rows: Vec<(u32, f64)>| -> Vec<(u32, f64)> {
         rows.into_iter()
@@ -1780,7 +1782,9 @@ pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
     match engine.custom_column_widths(sheet) {
         Ok(cols) => {
             for (col, chars) in cols {
-                layout.cols.set_size(col, column_chars_to_points(chars));
+                layout
+                    .cols
+                    .set_size(col, column_chars_to_points(chars, digit));
             }
         }
         Err(err) => log::error!("could not read column widths: {err}"),

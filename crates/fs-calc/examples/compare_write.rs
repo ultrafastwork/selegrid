@@ -136,6 +136,7 @@ fn main() {
             std::collections::HashMap::new(),
             fs_calc::RuleSet::default(),
             std::collections::HashMap::new(),
+            7.0,
         );
         let snap_s = t.elapsed().as_secs_f64();
         let t = Instant::now();
