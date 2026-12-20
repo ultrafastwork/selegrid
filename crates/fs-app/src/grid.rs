@@ -92,6 +92,9 @@ pub struct Grid {
     after_dialog: Stored<Option<Spawned<()>>>,
     /// The canvas, which has the keyboard while no cell is edited.
     pub focus: ElementRef,
+    /// Find's text box while its strip shows: it gets the keyboard back after
+    /// Find's messages.
+    pub find_box: Stored<Option<ElementRef>>,
     /// The Print page covers the grid.
     pub printing: Signal<bool>,
     /// The in-cell editor.
@@ -441,7 +444,15 @@ pub(crate) fn open_selected(
     field: nsh_core::element::Input,
     text: &str,
 ) -> nsh_core::element::Input {
-    let field_ref = element_ref();
+    open_selected_as(field, text, element_ref())
+}
+
+/// The same, as `field_ref`.
+pub(crate) fn open_selected_as(
+    field: nsh_core::element::Input,
+    text: &str,
+    field_ref: ElementRef,
+) -> nsh_core::element::Input {
     let end = utf16_of(text, text.chars().count());
     let task = stored(None::<Spawned<()>>);
     task.replace(Some(request_animation_frame(move |_| {
@@ -512,6 +523,7 @@ impl Grid {
             chart_running: stored(false),
             after_dialog: stored(None),
             focus: element_ref(),
+            find_box: stored(None),
             printing: signal(false),
             cell_input: element_ref(),
             bar_input: element_ref(),
@@ -1186,7 +1198,9 @@ impl Grid {
     }
 
     async fn alert_loop(self) {
+        let mut from_find = false;
         while let Some(alert) = self.model.with(|m| m.alerts.pop_front()) {
+            from_find = matches!(alert, Alert::Info(_));
             let (title, body) = alert.text();
             if let Alert::Ask(ask) = alert {
                 self.ask(*ask).await;
@@ -1245,7 +1259,10 @@ impl Grid {
                 .await;
         }
         self.alert_open.replace(false);
-        self.refocus();
+        match self.find_box.with(|b| *b) {
+            Some(find) if from_find => find.focus(),
+            _ => self.refocus(),
+        }
     }
 
     /// Asks a question and sends what its answer does.

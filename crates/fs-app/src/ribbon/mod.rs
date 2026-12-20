@@ -340,6 +340,9 @@ impl Ribbon {
     }
 
     fn show(self, entries: Vec<Entry>, at: Point<Points>) {
+        // The grid has the keyboard once the menu closes with nothing chosen;
+        // a command that asks something takes it after.
+        self.grid.refocus();
         let items = entries.iter().map(|e| self.item(e)).collect();
         self.menu.replace(entries);
         let ribbon = self;

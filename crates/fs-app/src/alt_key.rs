@@ -12,30 +12,27 @@
 //! an access key. Labels carry [`ACCESS_KEY`] instead, which becomes the
 //! `&` when Windows is about to show the menu.
 //!
-//! And Windows paints the menus in its own gray; it is given the app's color
-//! for what lies behind the items at the same moment.
-//!
-//! This is the app's only unsafe code.
+//! Menus are drawn in the app's colors by `menu_paint.rs`, from the same
+//! messages. These two files hold the app's only unsafe code.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use nsh_platform_windows::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
-use nsh_platform_windows::windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
+use nsh_platform_windows::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use nsh_platform_windows::windows::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
 };
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
-    GetMenuItemCount, GetMenuStringW, HMENU, MENUINFO, MENUITEMINFOW, MF_BYPOSITION, MIIM_STRING,
-    MIM_BACKGROUND, SC_KEYMENU, SetMenuInfo, SetMenuItemInfoW, WM_INITMENUPOPUP, WM_NCDESTROY,
-    WM_SYSCOMMAND,
+    GetMenuItemCount, GetMenuStringW, HMENU, MENUITEMINFOW, MF_BYPOSITION, MIIM_STRING, SC_KEYMENU,
+    SetMenuItemInfoW, WM_DRAWITEM, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_INITMENUPOPUP,
+    WM_MEASUREITEM, WM_NCDESTROY, WM_SYSCOMMAND,
 };
 use nsh_platform_windows::windows::core::PWSTR;
 
-use crate::colors::Pair;
+use crate::menu_paint;
 
 /// Before a menu label's access key (a private-use character no label
 /// has).
@@ -115,47 +112,6 @@ fn with_access_key(text: &[u16]) -> Option<Vec<u16>> {
     })
 }
 
-/// The background of menus, 0xRRGGBB, plus one; 0: Windows' own.
-static MENU_COLOR: AtomicU32 = AtomicU32::new(0);
-
-/// Makes menus take `color` for the light or dark appearance.
-pub fn set_menu_color(color: Pair, dark: bool) {
-    let rgb = if dark { color.dark } else { color.light };
-    MENU_COLOR.store(rgb + 1, Ordering::Relaxed);
-}
-
-/// Paints the background of `menu`.
-#[allow(unsafe_code)]
-fn paint_behind(menu: HMENU) {
-    /// The brush of the last color, as an address. One lives on when the
-    /// appearance changes: a menu still open may use it.
-    static BRUSH: Mutex<(u32, usize)> = Mutex::new((0, 0));
-    let Some(rgb) = MENU_COLOR.load(Ordering::Relaxed).checked_sub(1) else {
-        return;
-    };
-    let mut brush = BRUSH.lock().unwrap_or_else(|p| p.into_inner());
-    if brush.1 == 0 || brush.0 != rgb {
-        let [_, r, g, b] = rgb.to_be_bytes();
-        // SAFETY: a plain call; a failure gives a null brush.
-        let made = unsafe { CreateSolidBrush(COLORREF(u32::from_be_bytes([0, b, g, r]))) };
-        *brush = (rgb, made.0 as usize);
-    }
-    if brush.1 == 0 {
-        return;
-    }
-    let info = MENUINFO {
-        cbSize: size_of::<MENUINFO>() as u32,
-        fMask: MIM_BACKGROUND,
-        hbrBack: HBRUSH(brush.1 as *mut _),
-        ..Default::default()
-    };
-    // SAFETY: a plain call on the menu Windows is about to show; the brush
-    // is never deleted.
-    if let Err(err) = unsafe { SetMenuInfo(menu, &info) } {
-        log::warn!("could not color a menu: {err}");
-    }
-}
-
 /// Gives the items of `menu` their access keys.
 #[allow(unsafe_code)]
 fn underline(menu: HMENU) {
@@ -207,10 +163,24 @@ unsafe extern "system" fn alt_proc(
         }
         return LRESULT(0);
     }
-    if msg == WM_INITMENUPOPUP {
+    if msg == WM_ENTERMENULOOP {
+        menu_paint::begin();
+    }
+    // Not the window's own menu (Alt+Space): the high word says so.
+    if msg == WM_INITMENUPOPUP && lparam.0 >> 16 == 0 {
         let menu = HMENU(wparam.0 as *mut _);
         underline(menu);
-        paint_behind(menu);
+        menu_paint::paint_behind(menu);
+        menu_paint::take(menu);
+    }
+    if msg == WM_ENTERIDLE {
+        menu_paint::edge(wparam, lparam);
+    }
+    // SAFETY: the arguments Windows passed with these messages.
+    if msg == WM_MEASUREITEM && unsafe { menu_paint::measure(hwnd, lparam) }
+        || msg == WM_DRAWITEM && unsafe { menu_paint::draw(hwnd, lparam) }
+    {
+        return LRESULT(1);
     }
     if msg == WM_NCDESTROY {
         // SAFETY: removes the subclass `subclass` installed; a failure

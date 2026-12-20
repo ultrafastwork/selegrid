@@ -85,6 +85,7 @@ pub fn panels(grid: Grid, open: Signal<Option<Panel>>) -> impl IntoElement {
 
 fn close(grid: Grid, open: Signal<Option<Panel>>) {
     open.set(None);
+    grid.find_box.replace(None);
     grid.focus.focus();
 }
 
@@ -95,6 +96,8 @@ fn find_strip(
     with: Signal<String>,
 ) -> impl IntoElement {
     crate::grid::bind("escape", move || close(grid, open));
+    let find_box = element_ref();
+    grid.find_box.replace(Some(find_box));
     let replacing = move || open.get() == Some(Panel::Replace);
     let act = move |action: FindAction| {
         let mut o = options.get_untracked();
@@ -126,7 +129,7 @@ fn find_strip(
         .border_color(move || theme().border)
         .child(text("Find what:").text_sm())
         .child(
-            crate::grid::open_selected(field(200.0), &options.get_untracked().what)
+            crate::grid::open_selected_as(field(200.0), &options.get_untracked().what, find_box)
                 .value(move || options.get().what)
                 .on_change(move |t: &str| options.update(|o| o.what = t.to_owned()))
                 .on_submit(move |_: &str| act(FindAction::Next { backwards: false })),
@@ -219,6 +222,7 @@ fn find_strip(
 
 fn go_to_strip(grid: Grid, open: Signal<Option<Panel>>) -> impl IntoElement {
     crate::grid::bind("escape", move || close(grid, open));
+    grid.find_box.replace(None);
     let typed = signal(String::new());
     let go = move |text: String| {
         if text.trim().is_empty() {

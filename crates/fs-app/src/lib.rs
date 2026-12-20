@@ -36,6 +36,7 @@ pub mod format_windows;
 pub mod formatting;
 pub mod grid;
 pub mod looks;
+pub mod menu_paint;
 pub mod message;
 pub mod model;
 pub mod paint;
@@ -211,7 +212,7 @@ pub fn App() -> impl IntoElement {
         Ok("dark") => set_color_scheme(Appearance::Dark),
         _ => {}
     }
-    effect(|| alt_key::set_menu_color(colors::POPOVER, dark()));
+    effect(|| menu_paint::set_dark(dark()));
     let benchmarking = STARTUP_BENCH.get().is_some()
         || SCROLL_BENCH.get().is_some()
         || CHART_IMAGES.get().is_some();
