@@ -31,8 +31,9 @@ use fs_core::{
     Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
 };
 use fs_render::Hit;
+use fs_render::scene::{DEFAULT_FONT_SIZE, line_height};
 
-use crate::model::{CELL_FONT, Drag, GridKey, GridModel, Mods, Shown};
+use crate::model::{Drag, GridKey, GridModel, Mods, Shown};
 
 /// Recalculations last measured faster than this run on the UI thread, so
 /// no frame shows old values; slower ones go to a worker thread.
@@ -1070,6 +1071,17 @@ impl GridModel {
 
     // ----- Where the editor goes -----------------------------------------
 
+    /// The font the in-cell editor writes with, the edited cell's own as in
+    /// Excel: its name, and its size in view points.
+    pub fn editor_font(&self) -> (String, f64) {
+        let Some(cell) = self.editor.as_ref().map(|e| e.cell()) else {
+            return ("Calibri".to_owned(), DEFAULT_FONT_SIZE);
+        };
+        let engine = self.workbook.engine();
+        let look = engine.style_look(engine.style_index(self.sheet, cell.row, cell.col));
+        (look.font.name, look.font.size * 4.0 / 3.0)
+    }
+
     /// Where the in-cell editor shows: over the edited cell, wider as its
     /// text grows (up to the view's right edge) and taller with its lines.
     /// Off the view when the cell is scrolled away (it keeps the
@@ -1090,15 +1102,17 @@ impl GridModel {
                 h: LINE_HEIGHT,
             });
         };
+        let (font, size) = self.editor_font();
+        let css = format!("{size:.4}px {font:?}");
         let text_w = editor
             .text()
             .split('\n')
-            .map(|line| (self.measure)(CELL_FONT, line))
+            .map(|line| (self.measure)(&css, line))
             .fold(0.0_f64, f64::max);
         let lines = editor.text().split('\n').count().max(1) as f64;
         let room = (vp.width - col.pos).max(col.size);
         let w = (text_w + 2.0 * EDITOR_PADDING + 8.0).clamp(col.size, room);
-        let h = (lines * LINE_HEIGHT)
+        let h = (lines * line_height(size))
             .max(row.size)
             .min((vp.height - row.pos).max(row.size));
         Some(EditorRect {
@@ -1760,6 +1774,23 @@ mod tests {
         };
         assert!(wider.w > r.w);
         assert_eq!(wider.h, 2.0 * LINE_HEIGHT);
+    }
+
+    #[test]
+    fn the_editor_writes_in_the_cells_own_font() {
+        let mut m = model(&[(2, 2, "two\nlines")]);
+        click(&mut m, 2, 2, 1);
+        m.format(Formatting::Change(FormatChange::FontSize(22.0)));
+        m.format(Formatting::Change(FormatChange::FontName(
+            "Arial".to_owned(),
+        )));
+        settle(&mut m);
+        click(&mut m, 2, 2, 2);
+        assert_eq!(m.editor_font(), ("Arial".to_owned(), 22.0 * 4.0 / 3.0));
+        let Some(r) = m.editor_rect() else {
+            panic!("editing")
+        };
+        assert_eq!(r.h, 4.0 * LINE_HEIGHT);
     }
 
     #[test]

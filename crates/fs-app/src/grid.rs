@@ -1523,8 +1523,8 @@ impl Grid {
             .border_color(move || theme().ring)
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
-            .font_family("Calibri")
-            .text_size(move || px((14.6667 * zoom()) as f32))
+            .font_family(move || SharedString::from(grid.read(|m| m.editor_font().0)))
+            .text_size(move || px((grid.read(|m| m.editor_font().1) * zoom()) as f32))
     }
 
     /// The grid's canvas.
