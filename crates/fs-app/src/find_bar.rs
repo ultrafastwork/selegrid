@@ -10,8 +10,11 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 
+use crate::colors;
 use crate::editing::Input;
 use crate::grid::Grid;
+use crate::ribbon::icons::Icon;
+use crate::ribbon::view::{glyph, hover};
 use crate::sheets::FindAction;
 
 /// Which strip is open.
@@ -29,6 +32,9 @@ fn button(
     on_press: impl Fn() + 'static,
 ) -> View {
     view()
+        .flex_row()
+        .items_center()
+        .gap_1()
         .px_2()
         .py_1()
         .rounded(px(4.0))
@@ -36,12 +42,12 @@ fn button(
         .border_color(move || theme().border)
         .bg(move || {
             if on() {
-                theme().accent
+                colors::PRESSED.into()
             } else {
                 theme().background
             }
         })
-        .hover(|s| s.bg(theme().accent))
+        .hover(|s| s.bg(hover()))
         .on_press(on_press)
         .child(text(label).text_sm())
 }
@@ -250,13 +256,16 @@ fn go_to_strip(grid: Grid, open: Signal<Option<Panel>>) -> impl IntoElement {
                 .on_change(move |t: &str| typed.set(t.to_owned()))
                 .on_submit(move |t: &str| go(t.to_owned())),
         )
-        .child(button(
-            fixed("Names ▾"),
-            || false,
-            move || {
-                grid.show_menu(names());
-            },
-        ))
+        .child(
+            button(
+                fixed("Names"),
+                || false,
+                move || {
+                    grid.show_menu(names());
+                },
+            )
+            .child(glyph(Icon::Opens, 10.0)),
+        )
         .child(button(
             fixed("OK"),
             || false,

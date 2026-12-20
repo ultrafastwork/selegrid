@@ -9,12 +9,12 @@ use nsh_core::element::{input, list};
 use nsh_core::prelude::*;
 
 use crate::data::{ColumnKind, DataAction};
-use crate::dialogs::{button, color_name};
+use crate::dialogs::{button, color_name, primary, tick_box};
 use crate::editing::Input;
 use crate::filters::{FilterAction, FilterChoice, Relation, Row, Tick};
 use crate::grid::Grid;
-use crate::ribbon::icons;
-use crate::ribbon::view::hover;
+use crate::ribbon::icons::{self, Icon};
+use crate::ribbon::view::{glyph, hover, sized, source};
 
 const WIDTH: f32 = 270.0;
 const LINE: f32 = 24.0;
@@ -200,7 +200,8 @@ fn line(label: String, enabled: bool, checked: bool, menu: bool) -> View {
         .child(
             view()
                 .w(px(16.0))
-                .child(text(if checked { "✓" } else { "" }).text_xs()),
+                .opacity(if checked { 1.0_f32 } else { 0.0 })
+                .child(glyph(Icon::Tick, 12.0)),
         )
         .child(
             view()
@@ -208,7 +209,11 @@ fn line(label: String, enabled: bool, checked: bool, menu: bool) -> View {
                 .overflow_hidden()
                 .child(text(label).text_sm().whitespace_nowrap()),
         )
-        .child(text(if menu { "▸" } else { "" }).text_xs())
+        .child(
+            view()
+                .opacity(if menu { 1.0_f32 } else { 0.0 })
+                .child(glyph(Icon::OpensRight, 10.0)),
+        )
 }
 
 /// A line that opens a menu of `items` at its right.
@@ -335,8 +340,8 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
         .rounded(px(8.0))
         .border(px(1.0))
         .border_color(move || theme().border)
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
+        .bg(move || theme().popover)
+        .text_color(move || theme().popover_foreground)
         .shadow_md()
         .child(sort(false))
         .child(sort(true))
@@ -407,7 +412,7 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .p_1()
-                .child(button("OK", ok).opacity(move || {
+                .child(primary("OK", ok).opacity(move || {
                     if choice.with(FilterChoice::can_apply) {
                         1.0_f32
                     } else {
@@ -462,12 +467,13 @@ fn value_line(
     };
     let mark = move || {
         let opened = row().and_then(|r| choice.with(|c| c.opened(r)));
-        SharedString::from(match opened {
-            Some(true) => "▾",
-            Some(false) => "▸",
-            None => "",
+        source(if opened == Some(true) {
+            Icon::Opens
+        } else {
+            Icon::OpensRight
         })
     };
+    let opens = move || row().is_some_and(|r| choice.with(|c| c.opened(r)).is_some());
     let tick = move || row().map_or(Tick::Off, |r| choice.with(|c| c.tick(r)));
     let label = move || {
         let label = row().map_or_else(String::new, |r| choice.with(|c| row_label(c, r)));
@@ -497,26 +503,24 @@ fn value_line(
                         change(&|c| c.toggle_open(r));
                     }
                 })
-                .child(text(mark).text_xs()),
+                .opacity(move || if opens() { 1.0_f32 } else { 0.0 })
+                .child(sized(mark, 10.0)),
         )
         .child(
             view()
-                .w(px(15.0))
-                .h(px(15.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(3.0))
-                .border(px(1.0))
-                .border_color(move || theme().muted_foreground)
+                .relative()
+                .child(tick_box(15.0, move || tick() == Tick::On))
+                // Some of what is under it: a smaller box in the box.
                 .child(
-                    text(move || {
-                        SharedString::from(match tick() {
-                            Tick::On => "✓",
-                            Tick::Part => "■",
-                            Tick::Off => "",
-                        })
-                    })
-                    .text_xs(),
+                    view()
+                        .absolute()
+                        .left(px(4.0))
+                        .top(px(4.0))
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded(px(1.0))
+                        .opacity(move || if tick() == Tick::Part { 1.0_f32 } else { 0.0 })
+                        .bg(move || theme().primary),
                 ),
         )
         .child(

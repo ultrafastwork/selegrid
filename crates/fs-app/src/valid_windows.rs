@@ -357,8 +357,8 @@ fn open_list(grid: Grid, start: ListChoice) -> impl IntoElement {
                         .w(px(width))
                         .border(px(1.0))
                         .border_color(move || theme().border)
-                        .bg(move || theme().background)
-                        .text_color(move || theme().foreground)
+                        .bg(move || theme().popover)
+                        .text_color(move || theme().popover_foreground)
                         .shadow_md()
                         .focusable(true)
                         .element_ref(&keys)
@@ -404,8 +404,8 @@ fn prompt_box(p: Prompt) -> impl IntoElement {
         .py_1()
         .border(px(1.0))
         .border_color(move || theme().border)
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
+        .bg(move || theme().popover)
+        .text_color(move || theme().popover_foreground)
         .shadow_md();
     if !p.title.is_empty() {
         lines = lines.child(text(p.title).text_sm().font_weight(FontWeight::SEMIBOLD));

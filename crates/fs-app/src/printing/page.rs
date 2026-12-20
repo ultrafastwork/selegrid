@@ -17,7 +17,7 @@ use nsh_core::element::{canvas, modal, scroll};
 use nsh_core::file_dialog::{FileFilter, SaveDialog};
 use nsh_core::prelude::*;
 
-use crate::dialogs::{button, check, choice, field};
+use crate::dialogs::{button, card, check, choice, field, icon_button, primary, shade};
 use crate::editing::{Alert, Input};
 use crate::grid::Grid;
 use crate::looks::Face;
@@ -25,6 +25,7 @@ use crate::paint::{Palette, chart_painter};
 use crate::printing::pages::{Order, PrintedPage, Printout};
 use crate::printing::printer::{self, Job, Printer, Printers};
 use crate::printing::setup::{PageAction, PageState, Part};
+use crate::ribbon::icons::Icon;
 use crate::shelf::Shelf;
 
 /// Excel's words for a sheet without anything on it.
@@ -684,33 +685,14 @@ fn working_view(print: PrintPage) -> impl IntoElement {
     let focusing = stored(None::<Spawned<()>>);
     focusing.replace(Some(request_animation_frame(move |_| stop.focus())));
     modal().on_cancel(move || print.cancel()).child(
-        view()
-            .absolute()
-            .inset(px(0.0))
-            .items_center()
-            .justify_center()
-            .bg(AdaptiveColor::rgb(0x000000, 0x000000).opacity(0.25))
-            .child(
+        shade().child(
+            card(340.0).child(text(says).text_sm()).child(
                 view()
-                    .flex_col()
-                    .w(px(340.0))
-                    .max_w(Percentage(1.0))
-                    .p_4()
-                    .gap_3()
-                    .rounded(px(8.0))
-                    .border(px(1.0))
-                    .border_color(move || theme().border)
-                    .bg(move || theme().background)
-                    .text_color(move || theme().foreground)
-                    .shadow_md()
-                    .child(text(says).text_sm())
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_end()
-                            .child(button("Cancel", move || print.cancel()).element_ref(&stop)),
-                    ),
+                    .flex_row()
+                    .justify_end()
+                    .child(button("Cancel", move || print.cancel()).element_ref(&stop)),
             ),
+        ),
     )
 }
 
@@ -852,7 +834,7 @@ fn settings(print: PrintPage, print_button: ElementRef) -> View {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(button("Print", move || print.print()).element_ref(&print_button))
+                .child(primary("Print", move || print.print()).element_ref(&print_button))
                 .child(button("Export to PDF...", move || print.export())),
         )
         .child(
@@ -1025,9 +1007,11 @@ fn preview(print: PrintPage) -> View {
                 .justify_center()
                 .gap_3()
                 .p_2()
-                .child(button("◀", move || print.turn(-1)).label("Previous Page"))
+                .child(icon_button("Previous Page", Icon::Previous, move || {
+                    print.turn(-1)
+                }))
                 .child(text(count).text_sm())
-                .child(button("▶", move || print.turn(1)).label("Next Page"))
+                .child(icon_button("Next Page", Icon::Next, move || print.turn(1)))
                 .child(
                     text(says)
                         .text_xs()

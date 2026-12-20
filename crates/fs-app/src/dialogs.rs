@@ -10,14 +10,15 @@ use nsh_core::element::modal;
 use nsh_core::prelude::*;
 
 use crate::chart_windows::chart_window;
+use crate::colors;
 use crate::data::{DataAction, Dialog, SortSpec, data_rows};
 use crate::editing::Input;
 use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
 use crate::format_windows::{cells_window, format_window};
 use crate::grid::{Grid, bind_ok, open_selected};
 use crate::printing::window::page_window;
-use crate::ribbon::icons;
-use crate::ribbon::view::hover;
+use crate::ribbon::icons::{self, Icon};
+use crate::ribbon::view::{glyph, hover};
 use crate::rule_windows::{rule_window, rules_window};
 use crate::valid_windows::validation_window;
 
@@ -88,47 +89,56 @@ pub fn window_with(
         }
     };
     modal().on_cancel(cancel).child(
-        view()
-            .absolute()
-            .inset(px(0.0))
-            .p_2()
-            .items_center()
-            .justify_center()
-            .bg(AdaptiveColor::rgb(0x000000, 0x000000).opacity(0.25))
-            .child(
-                view()
-                    .flex_col()
-                    .w(px(width))
-                    // In a small app window it narrows, and its body
-                    // scrolls, so OK and Cancel always show.
-                    .max_w(Percentage(1.0))
-                    .max_h(Percentage(1.0))
-                    .p_4()
-                    .gap_3()
-                    .rounded(px(8.0))
-                    .border(px(1.0))
-                    .border_color(move || theme().border)
-                    .bg(move || theme().background)
-                    .text_color(move || theme().foreground)
-                    .shadow_md()
-                    .child(text(title).font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        scroll()
-                            .flex_shrink(1.0)
-                            .min_h(px(0.0))
-                            .child(view().flex_col().p(px(2.0)).child(body)),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_shrink_0()
-                            .justify_end()
-                            .gap_2()
-                            .child(button("OK", ok).element_ref(&ok_button))
-                            .child(button("Cancel", close)),
-                    ),
-            ),
+        shade().child(
+            card(width)
+                .child(text(title).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    scroll()
+                        .flex_shrink(1.0)
+                        .min_h(px(0.0))
+                        .child(view().flex_col().p(px(2.0)).child(body)),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .justify_end()
+                        .gap_2()
+                        .child(primary("OK", ok).element_ref(&ok_button))
+                        .child(button("Cancel", close)),
+                ),
+        ),
     )
+}
+
+/// What darkens the app under a window of ours, with the window in its
+/// middle.
+pub fn shade() -> View {
+    view()
+        .absolute()
+        .inset(px(0.0))
+        .p_2()
+        .items_center()
+        .justify_center()
+        .bg(AdaptiveColor::rgb(0x000000, 0x000000).opacity(0.25))
+}
+
+/// A window of ours. In a small app window it narrows; a `scroll()` in it
+/// that shrinks keeps its buttons in sight.
+pub fn card(width: f32) -> View {
+    view()
+        .flex_col()
+        .w(px(width))
+        .max_w(Percentage(1.0))
+        .max_h(Percentage(1.0))
+        .p_4()
+        .gap_3()
+        .rounded(px(8.0))
+        .border(px(1.0))
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .text_color(move || theme().popover_foreground)
+        .shadow_md()
 }
 
 fn framed() -> View {
@@ -150,6 +160,53 @@ pub fn button(label: &'static str, on_press: impl Fn() + 'static) -> View {
         .label(label)
         .on_press(on_press)
         .child(text(label).text_sm().whitespace_nowrap())
+}
+
+/// The button that does what the window is for.
+pub fn primary(label: &'static str, on_press: impl Fn() + 'static) -> View {
+    button(label, on_press)
+        .border_color(AdaptiveColor::from(colors::PRIMARY_EDGE))
+        .bg(AdaptiveColor::from(colors::PRESSED))
+        .hover(|s| s.bg(AdaptiveColor::from(colors::PRESSED_HOVER)))
+}
+
+/// A button with an icon, named `label` for screen readers.
+pub fn icon_button(label: &'static str, icon: Icon, on_press: impl Fn() + 'static) -> View {
+    framed()
+        .label(label)
+        .on_press(on_press)
+        .child(glyph(icon, 16.0))
+}
+
+/// The box of something that can be ticked, `side` points wide.
+pub fn tick_box(side: f32, on: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .w(px(side))
+        .h(px(side))
+        .items_center()
+        .justify_center()
+        .rounded(px(3.0))
+        .border(px(1.0))
+        .border_color(move || {
+            if on() {
+                theme().primary
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .bg(move || {
+            if on() {
+                theme().primary
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .text_color(move || theme().primary_foreground)
+        .child(
+            view()
+                .opacity(move || if on() { 1.0_f32 } else { 0.0 })
+                .child(glyph(Icon::Tick, 12.0)),
+        )
 }
 
 /// The tabs of a window with several pages.
@@ -194,17 +251,7 @@ pub fn check(
         .gap_2()
         .label(label)
         .on_press(flip)
-        .child(
-            view()
-                .w(px(16.0))
-                .h(px(16.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(3.0))
-                .border(px(1.0))
-                .border_color(move || theme().muted_foreground)
-                .child(text(move || SharedString::from(if on() { "✓" } else { "" })).text_xs()),
-        )
+        .child(tick_box(16.0, on))
         .child(text(label).text_sm().whitespace_nowrap())
 }
 
@@ -228,10 +275,16 @@ pub fn radio(
                 .justify_center()
                 .rounded(px(8.0))
                 .border(px(1.0))
-                .border_color(move || theme().muted_foreground)
+                .border_color(move || {
+                    if on() {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                })
                 .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(move || {
                     if on() {
-                        theme().foreground
+                        theme().primary
                     } else {
                         AdaptiveColor::TRANSPARENT
                     }
@@ -271,7 +324,7 @@ pub fn choice(
                 .overflow_hidden()
                 .child(text(shown).text_sm().whitespace_nowrap()),
         )
-        .child(text("▾").text_xs())
+        .child(glyph(Icon::Opens, 10.0))
 }
 
 /// What a color level's order shows.

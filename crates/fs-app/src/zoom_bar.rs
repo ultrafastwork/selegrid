@@ -9,7 +9,8 @@ use nsh_core::prelude::*;
 
 use crate::editing::Input;
 use crate::grid::Grid;
-use crate::ribbon::view::hover;
+use crate::ribbon::icons::Icon;
+use crate::ribbon::view::{glyph, hover};
 use crate::view::ViewAction;
 
 /// The slider's length, and its thumb's width.
@@ -44,7 +45,7 @@ fn zoom_at(place: f64) -> u32 {
     z.round() as u32
 }
 
-fn button(grid: Grid, label: &'static str, name: &'static str, up: bool) -> View {
+fn button(grid: Grid, icon: Icon, name: &'static str, up: bool) -> View {
     view()
         .label(name)
         .w(px(18.0))
@@ -57,7 +58,7 @@ fn button(grid: Grid, label: &'static str, name: &'static str, up: bool) -> View
             grid.send(Input::View(ViewAction::ZoomStep(up)));
             grid.refocus();
         })
-        .child(text(label).text_sm())
+        .child(glyph(icon, 14.0))
 }
 
 pub fn zoom_bar(grid: Grid) -> impl IntoElement {
@@ -133,9 +134,9 @@ pub fn zoom_bar(grid: Grid) -> impl IntoElement {
         .flex_none()
         .items_center()
         .gap_1()
-        .child(button(grid, "\u{2212}", "Zoom Out", false))
+        .child(button(grid, Icon::Less, "Zoom Out", false))
         .child(slider)
-        .child(button(grid, "+", "Zoom In", true))
+        .child(button(grid, Icon::Add, "Zoom In", true))
         .child(
             view()
                 .element_ref(&percent)

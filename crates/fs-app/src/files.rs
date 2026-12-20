@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use fs_io::recent::RecentFiles;
 use fs_io::recovery::{AUTOSAVE_EVERY, Orphan, RecoveryInfo, RecoveryStore};
 use fs_io::{FileFormat, KeepParts, Progress};
-use nsh_base::alert_dialog;
 use nsh_core::desktop::CloseReason;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::desktop::{
@@ -27,6 +26,7 @@ use crate::bench::ScrollBench;
 use crate::document::{Handoff, OpenedFile, SaveState, SaveTarget, display_name};
 use crate::editing::{Alert, Input};
 use crate::grid::Grid;
+use crate::message::message;
 use crate::pictures::is_image_file;
 
 /// How often the status bar shows how far opening got.
@@ -147,9 +147,8 @@ impl Files {
 
     /// After a crash: offers the AutoRecover copy back.
     async fn offer_recovered(self, orphan: Orphan) {
-        let answer = alert_dialog()
-            .title("FastSpreadsheet didn't close properly")
-            .description(format!(
+        let answer = message("FastSpreadsheet didn't close properly")
+            .text(format!(
                 "A copy of \u{2018}{}\u{2019} was saved automatically {}. Do you want to open it?",
                 orphan.info.name,
                 orphan.info.age()
@@ -157,9 +156,9 @@ impl Files {
             .action("open", "Open")
             .destructive("discard", "Delete It")
             .cancel("later", "Not Now")
-            .show()
+            .show(self.grid)
             .await;
-        match answer.ok().and_then(|a| a.action).as_deref() {
+        match answer {
             Some("open") => {
                 let name = orphan.info.name.clone();
                 if self.load(orphan.file.clone(), Some(name)).await {
@@ -402,16 +401,15 @@ impl Files {
         if !dirty {
             return true;
         }
-        let answer = alert_dialog()
-            .title(format!(
-                "Want to save your changes to \u{2018}{name}\u{2019}?"
-            ))
-            .action("save", "Save")
-            .destructive("discard", "Don't Save")
-            .cancel("cancel", "Cancel")
-            .show()
-            .await;
-        match answer.ok().and_then(|a| a.action).as_deref() {
+        let answer = message(format!(
+            "Want to save your changes to \u{2018}{name}\u{2019}?"
+        ))
+        .action("save", "Save")
+        .destructive("discard", "Don't Save")
+        .cancel("cancel", "Cancel")
+        .show(self.grid)
+        .await;
+        match answer {
             Some("save") => self.save_flow(false).await,
             Some("discard") => true,
             _ => false,
@@ -512,14 +510,13 @@ impl Files {
                 ),
             )
         };
-        let answer = alert_dialog()
-            .title(title)
-            .description(body)
+        let answer = message(title)
+            .text(body)
             .action("save", "Save Anyway")
             .cancel("cancel", "Cancel")
-            .show()
+            .show(self.grid)
             .await;
-        matches!(answer.ok().and_then(|a| a.action).as_deref(), Some("save"))
+        matches!(answer, Some("save"))
     }
 
     /// Reads `path` on a worker thread, showing how far it got, then puts

@@ -2,7 +2,7 @@
 //! at the left, the recent files at the right. Escape or ← goes back.
 
 use nsh_base::theme;
-use nsh_core::element::{overlay, scroll, svg};
+use nsh_core::element::{overlay, scroll};
 use nsh_core::prelude::*;
 
 use crate::document::display_name;
@@ -52,7 +52,7 @@ fn row(
         .rounded(px(4.0))
         .bg(move || marked(ribbon, index))
         .hover(|s| s.bg(view::hover()))
-        .child(svg(view::source(icon)).w(px(18.0)).h(px(18.0)))
+        .child(view::glyph(icon, 20.0))
         .child(view().flex_1().child(text(label).text_sm()))
         .child(
             text(hint)

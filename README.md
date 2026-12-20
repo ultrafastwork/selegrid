@@ -53,3 +53,6 @@ Design notes: [architecture](.agents/docs/architecture.md), [performance targets
 ## License
 
 Not chosen yet. All rights reserved until a license is added.
+
+The icons in `crates/fs-app/icons/fluent` are Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
+under the MIT license ([LICENSE](crates/fs-app/icons/fluent/LICENSE)).

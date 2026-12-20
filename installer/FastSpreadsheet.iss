@@ -43,6 +43,8 @@ Name: "desktopicon"; Description: "Put an icon on the &desktop"; Flags: unchecke
 
 [Files]
 Source: "{#Program}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+; The icons are Microsoft's, under the MIT license, which goes with them.
+Source: "..\crates\fs-app\icons\fluent\LICENSE"; DestDir: "{app}\licenses"; DestName: "Fluent UI System Icons.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

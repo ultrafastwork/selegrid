@@ -36,6 +36,7 @@ pub mod format_windows;
 pub mod formatting;
 pub mod grid;
 pub mod looks;
+pub mod message;
 pub mod model;
 pub mod paint;
 pub mod pictures;
@@ -117,7 +118,12 @@ pub(crate) fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
             over_focused: OverFocused::Always,
             ..KeyOptions::default()
         },
-        move |_| handler(),
+        move |_| {
+            // A message box is answered first.
+            if !message::is_open() {
+                handler();
+            }
+        },
     );
 }
 
@@ -205,6 +211,7 @@ pub fn App() -> impl IntoElement {
         Ok("dark") => set_color_scheme(Appearance::Dark),
         _ => {}
     }
+    effect(|| alt_key::set_menu_color(colors::POPOVER, dark()));
     let benchmarking = STARTUP_BENCH.get().is_some()
         || SCROLL_BENCH.get().is_some()
         || CHART_IMAGES.get().is_some();
@@ -273,7 +280,9 @@ pub fn App() -> impl IntoElement {
             }
             loop {
                 alt_key::Tap.await;
-                ribbon.alt_tapped();
+                if !message::is_open() {
+                    ribbon.alt_tapped();
+                }
             }
         })));
     })));
@@ -312,6 +321,7 @@ pub fn App() -> impl IntoElement {
                 .child(ribbon::file_page::file_page(ribbon))
                 .child(print_page(print))
                 .child(dialogs::dialogs(grid))
+                .child(message::messages(grid))
         })
 }
 

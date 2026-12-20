@@ -17,13 +17,14 @@ use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 use crate::chart_edit::{ChartAction, ChartPage};
 use crate::charts::ChartJob;
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
+use crate::colors;
 use crate::data::{DataAction, Dialog};
 use crate::document::{FileTask, Handoff, WriteTarget};
 use crate::filters::{FilterAction, FilterChoice};
 use crate::system_clipboard;
 use crate::view::{ViewAction, on_screen};
 use fs_render::scene::Rect;
-use nsh_base::{alert_dialog, theme};
+use nsh_base::theme;
 use nsh_core::ScrollbarSetting;
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{create_root, input};
@@ -36,10 +37,13 @@ use crate::editing::{
 };
 use crate::format_cells::FormatPage;
 use crate::formatting::{FormatAction, shortcut_code};
+use crate::message::{self, Question, message};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{ANT_DASH, Palette, chart_painter, painter};
 use crate::pictures::{Inserts, PictureAction, PictureWrite, load};
+use crate::ribbon::icons::Icon;
 use crate::ribbon::spec::Prompt;
+use crate::ribbon::view::glyph;
 use crate::sheets::{ContextKind, LineAction, SheetAction};
 use crate::shelf;
 use crate::shortcuts::QuickKey;
@@ -139,6 +143,8 @@ pub struct Grid {
     hooks: Stored<Option<Hooks>>,
     /// The window of ours open over the grid, if any.
     pub dialog: Signal<Option<Dialog>>,
+    /// The message boxes to answer, the one shown first.
+    pub messages: Signal<Vec<Question>>,
     /// The open list of a filter's button, if any.
     pub filter_menu: Signal<Option<FilterChoice>>,
     /// The open list of a cell.
@@ -534,6 +540,7 @@ impl Grid {
             ribbon_key: stored(None),
             hooks: stored(None),
             dialog: signal(None),
+            messages: signal(Vec::new()),
             filter_menu: signal(None),
             valid_list: signal(None),
             in_message: signal(false),
@@ -725,7 +732,10 @@ impl Grid {
     ///
     /// A window of ours that is open keeps the keyboard.
     pub fn refocus(self) {
-        if self.dialog.with_untracked(Option::is_some) || self.printing.get_untracked() {
+        if self.dialog.with_untracked(Option::is_some)
+            || self.printing.get_untracked()
+            || message::is_open()
+        {
             return;
         }
         let in_bar = self.model.with(|m| match &m.editor {
@@ -1182,33 +1192,24 @@ impl Grid {
                 self.ask(*ask).await;
                 continue;
             }
-            let mut dialog = alert_dialog().title(title).action("ok", "OK");
             if let Alert::MergeLosesValues(kind) = alert {
-                let answer = dialog.cancel("cancel", "Cancel").show().await;
-                match answer {
-                    Ok(r) if r.action.as_deref() == Some("ok") => {
-                        self.send(Input::Format(FormatAction::MergeConfirmed(kind)));
-                    }
-                    Ok(_) => {}
-                    Err(err) => log::error!("could not show the dialog {title:?}: {err}"),
+                let question = message(title)
+                    .text(body)
+                    .action("ok", "OK")
+                    .cancel("cancel", "Cancel");
+                if question.show(self).await == Some("ok") {
+                    self.send(Input::Format(FormatAction::MergeConfirmed(kind)));
                 }
                 continue;
             }
             if let Alert::DeleteSheet { index, .. } = alert {
                 // Delete and Cancel only, as Excel asks.
-                let answer = alert_dialog()
-                    .title(title)
-                    .description(body)
+                let question = message(title)
+                    .text(body)
                     .destructive("delete", "Delete")
-                    .cancel("cancel", "Cancel")
-                    .show()
-                    .await;
-                match answer {
-                    Ok(r) if r.action.as_deref() == Some("delete") => {
-                        self.send(Input::Sheet(SheetAction::Delete(index)));
-                    }
-                    Ok(_) => {}
-                    Err(err) => log::error!("could not show the dialog {title:?}: {err}"),
+                    .cancel("cancel", "Cancel");
+                if question.show(self).await == Some("delete") {
+                    self.send(Input::Sheet(SheetAction::Delete(index)));
                 }
                 continue;
             }
@@ -1218,40 +1219,30 @@ impl Grid {
                 descending,
             } = alert
             {
-                let answer = alert_dialog()
-                    .title(title)
-                    .description(body)
+                let answer = message(title)
+                    .text(body)
                     // The last one is what Enter does: Excel's default.
                     .action("only", "Continue with the current selection")
                     .action("expand", "Expand the selection")
                     .cancel("cancel", "Cancel")
-                    .show()
+                    .show(self)
                     .await;
                 let range = match answer {
-                    Ok(r) => match r.action.as_deref() {
-                        Some("expand") => Some(expanded),
-                        Some("only") => Some(selected),
-                        _ => None,
-                    },
-                    Err(err) => {
-                        log::error!("could not show the dialog {title:?}: {err}");
-                        None
-                    }
+                    Some("expand") => expanded,
+                    Some("only") => selected,
+                    _ => continue,
                 };
-                if let Some(range) = range {
-                    self.send(Input::Data(match descending {
-                        Some(descending) => DataAction::SortRange { range, descending },
-                        None => DataAction::CustomSort(Some(range)),
-                    }));
-                }
+                self.send(Input::Data(match descending {
+                    Some(descending) => DataAction::SortRange { range, descending },
+                    None => DataAction::CustomSort(Some(range)),
+                }));
                 continue;
             }
-            if !body.is_empty() {
-                dialog = dialog.description(body);
-            }
-            if let Err(err) = dialog.close_on_escape(true).show().await {
-                log::error!("could not show the dialog {title:?}: {err}");
-            }
+            message(title)
+                .text(body)
+                .action("ok", "OK")
+                .show(self)
+                .await;
         }
         self.alert_open.replace(false);
         self.refocus();
@@ -1259,28 +1250,21 @@ impl Grid {
 
     /// Asks a question and sends what its answer does.
     async fn ask(self, ask: Ask) {
-        let mut dialog = alert_dialog().title(ask.title).description(ask.text);
+        let mut question = message(ask.title).text(ask.text);
         for (name, _) in &ask.answers {
-            dialog = dialog.action(*name, *name);
+            question = question.action(name, name);
         }
         let (other, otherwise) = ask.otherwise;
-        let answer = dialog.cancel(other, other).show().await;
-        let chosen = match answer {
-            Ok(r) => ask
-                .answers
-                .into_iter()
-                .find(|(name, _)| r.action.as_deref() == Some(*name))
-                .map(|(_, input)| input),
-            Err(err) => {
-                log::error!("could not ask: {err}");
-                None
-            }
-        };
+        let answer = question.cancel(other, other).show(self).await;
+        let chosen = ask
+            .answers
+            .into_iter()
+            .find(|(name, _)| answer == Some(*name))
+            .map(|(_, input)| input);
         if let Some(input) = chosen.or(otherwise) {
             self.send(input);
         }
     }
-
     /// Starts the drag auto-scroll if the pointer is past an edge and it
     /// isn't running yet.
     fn start_auto_scroll(self) {
@@ -1521,7 +1505,7 @@ impl Grid {
             .pt(move || px((2.0 * zoom() - 1.0).max(0.0) as f32))
             .border(px(1.0))
             .border_color(move || theme().ring)
-            .bg(move || theme().background)
+            .bg(AdaptiveColor::from(colors::CELLS))
             .text_color(move || theme().foreground)
             .font_family(move || SharedString::from(grid.read(|m| m.editor_font().0)))
             .text_size(move || px((grid.read(|m| m.editor_font().1) * zoom()) as f32))
@@ -1950,15 +1934,18 @@ impl Grid {
             })
         };
         let editing = move || grid.read(|m| m.editor.is_some() && !m.hide_editor);
-        let button = move |label: &'static str, key: EditKey| {
+        let button = move |label: &'static str, icon: Icon, key: EditKey| {
             view()
+                .label(label)
                 .w(px(24.0))
+                .h(px(22.0))
                 .items_center()
+                .justify_center()
                 .rounded(px(3.0))
                 .hover(|s| s.bg(theme().accent))
                 .opacity(move || if editing() { 1.0_f32 } else { 0.4 })
                 .on_press(move || grid.send(Input::EditKey(key)))
-                .child(text(label).text_sm())
+                .child(glyph(icon, 16.0))
         };
         view()
             .flex_row()
@@ -1992,9 +1979,9 @@ impl Grid {
                     })
                     .on_blur(move || name_typed.set(None)),
             )
-            .child(button("\u{2715}", EditKey::Cancel))
-            .child(button("\u{2713}", EditKey::Accept))
-            .child(text("fx").text_sm().italic().px_1())
+            .child(button("Cancel", Icon::Exit, EditKey::Cancel))
+            .child(button("Enter", Icon::Accept, EditKey::Accept))
+            .child(view().px_1().child(glyph(Icon::Function, 18.0)))
             .child(
                 input()
                     .element_ref(&grid.bar_input)

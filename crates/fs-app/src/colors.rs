@@ -56,8 +56,12 @@ pub const ON_GREEN: Pair = pair(0xFB_FDFC, 0x13_1413);
 pub const RING: Pair = pair(0x30_BA79, 0x3E_CF8E);
 /// A button that is on (`brand-200`, `brand-500`).
 pub const PRESSED: Pair = pair(0xD3_F8E2, 0x00_6239);
-/// `destructive`.
-pub const DESTRUCTIVE: Pair = pair(0xAB_413E, 0xE5_715F);
+/// The same under the pointer (`brand-300`, `brand-400`), and the edge of a
+/// window's main button (`brand-default` over it).
+pub const PRESSED_HOVER: Pair = pair(0xA9_F1CA, 0x00_3A21);
+pub const PRIMARY_EDGE: Pair = pair(0x7F_D9AC, 0x1B_8B5C);
+/// `destructive`, a little lighter in dark, to read under the pointer too.
+pub const DESTRUCTIVE: Pair = pair(0xAB_413E, 0xE8_7766);
 /// A key tip, and its letters.
 pub const BADGE: Pair = pair(0x2B_2D2C, 0xED_EFEE);
 pub const BADGE_TEXT: Pair = pair(0xFD_FDFD, 0x13_1413);
@@ -165,9 +169,12 @@ mod tests {
             check(&format!("muted text on {name}"), TEXT_MUTED, surface, 4.5);
         }
         check("text on a button that is on", TEXT, PRESSED, 4.5);
+        check("text on a main button", TEXT, PRESSED_HOVER, 4.5);
         check("the active tab", GREEN, CHROME, 4.5);
         check("text on green", ON_GREEN, GREEN, 4.5);
-        check("a warning", DESTRUCTIVE, BACKGROUND, 4.5);
+        for surface in [BACKGROUND, POPOVER, HOVER] {
+            check("a warning", DESTRUCTIVE, surface, 4.5);
+        }
         check("a key tip", BADGE_TEXT, BADGE, 4.5);
         check("headers", TEXT_MUTED, HEADER, 4.5);
         for header in [HEADER_SELECTED, HEADER_FULL] {

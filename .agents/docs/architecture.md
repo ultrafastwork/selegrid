@@ -213,7 +213,7 @@ As built in M1:
 
 - **What it holds is data** (`fs-app/src/ribbon/spec.rs`): tabs, groups, controls, menus, each with its label, icon, key
   tip and command (`Cmd`). `layout.rs` decides what fits a width (labels go, then groups fold, then ⋯) and `keys.rs`
-  walks the key tips; both are plain code with unit tests. `view.rs` and `file_page.rs` draw, `icons.rs` holds the SVGs.
+  walks the key tips; both are plain code with unit tests. `view.rs` and `file_page.rs` draw, `icons.rs` names the SVGs.
   A new feature adds its control to `spec.rs` and its command to `actions.rs`.
 - **It costs scrolling nothing**: the grid publishes a `RibbonState` signal (bold on, alignment, undo possible...) only
   when its key (active cell, format, undo state) changes. Apart from
@@ -333,3 +333,15 @@ with `spawn(...)`, and the task writes the result into a signal. Details in `nsh
   `codegen-units = 16` and `incremental = true`, so rebuilds after an edit stay short; `strip` is inherited)
 - `.cargo/config.toml`: try `linker = "rust-lld.exe"` for `x86_64-pc-windows-msvc`, and keep it only if it links correctly and is measurably faster.
 - Record clean and incremental build times in `progress.md` whenever the profiles change.
+
+## Look (M12)
+- **Colors** live in one place, `fs-app/src/colors.rs`: pairs for light and dark, worked out from Supabase's theme files. NSH's
+  design tokens (`nsh_base::theme()`) are set from them before the first frame, the grid's `Role`s in `paint.rs` read them, and a
+  test checks the contrast of every text on what it lies on (4.5:1). Add a color there, never in a view. Colors of a workbook and
+  of paper don't come from there.
+- **Icons**: `ribbon/icons.rs` maps each `Icon` to an SVG in `icons/fluent` (Microsoft's, 20 px regular, unchanged) or `icons/own`
+  (ours, in the same style). `view::glyph(icon, size)` draws one anywhere. A test fails on a drawing nobody uses.
+- **Message boxes** are ours (`message.rs`), drawn in the window: NSH's `alert_dialog` has fixed colors on Windows. A task awaits
+  `message(..).action(..).show(grid)`; boxes wait for each other, and the app's shortcuts wait while one is open.
+- **Popup menus** stay Windows' own. `alt_key.rs` gives them the app's background as they open; the rest (text, the line under the
+  pointer) follows Windows' light or dark menus.

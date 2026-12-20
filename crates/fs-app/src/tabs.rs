@@ -11,7 +11,9 @@ use nsh_core::prelude::*;
 
 use crate::editing::Input;
 use crate::grid::Grid;
+use crate::ribbon::icons::Icon;
 use crate::ribbon::spec::STANDARD_COLORS;
+use crate::ribbon::view::glyph;
 use crate::sheets::{SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
 use fs_calc::SheetColor;
 
@@ -107,13 +109,17 @@ fn sheet_menu(grid: Grid, index: u32, renaming: Signal<Option<(u32, String)>>) -
 }
 
 /// A strip button.
-fn small_button(label: &'static str, on_press: impl Fn() + 'static) -> View {
+fn small_button(label: &'static str, icon: Icon, on_press: impl Fn() + 'static) -> View {
     view()
-        .px_2()
-        .rounded(px(3.0))
+        .label(label)
+        .w(px(24.0))
+        .h(px(22.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
         .hover(|s| s.bg(theme().accent))
         .on_press(on_press)
-        .child(text(label).text_sm())
+        .child(glyph(icon, 16.0))
 }
 
 /// The sheet tab strip. `renaming`: the tab being renamed and its text so
@@ -252,19 +258,27 @@ pub fn sheet_tabs(grid: Grid, renaming: Signal<Option<(u32, String)>>) -> impl I
         .px_1()
         .border_t(px(1.0))
         .border_color(move || theme().border)
-        .child(small_button("◀", move || {
-            offset.update(|o| *o = o.saturating_sub(1));
-        }))
-        .child(small_button("▶", move || {
-            let n = shown.get_untracked().len();
-            offset.update(|o| *o = (*o + 1).min(n.saturating_sub(1)));
-        }))
+        .child(small_button(
+            "Scroll the sheets left",
+            Icon::Previous,
+            move || {
+                offset.update(|o| *o = o.saturating_sub(1));
+            },
+        ))
+        .child(small_button(
+            "Scroll the sheets right",
+            Icon::Next,
+            move || {
+                let n = shown.get_untracked().len();
+                offset.update(|o| *o = (*o + 1).min(n.saturating_sub(1)));
+            },
+        ))
         .child(view().flex_row().flex_1().overflow_hidden().child(each(
             visible,
             |s: &Shown| (s.tab.index, s.tab.name.clone()),
             tab,
         )))
-        .child(small_button("+", move || {
+        .child(small_button("New sheet", Icon::Add, move || {
             send(grid, SheetAction::InsertAfter)
         }))
 }

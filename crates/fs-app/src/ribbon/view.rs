@@ -53,7 +53,12 @@ pub fn source(icon: Icon) -> ImageSrc {
     ImageSrc::svg_markup(&icons::markup(icon))
 }
 
-fn sized(src: impl IntoReactive<ImageSrc>, size: f32) -> impl IntoElement {
+/// An icon, `size` points wide, in the text's color.
+pub fn glyph(icon: Icon, size: f32) -> impl IntoElement {
+    sized(source(icon), size)
+}
+
+pub fn sized(src: impl IntoReactive<ImageSrc>, size: f32) -> impl IntoElement {
     svg(src).w(px(size)).h(px(size))
 }
 
@@ -156,7 +161,7 @@ fn control_icon(ribbon: Ribbon, control: &'static Control) -> impl IntoElement {
 }
 
 fn chevron() -> impl IntoElement {
-    sized(ImageSrc::svg_markup(&icons::chevron()), 10.0)
+    glyph(Icon::Opens, 10.0)
 }
 
 /// A control with its icon, label and ▾, `width` wide.
@@ -313,7 +318,7 @@ fn plain(icon: Icon, size: f32) -> View {
         .justify_center()
         .rounded(px(4.0))
         .hover(|s| s.bg(hover()))
-        .child(sized(source(icon), size))
+        .child(glyph(icon, size))
 }
 
 // ----- The ribbon --------------------------------------------------------------
@@ -506,7 +511,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
                     .hover(|s| s.bg(hover()))
                     .tooltip(hint(group.name, "", ""))
                     .on_press(move || ribbon.open_group(g))
-                    .child(sized(source(group.icon), ICON))
+                    .child(glyph(group.icon, ICON))
                     .child(chevron())
                     .child(tip(ribbon, level, group.keys))
                     .into_element(),
@@ -545,7 +550,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
                 .hover(|s| s.bg(hover()))
                 .tooltip(hint("More commands", "", ""))
                 .on_press(move || ribbon.open_overflow())
-                .child(sized(source(Icon::More), ICON))
+                .child(glyph(Icon::More, ICON))
                 .child(tip(ribbon, level, OVERFLOW_KEYS))
                 .into_element(),
         );
