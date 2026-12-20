@@ -153,6 +153,8 @@ fn framed() -> View {
         .border(px(1.0))
         .border_color(move || theme().border)
         .hover(|s| s.bg(hover()))
+        // Tab reached it.
+        .focus_visible(|s| s.border_color(theme().foreground))
 }
 
 pub fn button(label: &'static str, on_press: impl Fn() + 'static) -> View {

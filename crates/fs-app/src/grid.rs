@@ -1961,7 +1961,11 @@ impl Grid {
                 .rounded(px(3.0))
                 .hover(|s| s.bg(theme().accent))
                 .opacity(move || if editing() { 1.0_f32 } else { 0.4 })
-                .on_press(move || grid.send(Input::EditKey(key)))
+                .on_press(move || {
+                    grid.send(Input::EditKey(key));
+                    // The press left the keyboard on this button.
+                    grid.refocus();
+                })
                 .child(glyph(icon, 16.0))
         };
         view()

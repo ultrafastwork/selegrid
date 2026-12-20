@@ -249,7 +249,13 @@ fn question_box(grid: Grid, q: &Question) -> impl IntoElement {
         r.on_focus_in(move || {
             at.replace(i);
         });
-        buttons = buttons.child(shown.min_w(px(76.0)).element_ref(r));
+        // Enter presses the one that has the keyboard, so it always shows.
+        buttons = buttons.child(
+            shown
+                .min_w(px(76.0))
+                .focus(|s| s.border_color(theme().foreground))
+                .element_ref(r),
+        );
     }
     let mut lines = view().flex_col().gap_2().child(
         text(q.title.clone())
