@@ -36,8 +36,8 @@ function Compare-Objects($a, $b, $names) {
     for ($i = 0; $i -lt [Math]::Min($a.Count, $b.Count); $i++) {
         $x = $a[$i]; $y = $b[$i]
         $same = [int]$x[0] -eq [int]$y[0] -and $x[1] -ceq $y[1] -and [int]$x[2] -eq [int]$y[2]
-        # A pixel is 0.75 pt.
-        foreach ($k in 3..7) { $same = $same -and [Math]::Abs([double]$x[$k] - [double]$y[$k]) -le 0.76 }
+        # A pixel is 0.75 pt, and Excel counts in floats: coarse far down.
+        foreach ($k in 3..7) { $same = $same -and [Math]::Abs([double]$x[$k] - [double]$y[$k]) -le 0.8 }
         if (-not $same) {
             $lines++
             if ($lines -le 10) { "  $($names[0]): $($x -join ' | ')`n  $($names[1]): $($y -join ' | ')" }

@@ -639,9 +639,10 @@ impl Grid for Sizes {
     }
 }
 
-/// EMU of a row `pt` high, to whole pixels.
+/// EMU of a row `pt` high: whole pixels, rounded as Excel does (down, unless
+/// it is within a twentieth of a point of the next).
 fn row_size(pt: f64) -> i64 {
-    px(pt * 96.0 / 72.0 + 0.5)
+    px((pt * 20.0 + 1.0) / 15.0 + 1e-9)
 }
 
 /// EMU of a column `chars` wide (Excel's formula for a digit of 7 pixels).

@@ -42,12 +42,14 @@ pub fn column_points_to_chars(points: f64) -> f64 {
     ((points.round() / MAX_DIGIT_WIDTH * 256.0).trunc() / 256.0).min(MAX_COLUMN_WIDTH_CHARS)
 }
 
-/// Screen height of a row of `pt` typographic points, to whole pixels.
+/// Screen height of a row of `pt` typographic points: whole pixels, rounded
+/// down unless it is within a twentieth of a point of the next (what Excel
+/// does: 12.7 pt is 17 pixels, 33.6 pt is 44).
 pub fn row_pt_to_points(pt: f64) -> f64 {
     if !pt.is_finite() || pt <= 0.0 {
         return 0.0;
     }
-    (pt * 96.0 / 72.0).round()
+    ((pt * 20.0 + 1.0) / 15.0 + 1e-9).floor()
 }
 
 /// Typographic points of a row `points` high (whole pixels, as Excel keeps
@@ -80,6 +82,30 @@ mod tests {
         for px in 1..=545 {
             let px = f64::from(px);
             assert_eq!(row_pt_to_points(row_points_to_pt(px)), px);
+        }
+    }
+
+    /// Measured in Excel 16: heights in a file and the pixels they get.
+    #[test]
+    fn rows_round_as_excel_does() {
+        for (pt, px) in [
+            (12.6, 16.0),
+            (12.7, 17.0),
+            (13.4, 17.0),
+            (13.5, 18.0),
+            (14.4, 19.0),
+            (15.6, 20.0),
+            (15.7, 21.0),
+            (18.6, 24.0),
+            (28.8, 38.0),
+            (30.4, 40.0),
+            (33.6, 44.0),
+            (33.74, 45.0),
+            (38.65, 51.0),
+            (44.45, 59.0),
+            (52.35, 69.0),
+        ] {
+            assert_eq!(row_pt_to_points(pt), px, "{pt} pt");
         }
     }
 
