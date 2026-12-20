@@ -13,7 +13,9 @@ use fs_calc::{CondLook, Engine, MAX_COLS, MAX_ROWS, ValueKind};
 use fs_core::command::{SetAutoRowHeights, SetColumnWidths, SetFrozenPanes, SetRowHeights};
 use fs_core::fill::FillDirection;
 use fs_core::format::{FormatCells, Formatting};
-use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
+use fs_core::navigation::{
+    Direction, NavContext, NavKey, NavMods, Navigator, SheetData, page, select_all_or_region,
+};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, Command, Edit, EditDone, EditKind, History, RecalcJob,
     RulesLeft, Selection, Workbook,
@@ -57,8 +59,39 @@ pub const MAX_REFIT_ROWS: usize = 10_000;
 /// the recalculation worker: 50,000 typed cells take about 50 ms.
 pub const WORKER_CELLS: u64 = 50_000;
 
-/// The most hidden lines an arrow steps over (past it, it stops on one).
-const MAX_HIDDEN_STEPS: u32 = 100_000;
+/// A sheet as the keys see it: lines of size 0 are hidden.
+pub(crate) struct Shown<'a, S> {
+    pub sheet: S,
+    pub layout: &'a SheetLayout,
+}
+
+impl<S: SheetData> SheetData for Shown<'_, S> {
+    fn is_blank(&self, row: u32, col: u32) -> bool {
+        self.sheet.is_blank(row, col)
+    }
+
+    fn used_extent(&self) -> Option<(u32, u32)> {
+        self.sheet.used_extent()
+    }
+
+    fn merges(&self) -> Vec<CellRange> {
+        self.sheet.merges()
+    }
+
+    fn shown(&self, cell: CellRef, dir: Direction) -> Option<CellRef> {
+        let CellRef { row, col } = cell;
+        match dir {
+            Direction::Up => self.layout.rows.prev_shown(row),
+            Direction::Down => self.layout.rows.next_shown(row),
+            Direction::Left => self.layout.cols.prev_shown(col),
+            Direction::Right => self.layout.cols.next_shown(col),
+        }
+        .map(|line| match dir {
+            Direction::Up | Direction::Down => CellRef { row: line, col },
+            Direction::Left | Direction::Right => CellRef { row, col: line },
+        })
+    }
+}
 
 /// Counts the workbooks opened ([`GridModel::generation`]).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1519,12 +1552,23 @@ impl GridModel {
         let rows = self.layout.visible_rows(vp);
         let cols = self.layout.visible_cols(vp);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).max(1);
+        let (top, left) = (self.layout.frozen_rows + 1, self.layout.frozen_cols + 1);
         NavContext {
             page_rows: count(rows.whole_scrolled().count()),
             page_cols: count(cols.whole_scrolled().count()),
             home: CellRef {
-                row: (self.layout.frozen_rows + 1).min(MAX_ROWS),
-                col: (self.layout.frozen_cols + 1).min(MAX_COLS),
+                row: self
+                    .layout
+                    .rows
+                    .next_shown(top)
+                    .unwrap_or(top)
+                    .min(MAX_ROWS),
+                col: self
+                    .layout
+                    .cols
+                    .next_shown(left)
+                    .unwrap_or(left)
+                    .min(MAX_COLS),
             },
         }
     }
@@ -1548,7 +1592,10 @@ impl GridModel {
             GridKey::Nav(nav) => {
                 let ctx = self.nav_context(&vp);
                 let (top, left) = self.layout.top_left(&vp);
-                let data = self.workbook.sheet(self.sheet);
+                let data = Shown {
+                    sheet: self.workbook.sheet(self.sheet),
+                    layout: &self.layout,
+                };
                 let nav_mods = NavMods {
                     ctrl: mods.ctrl,
                     shift: mods.shift,
@@ -1556,52 +1603,28 @@ impl GridModel {
                 };
                 self.navigator
                     .key(&mut self.selection, nav, nav_mods, &ctx, &data);
-                // Arrows step over hidden rows and columns, as in Excel.
-                if let NavKey::Arrow(_) = nav
-                    && !mods.ctrl
-                {
-                    for _ in 0..MAX_HIDDEN_STEPS {
-                        let at = if mods.shift {
-                            self.selection.focus()
-                        } else {
-                            self.selection.active()
-                        };
-                        if self.layout.rows.size(at.row) > 0.0
-                            && self.layout.cols.size(at.col) > 0.0
-                        {
-                            break;
-                        }
-                        let before = self.selection.clone();
-                        self.navigator
-                            .key(&mut self.selection, nav, nav_mods, &ctx, &data);
-                        if self.selection == before {
-                            break;
-                        }
-                    }
-                }
                 // A page key scrolls the view by a page too.
-                let sign = |n: u32| match nav {
-                    NavKey::PageDown => i64::from(n),
-                    _ => -i64::from(n),
-                };
-                if matches!(nav, NavKey::PageUp | NavKey::PageDown) {
-                    if mods.alt {
-                        let col = fs_core::selection::offset(
-                            CellRef { row: 1, col: left },
-                            0,
-                            sign(ctx.page_cols),
-                        )
-                        .col;
-                        self.viewport = self.layout.scroll_to_col(vp, col);
+                if let NavKey::PageUp | NavKey::PageDown = nav {
+                    let (back, on, count) = if mods.alt {
+                        (Direction::Left, Direction::Right, ctx.page_cols)
                     } else {
-                        let row = fs_core::selection::offset(
-                            CellRef { row: top, col: 1 },
-                            sign(ctx.page_rows),
-                            0,
-                        )
-                        .row;
-                        self.viewport = self.layout.scroll_to_row(vp, row);
-                    }
+                        (Direction::Up, Direction::Down, ctx.page_rows)
+                    };
+                    let dir = if nav == NavKey::PageDown { on } else { back };
+                    let to = page(
+                        CellRef {
+                            row: top,
+                            col: left,
+                        },
+                        dir,
+                        count,
+                        &data,
+                    );
+                    self.viewport = if mods.alt {
+                        self.layout.scroll_to_col(vp, to.col)
+                    } else {
+                        self.layout.scroll_to_row(vp, to.row)
+                    };
                 }
                 let target = if mods.shift {
                     self.selection.focus()

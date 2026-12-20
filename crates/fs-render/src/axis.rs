@@ -197,9 +197,66 @@ impl Axis {
         if self.size(from) > 0.0 {
             return Some(from);
         }
+        if let Some(near) = self.shown_near(from, 1) {
+            return Some(near);
+        }
         // Hidden lines start where the shown one after them does.
         let next = self.last_starting_by(from, self.start(from));
         (self.size(next) > 0.0).then_some(next)
+    }
+
+    /// The last line up to `from` that isn't hidden: `None` when all of
+    /// them are.
+    pub fn prev_shown(&self, from: u32) -> Option<u32> {
+        if from == 0 || from > self.count {
+            return None;
+        }
+        if self.size(from) > 0.0 {
+            return Some(from);
+        }
+        if let Some(near) = self.shown_near(from, -1) {
+            return Some(near);
+        }
+        // The last line that starts before the hidden ones do.
+        let start = self.start(from);
+        let (mut lo, mut hi) = (0u32, from);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if self.start(mid) < start {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        (lo > 0).then_some(lo)
+    }
+
+    /// The shown line next to a short run of hidden ones, looking from the
+    /// hidden `from` on (`step` 1) or back (-1). A filter leaves hundreds
+    /// of thousands of such runs; `None`: look further.
+    fn shown_near(&self, from: u32, step: i64) -> Option<u32> {
+        if self.default_size <= 0.0 {
+            return None;
+        }
+        let at = self.custom.binary_search_by_key(&from, |&(i, _)| i).ok()?;
+        for k in 0..64 {
+            let line = u32::try_from(i64::from(from) + k * step).ok()?;
+            if line == 0 || line > self.count {
+                return None;
+            }
+            let known = usize::try_from(i64::try_from(at).ok()? + k * step)
+                .ok()
+                .and_then(|i| self.custom.get(i));
+            match known {
+                Some(&(i, size)) if i == line => {
+                    if size > 0.0 {
+                        return Some(line);
+                    }
+                }
+                _ => return Some(line),
+            }
+        }
+        None
     }
 }
 
@@ -247,12 +304,27 @@ mod tests {
         assert_eq!(axis.next_shown(7), Some(700));
         assert_eq!(axis.next_shown(701), None);
         assert_eq!(axis.next_shown(1001), None);
+        assert_eq!(axis.prev_shown(1000), Some(700));
+        assert_eq!(axis.prev_shown(699), Some(6));
+        assert_eq!(axis.prev_shown(6), Some(6));
+        assert_eq!(axis.prev_shown(4), None);
+        assert_eq!(axis.prev_shown(0), None);
         assert_eq!(axis.index_at(0.0), Some(5));
         assert_eq!(axis.index_at(25.0), Some(6));
         assert_eq!(axis.index_at(40.0), Some(700));
         assert_eq!(axis.index_at(500.0), Some(700));
         axis.set_sizes(&[(5, 0.0), (6, 0.0), (700, 0.0)]);
         assert_eq!(axis.index_at(0.0), Some(1));
+    }
+
+    #[test]
+    fn short_hidden_runs_are_stepped_over() {
+        let mut axis = Axis::new(10, 20.0);
+        axis.set_sizes(&[(1, 0.0), (2, 0.0), (4, 30.0), (5, 0.0), (9, 0.0), (10, 0.0)]);
+        let next: Vec<_> = (1..=10).map(|i| axis.next_shown(i).unwrap_or(0)).collect();
+        assert_eq!(next, [3, 3, 3, 4, 6, 6, 7, 8, 0, 0]);
+        let prev: Vec<_> = (1..=10).map(|i| axis.prev_shown(i).unwrap_or(0)).collect();
+        assert_eq!(prev, [0, 0, 3, 4, 4, 6, 7, 8, 8, 8]);
     }
 
     #[test]

@@ -950,6 +950,45 @@ mod tests {
     }
 
     #[test]
+    fn typing_down_a_filtered_list_skips_hidden_rows() {
+        use crate::editing::EditKey;
+        use fs_core::Advance;
+        use fs_core::navigation::{Direction, NavKey};
+        let mut m = model(TABLE);
+        act(&mut m, FilterAction::Toggle);
+        let mut choice = open(&mut m, 1);
+        choice.flip(Row::All);
+        choice.flip(Row::Item(0));
+        act(&mut m, FilterAction::Set(1, choice.chosen_criteria()));
+        assert_eq!(hidden(&m), [(3, 3), (5, 6)]);
+        send(&mut m, Input::NameBox("C2".to_owned()));
+        for text in ["x", "y", "z"] {
+            send(&mut m, Input::Type(text.to_owned()));
+            send(&mut m, Input::EditKey(EditKey::Commit(Advance::Down)));
+        }
+        assert_eq!(column(&m, 3, 7), ["", "x", "", "y", "", "", "z"]);
+        // Ctrl+Shift+Down stops at the last row that shows.
+        send(&mut m, Input::NameBox("B2".to_owned()));
+        let down = GridKey::Nav(NavKey::Arrow(Direction::Down));
+        let mods = Mods {
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        };
+        send(&mut m, Input::Key(down, mods));
+        assert_eq!(m.selection.last().bottom, 4);
+        // So does pointing at cells in a formula.
+        send(&mut m, Input::NameBox("D2".to_owned()));
+        send(&mut m, Input::Type("=".to_owned()));
+        send(
+            &mut m,
+            Input::EditKey(EditKey::Arrow(Direction::Down, false)),
+        );
+        let text = m.editor.as_ref().map(|e| e.input());
+        assert_eq!(text.as_deref(), Some("=D4"));
+    }
+
+    #[test]
     fn searching_takes_what_is_found() {
         let mut m = model(TABLE);
         act(&mut m, FilterAction::Toggle);
@@ -1219,6 +1258,28 @@ mod tests {
             filter(FilterAction::Set(11, Some(ones))),
         );
         println!("{} runs hidden", hidden(&m).len());
+        {
+            use fs_core::navigation::{Direction, NavKey};
+            let ctrl = Mods {
+                ctrl: true,
+                ..Mods::default()
+            };
+            let arrow = |dir| GridKey::Nav(NavKey::Arrow(dir));
+            step(&mut m, "select B3", Input::NameBox("B3".to_owned()));
+            step(
+                &mut m,
+                "Ctrl+Down",
+                Input::Key(arrow(Direction::Down), ctrl),
+            );
+            println!("  to row {}", m.selection.active().row);
+            step(&mut m, "Ctrl+Up", Input::Key(arrow(Direction::Up), ctrl));
+            println!("  to row {}", m.selection.active().row);
+            step(
+                &mut m,
+                "Down",
+                Input::Key(arrow(Direction::Down), Mods::default()),
+            );
+        }
         step(
             &mut m,
             "select B2:B100001",

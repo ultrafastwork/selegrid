@@ -23,13 +23,13 @@ use fs_io::FileFormat;
 
 use crate::data::DataAction;
 use crate::document::{Handoff, OpenedFile, WriteTarget};
-use fs_core::navigation::{Direction, NavKey};
+use fs_core::navigation::{self, Direction, NavKey, SheetData};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
 };
 use fs_render::Hit;
 
-use crate::model::{CELL_FONT, Drag, GridKey, GridModel, Mods};
+use crate::model::{CELL_FONT, Drag, GridKey, GridModel, Mods, Shown};
 
 /// Recalculations last measured faster than this run on the UI thread, so
 /// no frame shows old values; slower ones go to a worker thread.
@@ -707,8 +707,15 @@ impl GridModel {
             }
             EditKey::Arrow(dir, shift) => {
                 if editor.arrows_point() {
-                    let (rows, cols) = step_of(dir);
-                    editor.point_by(rows, cols, shift);
+                    // Hidden rows and columns can't be pointed at.
+                    let from = editor.pointed().map_or(editor.cell(), |p| p.focus);
+                    let data = Shown {
+                        sheet: self.workbook.sheet(self.sheet),
+                        layout: &self.layout,
+                    };
+                    let to = navigation::page(from, dir, 1, &data);
+                    let by = |to: u32, from: u32| i64::from(to) - i64::from(from);
+                    editor.point_by(by(to.row, from.row), by(to.col, from.col), shift);
                     self.push += 1;
                     if let Some(p) = editor.pointed() {
                         self.reveal(p.focus);
@@ -781,13 +788,11 @@ impl GridModel {
             Commit::Advance(step) => self.advance(step),
             Commit::Arrow(dir, shift) => {
                 self.tab_origin = None;
-                let (rows, cols) = step_of(dir);
-                let merges = self.workbook.merges(self.sheet);
-                if shift {
-                    self.selection.extend_by_in(rows, cols, &merges);
-                } else {
-                    self.selection.move_by_in(rows, cols, &merges);
-                }
+                let data = Shown {
+                    sheet: self.workbook.sheet(self.sheet),
+                    layout: &self.layout,
+                };
+                navigation::arrow(&mut self.selection, dir, shift, &data);
             }
             Commit::Fill | Commit::Stay => {}
         }
@@ -878,23 +883,27 @@ impl GridModel {
     pub(crate) fn advance(&mut self, step: Advance) {
         let active = self.selection.active();
         let single = self.selection.ranges().len() == 1 && self.selection.last().is_single_cell();
+        // Hidden rows are stepped over: typing must not go where it can't
+        // be seen.
+        let data = Shown {
+            sheet: self.workbook.sheet(self.sheet),
+            layout: &self.layout,
+        };
         match step {
             Advance::Right | Advance::Left if single => {
                 self.tab_origin.get_or_insert(active.col);
             }
             Advance::Down if single => {
                 if let Some(col) = self.tab_origin.take() {
-                    let row = (active.row + 1).min(fs_calc::MAX_ROWS);
-                    self.selection.select_cell(CellRef { row, col });
-                    let merges = self.workbook.merges(self.sheet);
-                    self.selection.fit_merges(&merges);
+                    let down = navigation::page(active, Direction::Down, 1, &data);
+                    let to = CellRef { col, ..down };
+                    self.selection.go_to(to, false, &data.merges());
                     return;
                 }
             }
             _ => self.tab_origin = None,
         }
-        let merges = self.workbook.merges(self.sheet);
-        self.selection.advance_in(step, &merges);
+        navigation::advance(&mut self.selection, step, &data);
     }
 
     /// Delete: clears the contents of the selected cells.
@@ -1013,16 +1022,6 @@ impl GridModel {
             w,
             h,
         })
-    }
-}
-
-/// The (rows, cols) step of an arrow.
-fn step_of(dir: Direction) -> (i64, i64) {
-    match dir {
-        Direction::Up => (-1, 0),
-        Direction::Down => (1, 0),
-        Direction::Left => (0, -1),
-        Direction::Right => (0, 1),
     }
 }
 

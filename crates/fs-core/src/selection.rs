@@ -528,20 +528,40 @@ impl Selection {
     /// An arrow key with merged areas: steps out of the active cell's area
     /// and selects the whole area it lands in.
     pub fn move_by_in(&mut self, rows: i64, cols: i64, merges: &[CellRange]) {
-        let to = step_from(self.active, rows, cols, merges);
-        self.select_cell(to);
-        self.fit_merges(merges);
+        self.go_to(self.arrow_target(rows, cols, false, merges), false, merges);
     }
 
     /// A Shift+arrow with merged areas.
     pub fn extend_by_in(&mut self, rows: i64, cols: i64, merges: &[CellRange]) {
+        self.go_to(self.arrow_target(rows, cols, true, merges), true, merges);
+    }
+
+    /// Where an arrow key goes (`extend`: a Shift+arrow).
+    pub fn arrow_target(
+        &self,
+        rows: i64,
+        cols: i64,
+        extend: bool,
+        merges: &[CellRange],
+    ) -> CellRef {
+        if !extend {
+            return step_from(self.active, rows, cols, merges);
+        }
         let (rows, cols) = match self.extend {
             Extend::Cells => (rows, cols),
             Extend::Rows => (rows, 0),
             Extend::Cols => (0, cols),
         };
-        let to = step_from(self.focus, rows, cols, merges);
-        self.extend_to(to);
+        step_from(self.focus, rows, cols, merges)
+    }
+
+    /// Selects `to`, or extends the selection to it; merged areas whole.
+    pub fn go_to(&mut self, to: CellRef, extend: bool, merges: &[CellRange]) {
+        if extend {
+            self.extend_to(to);
+        } else {
+            self.select_cell(to);
+        }
         self.fit_merges(merges);
     }
 
