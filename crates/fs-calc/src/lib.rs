@@ -14,6 +14,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub mod chart;
 pub mod clip;
 pub mod cond;
 pub mod cond_eval;
@@ -789,6 +790,11 @@ pub trait Engine: Send {
         false
     }
 
+    /// Reads cells of a chart until `until`; whether it got through them.
+    fn read_chart(&self, _reading: &mut chart::Reading, _until: Instant) -> bool {
+        false
+    }
+
     /// The workbook's defined names: (name, the sheet it belongs to if
     /// any, what it refers to as A1 text without `=`).
     fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {
@@ -808,6 +814,21 @@ const NO_HEIGHT: f64 = 14.5;
 /// A row record gives no height of its own.
 pub(crate) fn no_height(row: &ironcalc::base::types::Row) -> bool {
     !row.custom_height && (row.height == NO_HEIGHT || row.height <= 0.0)
+}
+
+/// A workbook's defined names: name, the sheet it belongs to, what it is.
+pub(crate) fn names_of(
+    workbook: &ironcalc::base::types::Workbook,
+) -> Vec<(String, Option<u32>, String)> {
+    let sheets = &workbook.worksheets;
+    let names = workbook.defined_names.iter().map(|n| {
+        let scope = n.sheet_id.and_then(|id| {
+            let at = sheets.iter().position(|w| w.sheet_id == id)?;
+            u32::try_from(at).ok()
+        });
+        (n.name.clone(), scope, n.formula.clone())
+    });
+    names.collect()
 }
 
 const BUSY: &str = "The workbook is recalculating; try again in a moment.";
@@ -1932,6 +1953,10 @@ impl Engine for IronCalcEngine {
         self.has_subtotals()
     }
 
+    fn read_chart(&self, reading: &mut chart::Reading, until: Instant) -> bool {
+        self.read_chart_cells(reading, until)
+    }
+
     fn copy_visible(
         &self,
         sheet: u32,
@@ -1957,21 +1982,7 @@ impl Engine for IronCalcEngine {
     }
 
     fn defined_names(&self) -> Vec<(String, Option<u32>, String)> {
-        let sheets = &self.model.workbook.worksheets;
-        self.model
-            .workbook
-            .defined_names
-            .iter()
-            .map(|n| {
-                let scope = n.sheet_id.and_then(|id| {
-                    sheets
-                        .iter()
-                        .position(|w| w.sheet_id == id)
-                        .and_then(|i| u32::try_from(i).ok())
-                });
-                (n.name.clone(), scope, n.formula.clone())
-            })
-            .collect()
+        names_of(&self.model.workbook)
     }
 
     fn save_snapshot(&self) -> Result<SaveSnapshot, CalcError> {

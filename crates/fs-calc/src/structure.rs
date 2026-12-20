@@ -1740,23 +1740,7 @@ impl IronCalcEngine {
         let Ok(ws) = self.model.workbook.worksheet(sheet) else {
             return Vec::new();
         };
-        let mut out: Vec<u32> = match axis {
-            Axis::Rows => ws
-                .rows
-                .iter()
-                .filter(|r| r.hidden && r.r >= 1)
-                .map(|r| crate::to_u32(r.r))
-                .collect(),
-            Axis::Cols => ws
-                .cols
-                .iter()
-                .filter(|c| c.hidden)
-                .flat_map(|c| crate::to_u32(c.min.max(1))..=crate::to_u32(c.max.max(1)))
-                .collect(),
-        };
-        out.sort_unstable();
-        out.dedup();
-        out
+        hidden_in(ws, axis)
     }
 
     // ----- Sheets ---------------------------------------------------------
@@ -2156,6 +2140,32 @@ pub enum SheetColor {
     Rgb(String),
     /// A theme color and its tint.
     Theme(i32, f64),
+}
+
+/// The hidden lines of a worksheet, sorted.
+fn hidden_in(ws: &ironcalc::base::types::Worksheet, axis: Axis) -> Vec<u32> {
+    let mut out: Vec<u32> = match axis {
+        Axis::Rows => ws
+            .rows
+            .iter()
+            .filter(|r| r.hidden && r.r >= 1)
+            .map(|r| crate::to_u32(r.r))
+            .collect(),
+        Axis::Cols => ws
+            .cols
+            .iter()
+            .filter(|c| c.hidden)
+            .flat_map(|c| crate::to_u32(c.min.max(1))..=crate::to_u32(c.max.max(1)))
+            .collect(),
+    };
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Its hidden rows, and its hidden columns.
+pub(crate) fn hidden_of(ws: &ironcalc::base::types::Worksheet) -> (Vec<u32>, Vec<u32>) {
+    (hidden_in(ws, Axis::Rows), hidden_in(ws, Axis::Cols))
 }
 
 /// The height IronCalc gives a row record it makes (its constant is

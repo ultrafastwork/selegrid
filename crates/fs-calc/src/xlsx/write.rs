@@ -31,6 +31,7 @@ use ironcalc::base::types::{
     ArrayKind, Cell, DefinedName, FormulaValue, Row, SheetData, SpillValue, Workbook,
 };
 
+use crate::chart::{Cells, Points};
 use crate::cond::CondFormats;
 use crate::drawing::{DEFAULT_SIZES, Drawings, Sizes};
 use crate::filter::AutoFilter;
@@ -131,6 +132,8 @@ pub struct Package {
     /// By sheet id: what lies over its cells, with the sizes of its rows and
     /// columns, for `fs-io` to write.
     pub drawings: HashMap<u32, (Drawings, Sizes)>,
+    /// What the references of each chart hold now, by its version.
+    pub charts: HashMap<u64, Vec<Arc<Points>>>,
 }
 
 /// One sheet's cells, taken out of the workbook.
@@ -615,6 +618,25 @@ fn export_rest(workbook: Workbook) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What every chart's references hold.
+fn chart_values(
+    workbook: &Workbook,
+    styles: &crate::style::StyleBook,
+    rules: &RuleSet,
+) -> HashMap<u64, Vec<Arc<Points>>> {
+    let drawn = rules.drawings.values().flat_map(|d| d.iter());
+    let mut charts = drawn.filter_map(|d| d.chart.as_ref()).peekable();
+    if charts.peek().is_none() {
+        return HashMap::new();
+    }
+    let sheets: Vec<String> = workbook.worksheets.iter().map(|w| w.name.clone()).collect();
+    let names = crate::names_of(workbook);
+    let cells = Cells { workbook, styles };
+    charts
+        .map(|c| (c.version, cells.read_all(c, &sheets, &names)))
+        .collect()
+}
+
 /// Writes the workbook in `snapshot` as the parts of an .xlsx file.
 pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
     let SaveSnapshot {
@@ -640,6 +662,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             Some((w.sheet_id, (drawn, Sizes::of(w, defaults, digit))))
         })
         .collect();
+    let charts = chart_values(&workbook, &styles, &rules);
     let rules: Vec<_> = workbook
         .worksheets
         .iter()
@@ -905,6 +928,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
     Ok(Package {
         parts,
         drawings,
+        charts,
         recalc_on_load,
         changes,
     })

@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
-use fs_calc::drawing::{Media, NewImage};
+use fs_calc::chart::{Chart, ChartTheme, Points};
+use fs_calc::drawing::{Drawn, Media, NewImage};
 use fs_calc::{
     Body, Drawings, Engine, IronCalcEngine, Package, RawPart, SheetChange, Sizes, ZipOut,
 };
@@ -33,6 +34,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
+use crate::chart;
 use crate::drawing::{self, AsOpened};
 use crate::shift;
 use crate::source::{Found, Held, Source};
@@ -642,13 +644,17 @@ impl Kept {
         let Some(path) = part else {
             return;
         };
-        let raws = (|| {
+        let raws = (|| -> Result<Vec<drawing::Raw>, String> {
             let text = read_text(zip, &path).ok_or("it is missing or isn't text")?;
             let rels = match read_text(zip, &xml::rels_path(&path)) {
                 Some(rels) => xml::rels(&rels)?,
                 None => Vec::new(),
             };
-            drawing::parse(&text, &path, &rels)
+            let mut raws = drawing::parse(&text, &path, &rels)?;
+            for chart in raws.iter_mut().filter_map(|r| r.chart.as_mut()) {
+                chart.text = read_text(zip, &chart.path);
+            }
+            Ok(raws)
         })();
         match raws {
             Ok(raws) => {
@@ -930,6 +936,25 @@ impl Kept {
     /// The sheets' pictures, charts and shapes go to the engine, which
     /// moves them with the cells.
     pub(crate) fn give_drawings(&mut self, engine: &mut IronCalcEngine) {
+        if self.raws.is_empty() {
+            return;
+        }
+        let theme = ChartTheme::of(engine.styles());
+        let (sheets, names) = (engine.sheet_names(), engine.defined_names());
+        let chart = |raw: drawing::RawChart| {
+            let text = raw.text.unwrap_or_default();
+            if raw.newer {
+                return Chart::placeholder(chart::newer_kind(&text));
+            }
+            match chart::read(&text, Some(raw.path.as_str().into()), &theme) {
+                // The cells say what the file repeats of them.
+                Ok(chart) => chart.without_saved(&sheets, &names),
+                Err(why) => {
+                    log::warn!("could not read {}: {why}", raw.path);
+                    Chart::placeholder("Chart that can't be read")
+                }
+            }
+        };
         for sheet in 0..engine.sheet_names().len() {
             let Ok(sheet) = u32::try_from(sheet) else {
                 return;
@@ -942,7 +967,7 @@ impl Kept {
             };
             let needs_sizes = drawing::need_sizes(&raws);
             let given = engine.sizes(sheet).and_then(|sizes| {
-                let drawn = Arc::new(drawing::resolve(raws, &part, &sizes));
+                let drawn = Arc::new(drawing::resolve(raws, &part, &sizes, &chart));
                 engine.set_drawings(sheet, Some(drawn.clone()))?;
                 Ok(drawn)
             });
@@ -979,21 +1004,148 @@ impl Kept {
         }
     }
 
+    /// Writes the charts the engine holds that don't say what their parts
+    /// do, with `values` as what their references hold. The part of each,
+    /// by its object's id.
+    fn write_charts(
+        &mut self,
+        removed: &BTreeSet<u32>,
+        drawings: &HashMap<u32, (Drawings, Sizes)>,
+        values: &HashMap<u64, Vec<Arc<Points>>>,
+        original: &Originals<'_>,
+    ) -> Result<HashMap<u64, String>, String> {
+        // The same order every time, for the numbers of new parts.
+        let sheets: BTreeMap<&u32, &Drawings> = drawings
+            .iter()
+            .filter(|(id, _)| !removed.contains(id))
+            .map(|(id, (drawn, _))| (id, drawn))
+            .collect();
+        let held: Vec<(&Drawn, &Chart)> = sheets
+            .into_values()
+            .flat_map(|drawn| drawn.iter())
+            .filter_map(|d| Some((d, &**d.chart.as_ref()?)))
+            .filter(|(d, c)| c.part.is_some() || d.origin.is_none())
+            .collect();
+        let mut paths: HashMap<u64, String> = HashMap::new();
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
+        for (d, c) in &held {
+            if let (Some(origin), Some(part)) = (&d.origin, &c.part)
+                && !origin.copy
+                && taken.insert(part)
+            {
+                paths.insert(d.id, part.to_string());
+            }
+        }
+        for (d, c) in held {
+            let none = Vec::new();
+            let values = values.get(&c.version).unwrap_or(&none);
+            if let Some(path) = paths.get(&d.id) {
+                let was = self.part_text(path, original)?;
+                if !chart::says(&was, c, values) {
+                    self.put(path, chart::write(c, values), Some(chart::CHART_TYPE));
+                }
+                continue;
+            }
+            let path = format!("xl/charts/chart{}.xml", self.next_number("xl/charts/chart"));
+            self.put(&path, chart::write(c, values), Some(chart::CHART_TYPE));
+            if let Some(from) = &c.part {
+                self.copy_companions(from, &path, original)?;
+            }
+            paths.insert(d.id, path);
+        }
+        Ok(paths)
+    }
+
+    /// What chart part `from` points at, for its copy `to`: its styles and
+    /// the shapes drawn on it copied too, images shared.
+    fn copy_companions(
+        &mut self,
+        from: &str,
+        to: &str,
+        original: &Originals<'_>,
+    ) -> Result<(), String> {
+        let rels_path = xml::rels_path(from);
+        if !self.parts.contains_key(&rels_path) {
+            return Ok(());
+        }
+        let mut rels = xml::rels(&self.part_text(&rels_path, original)?)?;
+        let mut leads_to = Vec::new();
+        for rel in rels.iter_mut().filter(|r| !r.external) {
+            let Some(mut path) = xml::resolve(xml::folder(from), &rel.target) else {
+                continue;
+            };
+            let own = matches!(
+                rel.kind(),
+                "chartStyle" | "chartColorStyle" | "chartUserShapes"
+            );
+            if let Some(part) = self.parts.get(&path).filter(|_| own).cloned() {
+                let (name, ext) = path.rsplit_once('.').unwrap_or((&path, "xml"));
+                let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+                let new = format!("{stem}{}.{ext}", self.next_number(stem));
+                // Copied here: the file has no part of that name.
+                let text = self.part_text(&path, original)?;
+                self.put(&new, text, part.content_type.as_deref());
+                let (old_rels, new_rels) = (xml::rels_path(&path), xml::rels_path(&new));
+                if self.parts.contains_key(&old_rels) {
+                    let text = self.part_text(&old_rels, original)?;
+                    self.put(&new_rels, text, None);
+                }
+                if let Some(to) = self.leads_to.get(&path).cloned() {
+                    self.leads_to.insert(new.clone(), to);
+                }
+                path = new;
+            }
+            rel.target = format!("/{}", encode_target(&path));
+            leads_to.push(path);
+        }
+        self.put(&xml::rels_path(to), xml::rels_xml(&rels), None);
+        self.leads_to.insert(to.to_owned(), leads_to);
+        Ok(())
+    }
+
+    /// The text of a kept part, from here or the original file.
+    fn part_text(&self, path: &str, original: &Originals<'_>) -> Result<String, String> {
+        let bytes = match self.held_part(path) {
+            Some(bytes) => bytes.to_vec(),
+            None => original.read(path)?,
+        };
+        utf8_text(bytes).ok_or_else(|| format!("{path} isn't text"))
+    }
+
+    /// Part `path` is `text` now.
+    fn put(&mut self, path: &str, text: String, content_type: Option<&str>) {
+        self.parts.insert(
+            path.to_owned(),
+            KeptPart {
+                bytes: Bytes::Here(text.into_bytes().into()),
+                content_type: content_type.map(str::to_owned),
+            },
+        );
+    }
+
     /// Writes the drawings of the sheets whose pictures, charts and shapes
-    /// aren't as they were opened; `drawings`: what each sheet has now.
+    /// aren't as they were opened; `charts`: the parts of the charts; `drawings`: what each sheet has now.
     fn compose_drawings(
         &mut self,
         opened: &Kept,
         removed: &BTreeSet<u32>,
         drawings: &HashMap<u32, (Drawings, Sizes)>,
+        charts: &HashMap<u64, String>,
         original: &Originals<'_>,
     ) -> Result<(), String> {
+        // A chart that shared its part with another has its own now.
+        let moved_part = |drawn: &Drawings| {
+            drawn.iter().any(|d| {
+                let was = d.chart.as_ref().and_then(|c| c.part.as_deref());
+                was != charts.get(&d.id).map(String::as_str) && charts.contains_key(&d.id)
+            })
+        };
         let mut changed: Vec<u32> = drawings
             .iter()
             .filter(|(id, (drawn, _))| {
                 opened.drawings.get(*id).is_none_or(|was| {
                     was.needs_sizes || !Arc::ptr_eq(drawn, &was.drawn) && **drawn != *was.drawn
-                })
+                }) || moved_part(drawn)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -1028,8 +1180,9 @@ impl Kept {
             }),
             images: BTreeMap::new(),
             next_image: opened.next_number("xl/media/image"),
+            charts,
         };
-        let mut next_drawing = opened.next_number("xl/drawings/drawing");
+        let mut next_drawing = self.next_number("xl/drawings/drawing");
         for id in changed {
             let own = opened.drawings.get(&id).map(|was| &was.part);
             let Some((drawn, sizes)) = drawings.get(&id) else {
@@ -1138,6 +1291,7 @@ impl Kept {
         &self,
         changes: &[SheetChange],
         drawings: &HashMap<u32, (Drawings, Sizes)>,
+        charts: &HashMap<u64, Vec<Arc<Points>>>,
         source: Option<&Held>,
     ) -> Result<Cow<'_, Kept>, String> {
         let as_opened = || {
@@ -1149,7 +1303,7 @@ impl Kept {
                             .is_some_and(|(now, _)| Arc::ptr_eq(now, &was.drawn))
                 })
         };
-        if (changes.is_empty() || !self.has_parts()) && as_opened() {
+        if (changes.is_empty() || !self.has_parts()) && charts.is_empty() && as_opened() {
             return Ok(Cow::Borrowed(self));
         }
         let mut kept = self.clone();
@@ -1187,7 +1341,17 @@ impl Kept {
         let mut dropped: BTreeSet<String> = BTreeSet::new();
         let original = Originals(source);
         let paths: Vec<String> = kept.parts.keys().cloned().collect();
+        // The charts the engine holds: it moved them already.
+        let held: BTreeSet<&str> = self
+            .drawings
+            .values()
+            .flat_map(|o| o.drawn.iter())
+            .filter_map(|d| d.chart.as_ref()?.part.as_deref())
+            .collect();
         for path in paths {
+            if held.contains(path.as_str()) {
+                continue;
+            }
             let owners = self.owners.get(&path).cloned().unwrap_or_default();
             if !owners.is_empty() && owners.iter().all(|o| removed.contains(o)) {
                 // Goes, unless another sheet took something of it.
@@ -1277,7 +1441,8 @@ impl Kept {
                 part.bytes = Bytes::Here(text.into_bytes().into());
             }
         }
-        kept.compose_drawings(self, &removed, drawings, &original)?;
+        let parts = kept.write_charts(&removed, drawings, charts, &original)?;
+        kept.compose_drawings(self, &removed, drawings, &parts, &original)?;
         kept.drop_unreachable(&removed, &dropped);
         if dropped.is_empty() {
             return Ok(Cow::Owned(kept));

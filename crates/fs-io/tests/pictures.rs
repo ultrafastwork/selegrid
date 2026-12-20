@@ -200,7 +200,7 @@ fn pictures_are_read_with_their_places_and_images() {
     assert_eq!((first[0].1.w, first[0].1.h), (40 * PX, 20 * PX));
     assert_eq!((first[1].1.x, first[1].1.y), cell(1, 3));
     assert_eq!(first[0].3, [png(40, 20, [255, 0, 0])]);
-    assert!(first[2].3.is_empty() && !drawn(&o, 0)[2].copies);
+    assert!(first[2].3.is_empty() && drawn(&o, 0)[2].chart.is_some());
     assert_eq!(seen(&o, 1)[0].3, [png(40, 20, [0, 0, 255])]);
     assert!(o.engine.drawings(2).is_none());
     assert!(o.kept.lost.is_empty());

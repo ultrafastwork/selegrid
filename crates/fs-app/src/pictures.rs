@@ -292,7 +292,7 @@ impl GridModel {
         self.pictures.placed = drawn
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.is_picture())
+            .filter(|(_, d)| d.is_shown())
             .map(|(index, d)| Placed {
                 index,
                 id: d.id,

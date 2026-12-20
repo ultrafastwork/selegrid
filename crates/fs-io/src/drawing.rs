@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use fs_calc::Axis;
+use fs_calc::chart::Chart;
 use fs_calc::drawing::{
     Anchor, CellPoint, Drawn, EMU_PER_PX, Frame, Grid, Media, Origin, Piece, Placement, Sizes,
     Turn, next_id, point_at,
@@ -19,6 +20,7 @@ use fs_calc::drawing::{
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
+use crate::chart::{CHART_NS, CHART_REL};
 use crate::keep::encode_target;
 use crate::shift::set_attrs;
 use crate::xml::{self, REL_NS, Rel};
@@ -103,8 +105,22 @@ pub(crate) struct Raw {
     name: String,
     turn: Turn,
     pieces: Vec<Piece>,
-    /// It points at nothing but images and links.
+    /// It points at nothing but images, links and a chart we hold.
     copies: bool,
+    pub(crate) chart: Option<RawChart>,
+}
+
+/// The chart an object shows.
+#[derive(Debug, Clone)]
+pub(crate) struct RawChart {
+    /// The id of its relationship in the drawing, and its part.
+    rel: String,
+    pub(crate) path: String,
+    /// One of the newer kinds (waterfall, treemap...), in a format of its
+    /// own.
+    pub(crate) newer: bool,
+    /// What the part says, once read.
+    pub(crate) text: Option<String>,
 }
 
 /// A position along a group: child units to shares of the object.
@@ -189,6 +205,7 @@ fn parse_object(text: &str, dir: &str, rels: &HashMap<&str, &Rel>) -> Result<Opt
     let mut turn = Turn::default();
     let mut pieces = Vec::new();
     let mut copies = true;
+    let mut chart: Option<RawChart> = None;
     let mut pic: Option<Pic> = None;
     let mut groups: Vec<(Xfrm, Option<Scale>)> = Vec::new();
     // What older programs show instead.
@@ -211,7 +228,29 @@ fn parse_object(text: &str, dir: &str, rels: &HashMap<&str, &Rel>) -> Result<Opt
                         && !key.starts_with("xmlns")
                         && let Some(rel) = rels.get(value.as_str())
                     {
-                        copies &= matches!(rel.kind(), "image" | "hyperlink" | "hdphoto");
+                        let newer = rel.kind() == "chartEx";
+                        // One in a group stays as it is.
+                        let path = (newer || rel.kind() == "chart")
+                            .then(|| xml::resolve(dir, &rel.target))
+                            .flatten()
+                            .filter(|_| {
+                                local == "chart"
+                                    && fallback == 0
+                                    && chart.is_none()
+                                    && !rel.external
+                                    && !names.iter().any(|n| n == "grpSp")
+                            });
+                        if let Some(path) = path {
+                            copies &= !newer;
+                            chart = Some(RawChart {
+                                rel: value.clone(),
+                                path,
+                                newer,
+                                text: None,
+                            });
+                        } else {
+                            copies &= matches!(rel.kind(), "image" | "hyperlink" | "hdphoto");
+                        }
                     }
                 }
                 let int = |k: &str| -> i64 {
@@ -390,6 +429,8 @@ fn parse_object(text: &str, dir: &str, rels: &HashMap<&str, &Rel>) -> Result<Opt
     };
     if hidden {
         pieces.clear();
+        copies &= chart.is_none();
+        chart = None;
     }
     Ok(Some(Raw {
         span: (0, 0),
@@ -398,6 +439,7 @@ fn parse_object(text: &str, dir: &str, rels: &HashMap<&str, &Rel>) -> Result<Opt
         turn,
         pieces,
         copies,
+        chart,
     }))
 }
 
@@ -428,22 +470,32 @@ pub(crate) fn need_sizes(raws: &[Raw]) -> bool {
     raws.iter().any(|r| r.anchor.needs_sizes())
 }
 
-/// The objects of part `part` for the engine.
-pub(crate) fn resolve(raws: Vec<Raw>, part: &Arc<str>, grid: &dyn Grid) -> Vec<Drawn> {
+/// The objects of part `part` for the engine; `chart` reads theirs.
+pub(crate) fn resolve(
+    raws: Vec<Raw>,
+    part: &Arc<str>,
+    grid: &dyn Grid,
+    chart: &dyn Fn(RawChart) -> Chart,
+) -> Vec<Drawn> {
     (0..)
         .zip(raws)
-        .map(|(index, raw)| Drawn {
-            id: next_id(),
-            name: raw.name.as_str().into(),
-            anchor: raw.anchor.resolve(grid),
-            turn: raw.turn,
-            pieces: raw.pieces.into(),
-            origin: Some(Origin {
-                part: part.clone(),
-                index,
-                copy: false,
-            }),
-            copies: raw.copies,
+        .map(|(index, raw)| {
+            let chart = raw.chart.map(|c| Arc::new(chart(c)));
+            Drawn {
+                id: next_id(),
+                name: raw.name.as_str().into(),
+                anchor: raw.anchor.resolve(grid),
+                turn: raw.turn,
+                pieces: raw.pieces.into(),
+                origin: Some(Origin {
+                    part: part.clone(),
+                    index,
+                    copy: false,
+                }),
+                // A chart we can't hold stays where it is.
+                copies: raw.copies && chart.as_ref().is_none_or(|c| c.part.is_some()),
+                chart,
+            }
         })
         .collect()
 }
@@ -489,6 +541,8 @@ pub(crate) struct Composer<'a> {
     pub(crate) images: BTreeMap<u64, (String, Arc<fs_calc::drawing::NewImage>)>,
     /// The number of the next image part.
     pub(crate) next_image: u32,
+    /// The parts of the charts we hold, by the object's id.
+    pub(crate) charts: &'a HashMap<u64, String>,
 }
 
 /// A drawing being written.
@@ -508,6 +562,24 @@ impl Target<'_> {
     fn image_rel(&mut self, path: &str) -> String {
         let target = format!("/{}", encode_target(path));
         self.rel(IMAGE_REL, &target, false, path)
+    }
+
+    /// The id of a relationship to chart part `path`.
+    fn chart_rel(&mut self, path: &str) -> String {
+        let target = format!("/{}", encode_target(path));
+        self.rel(CHART_REL, &target, false, path)
+    }
+
+    /// Declarations of our prefixes, where its root has others.
+    fn declare(&self) -> String {
+        let mut declare = String::new();
+        for (prefix, uri) in [("xdr", XDR_NS), ("a", A_NS)] {
+            let key = format!("xmlns:{prefix}");
+            if !self.root_attrs.iter().any(|(k, v)| *k == key && v == uri) {
+                declare.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+            }
+        }
+        declare
     }
 
     fn rel(&mut self, rel_type: &str, target: &str, external: bool, key: &str) -> String {
@@ -607,8 +679,12 @@ impl Composer<'_> {
         };
         let mut objects = String::new();
         for d in drawn {
+            let chart = self.charts.get(&d.id);
             let Some(origin) = &d.origin else {
-                objects.push_str(&self.new_picture(d, &mut target, sizes));
+                objects.push_str(&match chart {
+                    Some(path) => new_chart(d, path, &mut target, sizes),
+                    None => self.new_picture(d, &mut target, sizes),
+                });
                 continue;
             };
             let here = own.as_ref().is_some_and(|(p, _)| *p == origin.part);
@@ -621,12 +697,16 @@ impl Composer<'_> {
             };
             let source = &part.text[raw.span.0..raw.span.1];
             let still = raw.anchor.says(&d.anchor, sizes);
-            if still && here && !origin.copy {
+            let chart = raw.chart.as_ref().zip(chart);
+            let same_chart = chart.is_none_or(|(was, path)| was.path == *path);
+            let renamed = raw.name != *d.name;
+            if still && here && !origin.copy && same_chart && !renamed {
                 objects.push_str(source);
                 continue;
             }
             let mut change = Rewrite {
                 place: (!still).then_some((&d.anchor, sizes as &dyn Grid)),
+                name: renamed.then_some((raw.name.as_str(), &*d.name)),
                 ..Rewrite::default()
             };
             if !here || origin.copy {
@@ -664,6 +744,10 @@ impl Composer<'_> {
                     }
                 }
             }
+            if let Some((was, path)) = chart {
+                let id = target.chart_rel(path);
+                change.rels.insert(was.rel.clone(), id);
+            }
             objects.push_str(&change.apply(source)?);
         }
         let (tag_start, tag_end) = top.root_tag;
@@ -689,16 +773,7 @@ impl Composer<'_> {
 
     /// An inserted picture, as Excel writes it.
     fn new_picture(&mut self, d: &Drawn, target: &mut Target<'_>, sizes: &Sizes) -> String {
-        let bound = |prefix: &str, uri: &str| {
-            let key = format!("xmlns:{prefix}");
-            target.root_attrs.iter().any(|(k, v)| *k == key && v == uri)
-        };
-        let mut declare = String::new();
-        for (prefix, uri) in [("xdr", XDR_NS), ("a", A_NS)] {
-            if !bound(prefix, uri) {
-                declare.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
-            }
-        }
+        let declare = target.declare();
         let mut pictures = String::new();
         for piece in d.pieces.iter() {
             let id = target.next_shape;
@@ -751,6 +826,26 @@ impl Composer<'_> {
             placed.name, placed.attrs, placed.position
         )
     }
+}
+
+/// An inserted chart, as Excel writes it; `path`: its part.
+fn new_chart(d: &Drawn, path: &str, target: &mut Target<'_>, sizes: &Sizes) -> String {
+    let declare = target.declare();
+    let rel = target.chart_rel(path);
+    let id = target.next_shape;
+    target.next_shape += 1;
+    let placed = Placed::new(&d.anchor, sizes, "twoCellAnchor", "xdr:");
+    format!(
+        "<xdr:{}{}{declare}>{}<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr \
+         id=\"{id}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off \
+         x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData \
+         uri=\"{CHART_NS}\"><c:chart xmlns:c=\"{CHART_NS}\" xmlns:r=\"{REL_NS}\" r:id=\"{rel}\"/>\
+         </a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:{0}>",
+        placed.name,
+        placed.attrs,
+        placed.position,
+        xml::escape(&d.name)
+    )
 }
 
 /// The numbers of the objects (`<cNvPr id>`) in `text`, in order.
@@ -856,6 +951,8 @@ impl Placed {
 #[derive(Default)]
 struct Rewrite<'a> {
     place: Option<(&'a Anchor, &'a dyn Grid)>,
+    /// Its name, and the new one.
+    name: Option<(&'a str, &'a str)>,
     /// New object numbers and relationship ids, by the old.
     shapes: HashMap<String, String>,
     rels: HashMap<String, String>,
@@ -951,14 +1048,17 @@ impl Rewrite<'_> {
         let mut values = Vec::new();
         for (key, value) in attrs {
             let new = if key == "id" && matches!(local, "cNvPr" | "stCxn" | "endCxn") {
-                self.shapes.get(value)
+                self.shapes.get(value).cloned()
+            } else if key == "name" && local == "cNvPr" {
+                let (old, new) = self.name.unwrap_or_default();
+                (value == old && old != new).then(|| new.to_owned())
             } else if key.contains(':') && !key.starts_with("xmlns") {
-                self.rels.get(value)
+                self.rels.get(value).cloned()
             } else {
                 None
             };
             if let Some(new) = new {
-                values.push((key.clone(), new.clone()));
+                values.push((key.clone(), new));
             }
         }
         if values.is_empty() {
@@ -1073,11 +1173,25 @@ mod tests {
 
     fn opened() -> Vec<Drawn> {
         let (text, rels) = sample();
-        resolve(ok(parse(&text, PATH, &rels)), &PATH.into(), &sizes())
+        let raws = ok(parse(&text, PATH, &rels));
+        resolve(raws, &PATH.into(), &sizes(), &|c| {
+            let mut chart = Chart::placeholder("Chart");
+            chart.part = Some(c.path.into());
+            chart
+        })
     }
 
     fn compose(path: &str, own: bool, drawn: &[Drawn]) -> (Written, Vec<String>) {
+        let charts = drawn.iter().filter(|d| d.chart.is_some());
+        let charts = charts
+            .map(|d| {
+                let copy = d.origin.as_ref().is_none_or(|o| o.copy);
+                let n = if copy { 9 } else { 1 };
+                (d.id, format!("xl/charts/chart{n}.xml"))
+            })
+            .collect();
         let mut composer = Composer {
+            charts: &charts,
             parts: HashMap::new(),
             read: Box::new(|p| {
                 let (text, rels) = sample();
@@ -1143,7 +1257,7 @@ mod tests {
             drawn[2].anchor,
             Anchor::OneCell { w, h, .. } if (w, h) == (10 * EMU_PER_PT, 20 * EMU_PER_PT)
         ));
-        assert!(!drawn[3].is_picture() && !drawn[3].copies);
+        assert!(drawn[3].chart.is_some() && drawn[3].copies);
         assert_eq!(drawn[4].pieces[0].frame, [0.25, 0.25, 0.25, 0.5]);
         assert!(drawn[4].copies);
     }

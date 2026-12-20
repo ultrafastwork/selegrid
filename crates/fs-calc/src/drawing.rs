@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ironcalc::base::types::{Row, Worksheet};
 
+use crate::chart::Chart;
 use crate::structure::{Axis, LineShift};
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, to_u32};
 
@@ -411,8 +412,11 @@ pub struct Drawn {
     pub pieces: Arc<[Piece]>,
     /// `None`: inserted since the file was opened.
     pub origin: Option<Origin>,
-    /// Whether it can be copied (it needs nothing but images).
+    /// Whether it can be copied (it needs nothing but images and charts we
+    /// hold).
     pub copies: bool,
+    /// The chart it shows.
+    pub chart: Option<Arc<Chart>>,
 }
 
 impl Drawn {
@@ -426,6 +430,21 @@ impl Drawn {
             pieces: Arc::new([piece]),
             origin: None,
             copies: true,
+            chart: None,
+        }
+    }
+
+    /// A chart inserted now.
+    pub fn chart(name: &str, anchor: Anchor, chart: Arc<Chart>) -> Drawn {
+        Drawn {
+            id: next_id(),
+            name: name.into(),
+            anchor,
+            turn: Turn::default(),
+            pieces: Arc::new([]),
+            origin: None,
+            copies: true,
+            chart: Some(chart),
         }
     }
 
@@ -440,8 +459,8 @@ impl Drawn {
     }
 
     /// Something of it is shown.
-    pub fn is_picture(&self) -> bool {
-        !self.pieces.is_empty()
+    pub fn is_shown(&self) -> bool {
+        !self.pieces.is_empty() || self.chart.is_some()
     }
 
     /// Its box before it is turned.

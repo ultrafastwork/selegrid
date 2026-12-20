@@ -27,9 +27,9 @@ use crate::cond::{
     AxisPlace, BarStyle, CellOp, CondCopy, CondFormats, CondKind, CondRule, Point, TextOp,
 };
 use crate::filter::{Period, period, today, typed_number, wildcard};
-use crate::rules::{Ruled, change_all, move_all, shift_all};
+use crate::rules::{Ruled, change_all, cut_text, move_all, shift_all};
 use crate::sort::compare_texts;
-use crate::structure::LineShift;
+use crate::structure::{LineShift, shift_formula_text};
 use crate::style::{Dxf, LineStyle, Underline, numfmt};
 use crate::valid::{RuleSet, ValidCopy, Validations};
 use crate::{CellArea, IronCalcEngine, column_letters, formula_references, to_u32};
@@ -1044,6 +1044,7 @@ impl IronCalcEngine {
         let sheets: Vec<(u32, String)> = ids.zip(names.iter().cloned()).collect();
         shift_all(&mut self.conds, &sheets, target, shift);
         shift_all(&mut self.valids, &sheets, target, shift);
+        self.change_chart_links(&|f| shift_formula_text(f, "", target, shift));
         self.forget_all_conds();
     }
 
@@ -1051,6 +1052,7 @@ impl IronCalcEngine {
     pub(crate) fn change_rule_formulas(&mut self, f: &dyn Fn(&str) -> String) {
         change_all(&mut self.conds, f);
         change_all(&mut self.valids, f);
+        self.change_chart_links(f);
         self.forget_all_conds();
     }
 
@@ -1071,6 +1073,8 @@ impl IronCalcEngine {
         };
         move_all(&mut self.conds, &sheets, (here, there), from, by);
         move_all(&mut self.valids, &sheets, (here, there), from, by);
+        // A chart's references name their sheets: it is on none of them.
+        self.change_chart_links(&|f| cut_text(f, ("", ""), (here, there), from, by));
         self.forget_all_conds();
     }
 

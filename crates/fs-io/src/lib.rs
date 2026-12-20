@@ -5,6 +5,7 @@
 //! Everything here is blocking: the app calls it from a worker thread.
 //! Panics in the engine or here become errors, never a crash.
 
+pub mod chart;
 pub mod clipboard;
 pub mod csv;
 mod drawing;
@@ -360,7 +361,7 @@ fn write_xlsx<W: Write>(
     };
     let mut package = snapshot.write().map_err(|e| e.to_string())?;
     let adjusted = kept
-        .adjusted(&package.changes, &package.drawings, source)
+        .adjusted(&package.changes, &package.drawings, &package.charts, source)
         .map_err(|why| format!("The file couldn't be finished: {why}"))?;
     adjusted
         .merge(&mut package)
