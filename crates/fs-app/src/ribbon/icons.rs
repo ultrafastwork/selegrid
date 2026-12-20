@@ -47,6 +47,7 @@ pub enum Icon {
     MoreDecimals,
     FewerDecimals,
     Styles,
+    Conditional,
     InsertCells,
     DeleteCells,
     FormatCells,
@@ -120,10 +121,19 @@ fn svg(body: &str) -> String {
 /// A square of `rgb` with a gray edge, for color menus. Pixels, as
 /// Windows' menus draw SVG icons in the text's color.
 pub fn swatch(rgb: u32) -> ImageSrc {
+    swatch_of(&[rgb])
+}
+
+/// The colors of a color scale, the highest on top.
+pub fn swatch_of(colors: &[u32]) -> ImageSrc {
     const SIDE: usize = 16;
-    let [_, r, g, b] = rgb.to_be_bytes();
     let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
     for y in 0..SIDE {
+        let rgb = colors
+            .get((SIDE - 1 - y) * colors.len() / SIDE)
+            .copied()
+            .unwrap_or_default();
+        let [_, r, g, b] = rgb.to_be_bytes();
         for x in 0..SIDE {
             let edge = x == 0 || y == 0 || x == SIDE - 1 || y == SIDE - 1;
             pixels.extend(if edge {
@@ -325,6 +335,13 @@ pub fn markup(icon: Icon) -> String {
         }
         Icon::MoreDecimals => decimals(true),
         Icon::FewerDecimals => decimals(false),
+        Icon::Conditional => [
+            format!(
+                r#"<path d="M2 2.5H8V6.2H2Z" fill="{RED}" stroke="none"/><path d="M2 6.2H11V9.8H2Z" fill="{BLUE}" stroke="none"/><path d="M2 9.8H6V13.5H2Z" fill="{GREEN}" stroke="none"/>"#
+            ),
+            line("M2 2.5H14V13.5H2ZM2 6.2H14M2 9.8H14"),
+        ]
+        .concat(),
         Icon::Styles => [
             format!(
                 r#"<path d="M2 2.5H14V13.5H2Z"/><path d="M2.6 6.2H8V9.8H2.6Z" fill="{GREEN}" stroke="none"/><path d="M8 6.2H13.4V9.8H8Z" fill="{ORANGE}" stroke="none"/>"#

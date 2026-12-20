@@ -505,7 +505,7 @@ fn dxfs(xml: &str) -> Result<Vec<Dxf>, String> {
     Ok(out)
 }
 
-fn dxf(xml: &str) -> Result<Dxf, String> {
+pub(crate) fn dxf(xml: &str) -> Result<Dxf, String> {
     let text = xml.as_bytes();
     let mut tokens = Tokens::new(text);
     let mut d = Dxf {

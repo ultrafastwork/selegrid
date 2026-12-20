@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use fs_core::navigation::{Direction, NavKey};
-use fs_core::{Advance, EditMode, RecalcJob};
+use fs_core::{Advance, EditMode, RecalcJob, RulesLeft};
 use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
@@ -61,6 +61,8 @@ pub struct Grid {
     cursor: Signal<Cursor>,
     /// The running drag auto-scroll, if any (dropping it stops it).
     auto_scroll: Stored<Option<Spawned<()>>>,
+    /// The frame that goes on with conditional formats.
+    rules_frame: Stored<Option<Spawned<()>>>,
     /// The canvas, which has the keyboard while no cell is edited.
     pub focus: ElementRef,
     /// The in-cell editor.
@@ -384,6 +386,7 @@ impl Grid {
             revision: signal(0),
             cursor: signal(Cursor::Default),
             auto_scroll: stored(None),
+            rules_frame: stored(None),
             focus: element_ref(),
             cell_input: element_ref(),
             bar_input: element_ref(),
@@ -992,6 +995,17 @@ impl Grid {
         }
     }
 
+    /// In the next frame, goes on with the conditional formats the last
+    /// drawing left out.
+    fn go_on_with_rules(self) {
+        let frame = self.owner.run(|| {
+            request_animation_frame(move |_: Instant| {
+                self.update(GridModel::go_on_with_rules);
+            })
+        });
+        self.rules_frame.replace(Some(frame));
+    }
+
     /// Asks for the auto-scroll's next frame.
     fn auto_scroll_tick(self, last: Option<Instant>) {
         let frame = self
@@ -1170,7 +1184,7 @@ impl Grid {
         canvas(move || {
             grid.revision.get();
             let palette = Palette::current();
-            grid.model.with(|m| {
+            let drawing = grid.model.with(|m| {
                 let started = Instant::now();
                 let scene = m.scene();
                 let looks = &m.looks;
@@ -1184,7 +1198,11 @@ impl Grid {
                     stats.items.push(scene.items.len());
                 }
                 drawing
-            })
+            });
+            if grid.model.with(|m| m.rules_left != RulesLeft::Nothing) {
+                grid.go_on_with_rules();
+            }
+            drawing
         })
         .absolute()
         .inset(px(0.0))

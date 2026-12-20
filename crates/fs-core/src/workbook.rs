@@ -56,7 +56,28 @@ pub struct RecalcOutcome {
     pub edit: Option<EditDone>,
     /// What the job's search found (the error is for the user).
     pub searched: Option<Result<Searched, String>>,
+    /// The formulas were calculated ([`Workbook::last_recalc`] is theirs).
+    pub calculated: bool,
+    /// The conditional formats couldn't be read: don't ask again.
+    pub rules_failed: bool,
 }
+
+/// What conditional formats still need before every cell on screen shows
+/// them ([`Workbook::ready_rules`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RulesLeft {
+    #[default]
+    Nothing,
+    /// More cells for their formulas: ask again in the next frame.
+    Cells,
+    /// Their cells have to be read: work for [`Workbook::start_rules`].
+    All,
+}
+
+/// Rules that take reading more cells than this are read on the worker.
+const RULES_HERE: u64 = 50_000;
+/// How long a frame may run rules' formulas.
+const RULES_BUDGET: Duration = Duration::from_millis(4);
 
 /// A recalculation to run on a worker thread: [`RecalcJob::run`], then
 /// give the result to [`Workbook::finish_recalc`].
@@ -68,6 +89,8 @@ pub struct RecalcJob {
     /// An edit to make first.
     edit: Option<Edit>,
     search: Option<Search>,
+    /// A sheet whose conditional formats to get ready to draw.
+    rules: Option<u32>,
 }
 
 /// A finished [`RecalcJob`].
@@ -80,6 +103,7 @@ pub struct RecalcDone {
     exported: Option<Result<Exported, String>>,
     edit: Option<EditDone>,
     searched: Option<Result<Searched, String>>,
+    rules_failed: bool,
 }
 
 impl RecalcJob {
@@ -106,6 +130,17 @@ impl RecalcJob {
                 result,
             }
         });
+        let mut rules_failed = false;
+        if let Some(sheet) = self.rules.take() {
+            let ready = || self.engine.ready_conds(sheet);
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(ready)) {
+                log::error!(
+                    "reading the conditional formats failed: {}",
+                    fs_calc::panic_message(payload.as_ref())
+                );
+                rules_failed = true;
+            }
+        }
         let started = Instant::now();
         let mut circular = None;
         let mut panic = None;
@@ -148,6 +183,7 @@ impl RecalcJob {
             exported,
             edit,
             searched,
+            rules_failed,
         }
     }
 }
@@ -273,6 +309,41 @@ impl Workbook {
         Some(job)
     }
 
+    /// Takes the engine out to get `sheet`'s conditional formats ready to
+    /// draw on a worker thread.
+    pub fn start_rules(&mut self, sheet: u32) -> Option<RecalcJob> {
+        let mut job = self.start_job(false, None)?;
+        job.rules = Some(sheet);
+        Some(job)
+    }
+
+    /// Gets `sheet`'s conditional formats ready to draw on the cells of
+    /// `rows` and `cols`; what is left to do after.
+    pub fn ready_rules(
+        &mut self,
+        sheet: u32,
+        rows: &[(u32, u32)],
+        cols: &[(u32, u32)],
+    ) -> RulesLeft {
+        // Not `engine_mut`: no cell changes.
+        let engine = self.engine.as_mut();
+        if self.calculating || engine.cond_formats(sheet).is_none() {
+            return RulesLeft::Nothing;
+        }
+        let pending = engine.conds_pending(sheet);
+        if pending > RULES_HERE {
+            return RulesLeft::All;
+        }
+        if pending > 0 {
+            engine.ready_conds(sheet);
+        }
+        if engine.run_conds(sheet, rows, cols, Instant::now() + RULES_BUDGET) {
+            RulesLeft::Nothing
+        } else {
+            RulesLeft::Cells
+        }
+    }
+
     fn start_job(&mut self, evaluate: bool, export: Option<Exporter>) -> Option<RecalcJob> {
         if self.calculating {
             return None;
@@ -288,6 +359,7 @@ impl Workbook {
             export,
             edit: None,
             search: None,
+            rules: None,
         })
     }
 
@@ -306,6 +378,8 @@ impl Workbook {
                 exported: done.exported,
                 edit: done.edit,
                 searched: done.searched,
+                calculated: true,
+                rules_failed: done.rules_failed,
             };
         }
         let Some(circular) = done.circular else {
@@ -313,6 +387,7 @@ impl Workbook {
                 exported: done.exported,
                 edit: done.edit,
                 searched: done.searched,
+                rules_failed: done.rules_failed,
                 ..RecalcOutcome::default()
             };
         };
@@ -328,6 +403,8 @@ impl Workbook {
             exported: done.exported,
             edit: done.edit,
             searched: done.searched,
+            calculated: true,
+            rules_failed: done.rules_failed,
         }
     }
 
@@ -488,6 +565,13 @@ impl Engine for Calculating {
 mod tests {
     use super::*;
 
+    fn calculated() -> RecalcOutcome {
+        RecalcOutcome {
+            calculated: true,
+            ..RecalcOutcome::default()
+        }
+    }
+
     fn wb() -> Workbook {
         match Workbook::new_empty() {
             Ok(wb) => wb,
@@ -530,7 +614,7 @@ mod tests {
             Ok(done) => done,
             Err(_) => panic!("the job panicked"),
         };
-        assert_eq!(wb.finish_recalc(done), RecalcOutcome::default());
+        assert_eq!(wb.finish_recalc(done), calculated());
         assert!(!wb.is_calculating());
         assert_eq!(shown(&wb, 1, 2), "21");
         assert_eq!(wb.used_extent(0), Some((1, 2)));
@@ -547,7 +631,7 @@ mod tests {
         assert_eq!(wb.set_input(0, 2, 1, "5"), Ok(()));
         assert_eq!(wb.recalculate().new_circular, None, "already known");
         assert_eq!(wb.set_input(0, 1, 1, "1"), Ok(()));
-        assert_eq!(wb.recalculate(), RecalcOutcome::default());
+        assert_eq!(wb.recalculate(), calculated());
         assert!(wb.circular_references().is_empty());
     }
 

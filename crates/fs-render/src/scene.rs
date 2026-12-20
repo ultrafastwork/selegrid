@@ -203,6 +203,23 @@ impl Decor {
     }
 }
 
+/// A data bar in a cell (conditional formatting); places are shares of
+/// the cell's width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    pub from: f64,
+    pub to: f64,
+    /// 0xRRGGBB.
+    pub color: u32,
+    /// It fades away from its start.
+    pub gradient: bool,
+    /// It starts at its right end.
+    pub leftward: bool,
+    pub border: Option<u32>,
+    /// Where negative and positive values part, and its color.
+    pub axis: Option<(f64, u32)>,
+}
+
 /// A rectangle in view points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -246,6 +263,13 @@ pub enum Item {
     Fill {
         rect: Rect,
         role: Role,
+    },
+    /// A rectangle whose color fades out to the right (`leftward`: to the
+    /// left).
+    Fade {
+        rect: Rect,
+        role: Role,
+        leftward: bool,
     },
     /// Straight lines, one path stroked once: `(x0, y0, x1, y1)` each.
     Lines {
@@ -339,6 +363,16 @@ pub trait CellSource {
     /// The merged areas.
     fn merges(&self) -> Vec<Block> {
         Vec::new()
+    }
+
+    /// Whether [`Self::bar`] may have any.
+    fn has_bars(&self) -> bool {
+        false
+    }
+
+    /// The cell's data bar.
+    fn bar(&self, _row: u32, _col: u32) -> Option<Bar> {
+        None
     }
 
     /// A number shown in General that doesn't fit: the same number in at
@@ -703,6 +737,24 @@ fn draw_pane(
         merged_decor.push(d);
     }
 
+    if cells.has_bars() {
+        for row in pane.rows {
+            for col in pane.cols {
+                if !merged(row.index, col.index)
+                    && let Some(bar) = cells.bar(row.index, col.index)
+                {
+                    let rect = Rect::new(col.pos, row.pos, col.size, row.size);
+                    draw_bar(items, &bar, rect);
+                }
+            }
+        }
+        for (m, rect) in &shown {
+            if let Some(bar) = cells.bar(m.top, m.left) {
+                draw_bar(items, &bar, *rect);
+            }
+        }
+    }
+
     // Texts. One-line texts too wide run on over blank neighbours (right
     // of left-aligned text, left of right-aligned, both sides of centered).
     let mut texts = Vec::new();
@@ -940,6 +992,50 @@ fn join_segments(mut segments: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
         });
     }
     out
+}
+
+/// A data bar in the cell at `rect`, a little inside its edges as in
+/// Excel.
+fn draw_bar(items: &mut Vec<Item>, bar: &Bar, rect: Rect) {
+    let room = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 4.0, rect.h - 4.0);
+    if room.w <= 0.0 || room.h <= 0.0 {
+        return;
+    }
+    let at = |share: f64| room.x + share * room.w;
+    let body = Rect::new(at(bar.from), room.y, at(bar.to) - at(bar.from), room.h);
+    if body.w >= 0.5 {
+        let role = Role::Rgb(bar.color);
+        items.push(if bar.gradient {
+            Item::Fade {
+                rect: body,
+                role,
+                leftward: bar.leftward,
+            }
+        } else {
+            Item::Fill { rect: body, role }
+        });
+        if let Some(rgb) = bar.border {
+            items.push(Item::Outline {
+                rect: body,
+                role: Role::Rgb(rgb),
+                width: 1.0,
+            });
+        }
+    }
+    if let Some((share, rgb)) = bar.axis {
+        let x = at(share).round() - 0.5;
+        items.push(Item::Strokes {
+            // Black follows the appearance, as borders do.
+            role: if rgb == 0 {
+                Role::CellText
+            } else {
+                Role::Rgb(rgb)
+            },
+            width: 1.0,
+            dash: &[3.0, 1.0],
+            segments: vec![[x, rect.y, x, rect.bottom() - 1.0]],
+        });
+    }
 }
 
 /// Border lines grouped by style and color, each group stroked once.
@@ -2110,6 +2206,51 @@ mod tests {
             double.map(|s| s.iter().map(|g| g[1]).collect::<Vec<_>>()),
             Some(vec![y - 1.0, y + 1.0])
         );
+    }
+
+    #[test]
+    fn data_bars_lie_under_the_text() {
+        struct Bars;
+        impl CellSource for Bars {
+            fn cell(&self, row: u32, col: u32) -> Option<CellText> {
+                (row == 1 && col <= 2).then(|| CellText::plain("5", Align::Right))
+            }
+            fn text_width(&mut self, text: &str, _: &TextLook) -> f64 {
+                text.len() as f64 * 7.0
+            }
+            fn has_bars(&self) -> bool {
+                true
+            }
+            fn bar(&self, row: u32, col: u32) -> Option<Bar> {
+                (row == 1 && col <= 2).then_some(Bar {
+                    from: 0.5,
+                    to: 1.0,
+                    color: 0x63_8EC6,
+                    gradient: col == 1,
+                    leftward: false,
+                    border: None,
+                    axis: Some((0.5, 0)),
+                })
+            }
+        }
+        let scene = build(&layout(), &vp(), &mut Bars, &one_cell(5, 5), None);
+        let at = |f: &dyn Fn(&Item) -> bool| {
+            let found = scene.items.iter().position(f);
+            found.unwrap_or_else(|| panic!("not drawn"))
+        };
+        let blue = Role::Rgb(0x63_8EC6);
+        let fade = at(&|i| matches!(i, Item::Fade { role, .. } if *role == blue));
+        let solid = at(&|i| matches!(i, Item::Fill { role, .. } if *role == blue));
+        let text = at(&|i| matches!(i, Item::Text { text, .. } if text == "5"));
+        assert!(fade < text && solid < text);
+        let (Item::Fade { rect: a, .. }, Item::Fill { rect: b, .. }) =
+            (&scene.items[fade], &scene.items[solid])
+        else {
+            panic!("no bars");
+        };
+        // The right half of each cell, inside its edges.
+        assert_eq!((a.w, a.h), (b.w, b.h));
+        assert!(a.right() < b.x && a.w > 20.0 && a.w < 40.0, "{a:?}");
     }
 
     #[test]

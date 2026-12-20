@@ -10,6 +10,7 @@ use fs_core::{CellRange, CellRef};
 use crate::editing::Alert;
 use crate::filters::{CustomFilter, FilterAction, TopFilter};
 use crate::model::GridModel;
+use crate::rules::{RuleAction, RuleDraft, RuleList};
 
 /// Excel's message for several selected blocks.
 pub(crate) const ONE_RANGE: &str = "This action won't work on multiple selections.";
@@ -30,6 +31,8 @@ pub enum DataAction {
     ApplySort(SortSpec),
     /// The filter's commands.
     Filter(FilterAction),
+    /// Conditional formatting's commands.
+    Rules(RuleAction),
 }
 
 /// What the Sort window holds.
@@ -69,6 +72,10 @@ pub enum Dialog {
     Sort(SortSpec),
     CustomFilter(CustomFilter),
     TopFilter(TopFilter),
+    /// A conditional formatting rule.
+    Rule(Box<RuleDraft>),
+    /// The conditional formatting rules manager.
+    Rules(Box<RuleList>),
 }
 
 impl GridModel {
@@ -83,6 +90,7 @@ impl GridModel {
             DataAction::CustomSort(range) => self.sort(range, None),
             DataAction::ApplySort(spec) => self.apply_sort(spec),
             DataAction::Filter(action) => self.filter_action(action),
+            DataAction::Rules(action) => self.rule_action(action),
         }
     }
 

@@ -11,6 +11,7 @@ pub(crate) mod xml;
 pub mod zip;
 
 pub use assemble::{SharedGroup, SheetFormulas};
+pub(crate) use read::SheetRules;
 pub(crate) use read::rules_of;
 pub use read::{ReadWorkbook, read};
 pub(crate) use write::FILTER_NAME;

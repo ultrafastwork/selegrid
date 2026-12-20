@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use fs_calc::style::FormatChange;
 use fs_calc::{
-    Block, CalcError, CellArea, CellSnapshot, ForeignBlock, ForeignInput, PasteOptions, PasteWhat,
-    r1c1_to_a1, r1c1_to_a1_transposed,
+    Block, CalcError, CellArea, CellSnapshot, CondCopy, CondSet, ForeignBlock, ForeignInput,
+    PasteOptions, PasteWhat, r1c1_to_a1, r1c1_to_a1_transposed,
 };
 
 use crate::command::Command;
@@ -127,6 +127,8 @@ struct Before {
     blocks: Vec<Block>,
     /// Merged areas inside them.
     merges: Vec<CellArea>,
+    /// Every sheet's conditional formats.
+    conds: CondSet,
 }
 
 impl Before {
@@ -141,7 +143,11 @@ impl Before {
             .into_iter()
             .filter(|m| areas.iter().any(|a| overlaps(a, m)))
             .collect();
-        Ok(Before { blocks, merges })
+        Ok(Before {
+            blocks,
+            merges,
+            conds: wb.engine().all_cond_formats(),
+        })
     }
 
     fn put_back(&self, wb: &mut Workbook, sheet: u32) -> Result<(), CalcError> {
@@ -154,6 +160,7 @@ impl Before {
         for m in &self.merges {
             wb.engine_mut().merge(sheet, *m)?;
         }
+        wb.engine_mut().put_cond_formats(&self.conds);
         wb.mark_dirty();
         Ok(())
     }
@@ -210,7 +217,10 @@ impl PasteCells {
             block,
             target,
             anchor,
-            options: PasteOptions::default(),
+            options: PasteOptions {
+                fill: true,
+                ..PasteOptions::default()
+            },
             before: None,
         }
     }
@@ -345,6 +355,14 @@ impl PasteForeign {
         let formats = all || self.formats_only;
         if formats && !opts.skip_blanks {
             wb.engine_mut().unmerge(sheet, t)?;
+            if !self.block.looks.is_empty() {
+                // Formatted cells bring none of their own.
+                let none = CondCopy {
+                    area: t,
+                    ..CondCopy::default()
+                };
+                wb.engine_mut().paste_cond_formats(sheet, t, &none)?;
+            }
         }
         if !opts.skip_blanks {
             if all {
@@ -575,6 +593,13 @@ impl MoveCells {
             };
             wb.engine_mut().merge(to_sheet, at)?;
         }
+        let by = |to: u32, from: u32| i64::from(to) - i64::from(from);
+        let by = (
+            by(target.top, self.from.top),
+            by(target.left, self.from.left),
+        );
+        wb.engine_mut()
+            .move_cond_formats(sheet, self.from, to_sheet, by)?;
         for (s, r, c, _, text) in &kept {
             wb.set_input(*s, *r, *c, text)?;
         }

@@ -18,8 +18,10 @@ use crate::formatting::FormatAction;
 use crate::model::{GridKey, Mods};
 use crate::ribbon::functions::Category;
 use crate::ribbon::icons::Icon;
+use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
 use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
-use fs_calc::SheetColor;
+use fs_calc::cond::BarStyle;
+use fs_calc::{CondKind, SheetColor};
 
 /// The fonts the font menu offers (Windows 11 has them all).
 pub const FONTS: [&str; 14] = [
@@ -54,7 +56,7 @@ pub const STANDARD_COLORS: [(&str, u32); 10] = [
 ];
 
 /// The theme's colors, as Excel's color menus name them.
-const THEME_COLORS: [(&str, u32); 10] = [
+pub(crate) const THEME_COLORS: [(&str, u32); 10] = [
     ("White, Background 1", 0),
     ("Black, Text 1", 1),
     ("Background 2", 2),
@@ -192,6 +194,7 @@ pub enum Menu {
     NumberFormat,
     Accounting,
     Styles,
+    Conditional,
     Insert,
     Delete,
     Format,
@@ -223,8 +226,9 @@ pub struct Entry {
     pub shortcut: Option<&'static str>,
     pub checked: bool,
     pub disabled: bool,
-    /// The color it stands for (0xRRGGBB), drawn beside it.
-    pub swatch: Option<u32>,
+    /// The color it stands for (0xRRGGBB), drawn beside it; a color
+    /// scale's from the lowest.
+    pub swatch: Option<Vec<u32>>,
     pub does: Does,
 }
 
@@ -271,8 +275,13 @@ impl Entry {
         self
     }
 
+    fn colors(mut self, colors: &[u32]) -> Self {
+        self.swatch = Some(colors.to_vec());
+        self
+    }
+
     fn swatch(mut self, rgb: Option<u32>) -> Self {
-        self.swatch = rgb;
+        self.swatch = rgb.map(|c| vec![c]);
         self
     }
 }
@@ -446,6 +455,7 @@ impl Menu {
                 ));
                 items
             }
+            Menu::Conditional => conditional_entries(),
             Menu::Styles => cx
                 .styles
                 .iter()
@@ -576,6 +586,101 @@ impl Menu {
             }
         }
     }
+}
+
+/// Home > Styles > Conditional Formatting, with Excel's key tips.
+fn conditional_entries() -> Vec<Entry> {
+    let rule = |action| data(DataAction::Rules(action));
+    let more = |what| Entry::new("More Rules...", 'M', rule(RuleAction::New(what)));
+    let quick = |items: &[(&str, char, QuickRule)], what| {
+        let mut entries: Vec<Entry> = items
+            .iter()
+            .map(|&(label, k, q)| Entry::new(label, k, rule(RuleAction::Quick(q))))
+            .collect();
+        entries.extend([Entry::separator(), more(what)]);
+        entries
+    };
+    let top = |top, percent| QuickRule::Top { top, percent };
+    let average = |above| QuickRule::Average { above };
+    let bars = |gradient: bool| -> Vec<Entry> {
+        BARS.iter()
+            .map(|&(name, rgb)| {
+                let bar = CondKind::Bar(BarStyle::preset(rgb, gradient));
+                Entry::new(name, None, rule(RuleAction::Add(bar))).colors(&[rgb])
+            })
+            .collect()
+    };
+    let mut scales: Vec<Entry> = SCALES
+        .iter()
+        .map(|&(name, colors)| {
+            Entry::new(name, None, rule(RuleAction::Add(scale(colors)))).colors(colors)
+        })
+        .collect();
+    scales.extend([Entry::separator(), more(What::TwoColors)]);
+    vec![
+        Entry::sub(
+            "Highlight Cells Rules",
+            'H',
+            quick(
+                &[
+                    ("Greater Than...", 'G', QuickRule::Greater),
+                    ("Less Than...", 'L', QuickRule::Less),
+                    ("Between...", 'B', QuickRule::Between),
+                    ("Equal To...", 'E', QuickRule::Equal),
+                    ("Text that Contains...", 'T', QuickRule::Text),
+                    ("A Date Occurring...", 'A', QuickRule::Date),
+                    ("Duplicate Values...", 'D', QuickRule::Duplicate),
+                ],
+                What::Value,
+            ),
+        ),
+        Entry::sub(
+            "Top/Bottom Rules",
+            'T',
+            quick(
+                &[
+                    ("Top 10 Items...", 'T', top(true, false)),
+                    ("Top 10%...", 'P', top(true, true)),
+                    ("Bottom 10 Items...", 'B', top(false, false)),
+                    ("Bottom 10%...", 'O', top(false, true)),
+                    ("Above Average...", 'A', average(true)),
+                    ("Below Average...", 'V', average(false)),
+                ],
+                What::Top,
+            ),
+        ),
+        Entry::separator(),
+        Entry::sub(
+            "Data Bars",
+            'D',
+            vec![
+                Entry::sub("Gradient Fill", 'G', bars(true)),
+                Entry::sub("Solid Fill", 'S', bars(false)),
+                Entry::separator(),
+                more(What::Bar),
+            ],
+        ),
+        Entry::sub("Color Scales", 'S', scales),
+        Entry::separator(),
+        Entry::new("New Rule...", 'N', rule(RuleAction::New(What::Value))),
+        Entry::sub(
+            "Clear Rules",
+            'C',
+            vec![
+                Entry::new(
+                    "Clear Rules from Selected Cells",
+                    'S',
+                    rule(RuleAction::Clear { sheet: false }),
+                ),
+                Entry::new(
+                    "Clear Rules from Entire Sheet",
+                    'E',
+                    rule(RuleAction::Clear { sheet: true }),
+                ),
+            ],
+        ),
+        Entry::new("Manage Rules...", 'R', rule(RuleAction::Manage)),
+    ]
 }
 
 fn function_entries(category: Category) -> Vec<Entry> {
@@ -1162,6 +1267,13 @@ static HOME: &[Group] = &[
         keys: "ZS",
         folds: 0,
         controls: &[
+            Control::new(
+                "Conditional Formatting",
+                "L",
+                Icon::Conditional,
+                Kind::Drop(Menu::Conditional),
+            )
+            .labelled(),
             Control::new("Cell Styles", "J", Icon::Styles, Kind::Drop(Menu::Styles)).labelled(),
         ],
     },
@@ -1515,6 +1627,14 @@ mod tests {
             ("ASA", "Sort A to Z"),
             ("ASD", "Sort Z to A"),
             ("ASS", "Sort"),
+            ("HLHG", "Greater Than..."),
+            ("HLHD", "Duplicate Values..."),
+            ("HLTP", "Top 10%..."),
+            ("HLTV", "Below Average..."),
+            ("HLDM", "More Rules..."),
+            ("HLN", "New Rule..."),
+            ("HLCE", "Clear Rules from Entire Sheet"),
+            ("HLR", "Manage Rules..."),
             ("HSF", "Filter"),
             ("HSC", "Clear"),
             ("HSY", "Reapply"),

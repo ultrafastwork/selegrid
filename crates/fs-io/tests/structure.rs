@@ -352,6 +352,107 @@ fn filters_round_trip() {
     assert!(last.engine.hidden_lines(0, Axis::Rows).is_empty());
 }
 
+/// Conditional formats survive opening and saving, follow inserted rows,
+/// and leave what they don't know (icon sets) as it was.
+#[test]
+fn conditional_formats_round_trip() {
+    use fs_calc::cond::{BarStyle, CellOp};
+    use fs_calc::style::Dxf;
+    use fs_calc::{CellArea, CondFormats, CondKind, CondRule};
+    use rust_xlsxwriter::{
+        ConditionalFormat2ColorScale, ConditionalFormatDataBar, ConditionalFormatIconSet,
+        ConditionalFormatIconType,
+    };
+    let mut wb = Workbook::new();
+    let sheet = wb.add_worksheet();
+    for row in 0..9u32 {
+        for col in 0..3u16 {
+            ok(sheet.write_number(row, col, f64::from(row)));
+        }
+    }
+    let scale = ConditionalFormat2ColorScale::new();
+    ok(sheet.add_conditional_format(0, 0, 8, 0, &scale));
+    let bar = ConditionalFormatDataBar::new().set_negative_border_color("FF00FF");
+    ok(sheet.add_conditional_format(0, 1, 8, 1, &bar));
+    let icons =
+        ConditionalFormatIconSet::new().set_icon_type(ConditionalFormatIconType::ThreeStars);
+    ok(sheet.add_conditional_format(0, 2, 8, 2, &icons));
+    // Another entry of the same list, which the app only keeps.
+    let list = ok(DataValidation::new().allow_list_strings(&["a", "b"]));
+    ok(sheet.add_data_validation(0, 4, 8, 4, &list));
+    let path = out_dir().join("cond.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+
+    let mut opened = open(&path);
+    assert!(opened.notes.is_empty(), "{:?}", opened.notes);
+    let titles = |opened: &Opened| -> Vec<String> {
+        let conds = opened.engine.cond_formats(0);
+        let rules = conds.iter().flat_map(|c| &c.rules);
+        rules
+            .map(|r| {
+                let rows = r.areas().iter().map(|a| (a.top, a.bottom));
+                format!("{} {:?}", r.kind().title(), rows.collect::<Vec<_>>())
+            })
+            .collect()
+    };
+    let before = titles(&opened);
+    assert_eq!(before.len(), 3, "{before:?}");
+    ok(opened
+        .engine
+        .shift_lines(0, LineShift::insert(Axis::Rows, 3, 2)));
+    let dxf = opened.engine.add_dxf(Dxf {
+        bold: Some(true),
+        ..Dxf::default()
+    });
+    let area = CellArea {
+        top: 1,
+        left: 1,
+        bottom: 11,
+        right: 1,
+    };
+    let big = CondKind::Cell {
+        op: CellOp::Greater,
+        a: "5".to_owned(),
+        b: None,
+    };
+    let mut rules = opened
+        .engine
+        .cond_formats(0)
+        .map(|c| c.rules.clone())
+        .unwrap_or_default();
+    rules.insert(0, CondRule::new(vec![area], big, Some(dxf)));
+    let bar = CondKind::Bar(BarStyle::preset(0x63_8EC6, true));
+    rules.push(CondRule::new(vec![area], bar, None));
+    ok(opened
+        .engine
+        .set_cond_formats(0, Some(std::sync::Arc::new(CondFormats { rules }))));
+    let now = titles(&opened);
+    assert!(now.iter().all(|t| t.ends_with("[(1, 11)]")), "{now:?}");
+    let saved = out_dir().join("cond.saved.xlsx");
+    save(&mut opened, &saved);
+
+    let mut package = Package::read(&saved);
+    let xml = package.text("xl/worksheets/sheet1.xml");
+    // The sheet's own list, and one in each of the two bars' rules.
+    assert_eq!(xml.matches("<extLst>").count(), 3, "{xml}");
+    assert!(xml.ends_with("</extLst></worksheet>"), "{xml}");
+    assert!(xml.contains("FFFF00FF"), "the bar's border: {xml}");
+    assert!(xml.contains("3Stars"), "{xml}");
+    assert!(xml.contains("<dataValidation "), "{xml}");
+    let mut again = open(&saved);
+    assert_eq!(titles(&again), now);
+    again.engine.evaluate();
+    again.engine.ready_conds(0);
+    let bold = |row| again.engine.cond_look(0, row, 1).and_then(|l| l.bold);
+    assert_eq!((bold(8), bold(9)), (None, Some(true)));
+    // Cleared: the file says nothing of them, and keeps the rest.
+    ok(again.engine.set_cond_formats(0, None));
+    save(&mut again, &saved);
+    let xml = Package::read(&saved).text("xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("onditionalFormatting"), "{xml}");
+    assert!(xml.contains("<dataValidation "), "{xml}");
+}
+
 #[test]
 fn moved_formulas_keep_their_text() {
     let mut wb = Workbook::new();

@@ -526,7 +526,8 @@ impl GridModel {
     pub fn finish_recalc(&mut self, done: RecalcDone) {
         self.recount();
         let mut outcome = self.workbook.finish_recalc(done);
-        self.recalc_measured = true;
+        self.recalc_measured |= outcome.calculated;
+        self.rules_off |= outcome.rules_failed;
         self.calc_since = None;
         self.frozen_scene = None;
         if let Some(edit) = outcome.edit.take() {

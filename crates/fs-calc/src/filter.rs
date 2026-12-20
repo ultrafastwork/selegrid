@@ -478,14 +478,14 @@ pub fn today() -> i64 {
 /// What a dynamic filter (`thisMonth`, `Q1`...) matches when today is
 /// `today`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Period {
+pub(crate) enum Period {
     /// From the first day up to, not including, the last.
     Days(i64, i64),
     /// Months (1–12) of any year.
     Months(u32, u32),
 }
 
-fn period(kind: &str, today: i64) -> Option<Period> {
+pub(crate) fn period(kind: &str, today: i64) -> Option<Period> {
     let (year, month, _) = serial_to_date(today);
     let month_start = |months_on: i64| {
         let at = year * 12 + i64::from(month) - 1 + months_on;

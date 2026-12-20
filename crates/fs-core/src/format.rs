@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use fs_calc::style::{Edge, FormatChange, LineStyle};
-use fs_calc::{CalcError, CellArea, CellSnapshot};
+use fs_calc::{CalcError, CellArea, CellSnapshot, CondCopy, CondSet};
 
 use crate::command::Command;
 use crate::selection::CellRange;
@@ -152,6 +152,8 @@ pub enum Formatting {
         rows: u32,
         cols: u32,
         styles: Vec<u32>,
+        /// Its conditional formats; `None` leaves the target's.
+        conds: Option<CondCopy>,
     },
 }
 
@@ -182,7 +184,9 @@ impl Targets<'_> {
         let place = match self.formatting {
             Formatting::Change(_) => None,
             Formatting::Borders(_) => Some(Place::of(range, row, col)),
-            Formatting::Paste { rows, cols, styles } => {
+            Formatting::Paste {
+                rows, cols, styles, ..
+            } => {
                 let r = (row - range.top) % (*rows).max(1);
                 let c = (col - range.left) % (*cols).max(1);
                 let i = usize::try_from(r * cols + c).unwrap_or(usize::MAX);
@@ -211,6 +215,8 @@ struct Undo {
     cells: Vec<(u32, u32, u32, bool)>,
     rows: Vec<(u32, Option<u32>)>,
     cols: Vec<(u32, u32, Option<u32>)>,
+    /// The conditional formats, when it changes them.
+    conds: Option<CondSet>,
 }
 
 /// Formats the selected cells (Home tab buttons, shortcuts, the painter,
@@ -265,7 +271,27 @@ impl FormatCells {
             skip,
         };
         let undo = &mut self.undo;
+        let clears = matches!(self.formatting, Formatting::Change(FormatChange::Clear));
+        let copied = match &self.formatting {
+            Formatting::Paste { conds, .. } => conds.as_ref(),
+            _ => None,
+        };
+        if clears || copied.is_some() {
+            undo.conds = Some(wb.engine().all_cond_formats());
+        }
         for range in &ranges {
+            let cells = area(range);
+            if let Some(copy) = copied {
+                wb.engine_mut()
+                    .paste_cond_formats(self.sheet, cells, copy)?;
+            } else if clears {
+                let none = CondCopy {
+                    area: cells,
+                    ..CondCopy::default()
+                };
+                wb.engine_mut()
+                    .paste_cond_formats(self.sheet, cells, &none)?;
+            }
             let whole_cols = range.is_whole_cols();
             let whole_rows = range.is_whole_rows();
             if whole_cols {
@@ -281,6 +307,9 @@ impl FormatCells {
 
     fn put_back(&self, wb: &mut Workbook) -> Result<(), CalcError> {
         let engine = wb.engine_mut();
+        if let Some(conds) = &self.undo.conds {
+            engine.put_cond_formats(conds);
+        }
         for &(row, col, old, existed) in self.undo.cells.iter().rev() {
             if existed {
                 engine.set_style_index(self.sheet, row, col, old)?;
@@ -798,7 +827,12 @@ pub fn copy_formats(wb: &Workbook, sheet: u32, range: &CellRange) -> Option<Form
             );
         }
     }
-    Some(Formatting::Paste { rows, cols, styles })
+    Some(Formatting::Paste {
+        rows,
+        cols,
+        styles,
+        conds: Some(wb.engine().copy_cond_formats(sheet, area(range))),
+    })
 }
 
 /// Number formats of Excel's menu and shortcuts (en-US).

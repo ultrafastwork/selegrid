@@ -316,8 +316,8 @@ impl Ribbon {
             ),
         };
         let item = item.checked(entry.checked).disabled(entry.disabled);
-        match entry.swatch {
-            Some(rgb) => item.icon(icons::swatch(rgb)),
+        match &entry.swatch {
+            Some(colors) => item.icon(icons::swatch_of(colors)),
             None => item,
         }
     }

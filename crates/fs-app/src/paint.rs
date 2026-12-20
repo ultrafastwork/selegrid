@@ -2,7 +2,7 @@
 //! color roles into colors for the current appearance.
 
 use fs_render::scene::{Align, Item, Rect, Role, Scene};
-use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
+use nsh_core::canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline};
 use nsh_core::geometry::{point, size};
 use nsh_core::prelude::*;
 
@@ -102,6 +102,28 @@ pub fn painter(
                     fill = Some(*role);
                 }
                 p = p.fill_rect(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+            }
+            Item::Fade {
+                rect,
+                role,
+                leftward,
+            } => {
+                // Excel's bars end nearly white; fading out does the same on
+                // any background.
+                let color = palette.color(*role);
+                let (x0, x1) = (rect.x as f32, rect.right() as f32);
+                let (x0, x1) = if *leftward { (x1, x0) } else { (x0, x1) };
+                let y = Points(rect.y as f32);
+                let gradient = CanvasGradient::linear(point(Points(x0), y), point(Points(x1), y))
+                    .add_color_stop(Percentage(0.0), color)
+                    .add_color_stop(Percentage(1.0), color.opacity(0.12));
+                p = p.fill_style(gradient).fill_rect(
+                    rect.x as f32,
+                    rect.y as f32,
+                    rect.w as f32,
+                    rect.h as f32,
+                );
+                fill = None;
             }
             Item::Lines {
                 role,

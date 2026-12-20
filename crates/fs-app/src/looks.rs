@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use fs_calc::Engine;
 use fs_calc::style::{CellLook, HAlign, LineStyle, Underline, VAlign as XVAlign};
+use fs_calc::{CondLook, Engine};
 use fs_render::scene::{Align, DEFAULT_FONT_SIZE, Decor, LineKind, Stroke, TextLook, VAlign};
 
 /// Excel's indent step, in view points (about three spaces of the default
@@ -97,11 +97,7 @@ impl Looks {
             font,
             size: look.font.size * 4.0 / 3.0,
             color: self.text_color(look),
-            underline: match look.font.underline {
-                Underline::None => 0,
-                Underline::Single | Underline::SingleAccounting => 1,
-                Underline::Double | Underline::DoubleAccounting => 2,
-            },
+            underline: underlines(look.font.underline),
             strike: look.font.strike,
             v_align: match a.vertical {
                 XVAlign::Top | XVAlign::Justify => VAlign::Top,
@@ -123,22 +119,7 @@ impl Looks {
             HAlign::Fill => Some(Align::Fill),
         };
         let stroke = |(style, rgb): (LineStyle, u32)| -> Option<Stroke> {
-            let kind = match style {
-                LineStyle::None => return None,
-                LineStyle::Thin => LineKind::Thin,
-                LineStyle::Medium => LineKind::Medium,
-                LineStyle::Thick => LineKind::Thick,
-                LineStyle::Double => LineKind::Double,
-                LineStyle::Hair => LineKind::Hair,
-                LineStyle::Dotted => LineKind::Dotted,
-                LineStyle::Dashed => LineKind::Dashed,
-                LineStyle::DashDot => LineKind::DashDot,
-                LineStyle::DashDotDot => LineKind::DashDotDot,
-                LineStyle::MediumDashed => LineKind::MediumDashed,
-                LineStyle::MediumDashDot => LineKind::MediumDashDot,
-                LineStyle::MediumDashDotDot => LineKind::MediumDashDotDot,
-                LineStyle::SlantDashDot => LineKind::SlantDashDot,
-            };
+            let kind = line_kind(style)?;
             // Black follows the appearance, as automatic does, except on a
             // fill (light lines vanish on light fills in dark appearance).
             Some(Stroke {
@@ -155,6 +136,50 @@ impl Looks {
                 .map(|s| (s, look.diagonal_up, look.diagonal_down)),
         };
         CellStyle { text, align, decor }
+    }
+
+    /// `style` with what conditional formats change of it.
+    pub fn with_cond(&mut self, mut style: CellStyle, cond: &CondLook) -> CellStyle {
+        let auto = self.auto_color.unwrap_or(0);
+        let text = &mut style.text;
+        if let Some(fill) = cond.fill {
+            style.decor.fill = fill;
+            // Automatic text is dark on a fill, else follows the appearance.
+            match fill {
+                Some(_) if text.color.is_none() => text.color = Some(auto),
+                None if text.color == Some(auto) => text.color = None,
+                _ => {}
+            }
+        }
+        if let Some(color) = cond.font_color {
+            let plain = color.filter(|&c| c != 0 && c != auto);
+            let filled = style.decor.fill.is_some();
+            text.color = plain.or_else(|| filled.then_some(color.unwrap_or(auto)));
+        }
+        if cond.bold.is_some() || cond.italic.is_some() {
+            let face = usize::try_from(text.font)
+                .ok()
+                .and_then(|i| self.faces.get(i).cloned());
+            if let Some(f) = face {
+                let (bold, italic) = (cond.bold.unwrap_or(f.bold), cond.italic.unwrap_or(f.italic));
+                text.font = self.face(&f.name, bold, italic);
+            }
+        }
+        if let Some(u) = cond.underline {
+            text.underline = underlines(u);
+        }
+        if let Some(strike) = cond.strike {
+            text.strike = strike;
+        }
+        for (edge, new) in style.decor.edges.iter_mut().zip(cond.edges) {
+            if let Some((line, rgb)) = new
+                && let Some(kind) = line_kind(line)
+            {
+                let rgb = (rgb != 0 || style.decor.fill.is_some()).then_some(rgb);
+                *edge = Some(Stroke { kind, rgb });
+            }
+        }
+        style
     }
 
     /// A format's text color; `None`: automatic (black, or the default
@@ -193,6 +218,34 @@ impl Looks {
     pub fn default_css(&mut self) -> String {
         self.css(0, DEFAULT_FONT_SIZE).to_owned()
     }
+}
+
+/// How many lines `u` draws.
+fn underlines(u: Underline) -> u8 {
+    match u {
+        Underline::None => 0,
+        Underline::Single | Underline::SingleAccounting => 1,
+        Underline::Double | Underline::DoubleAccounting => 2,
+    }
+}
+
+fn line_kind(style: LineStyle) -> Option<LineKind> {
+    Some(match style {
+        LineStyle::None => return None,
+        LineStyle::Thin => LineKind::Thin,
+        LineStyle::Medium => LineKind::Medium,
+        LineStyle::Thick => LineKind::Thick,
+        LineStyle::Double => LineKind::Double,
+        LineStyle::Hair => LineKind::Hair,
+        LineStyle::Dotted => LineKind::Dotted,
+        LineStyle::Dashed => LineKind::Dashed,
+        LineStyle::DashDot => LineKind::DashDot,
+        LineStyle::DashDotDot => LineKind::DashDotDot,
+        LineStyle::MediumDashed => LineKind::MediumDashed,
+        LineStyle::MediumDashDot => LineKind::MediumDashDot,
+        LineStyle::MediumDashDotDot => LineKind::MediumDashDotDot,
+        LineStyle::SlantDashDot => LineKind::SlantDashDot,
+    })
 }
 
 #[cfg(test)]

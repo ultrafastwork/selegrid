@@ -33,6 +33,8 @@ pub mod looks;
 pub mod model;
 pub mod paint;
 pub mod ribbon;
+pub mod rule_windows;
+pub mod rules;
 pub mod sheets;
 pub mod startup;
 pub mod system_clipboard;

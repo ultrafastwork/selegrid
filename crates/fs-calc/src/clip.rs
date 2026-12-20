@@ -16,6 +16,8 @@ use ironcalc::base::expressions::parser::{Node, stringify::to_english_string};
 use ironcalc::base::expressions::types::{Area, CellReferenceIndex, CellReferenceRC};
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, Worksheet};
 
+use crate::cond::{CondCopy, CondRule};
+use crate::rules::Ruled;
 use crate::style::CellLook;
 use crate::{
     CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, coords, formula_references, to_u32,
@@ -34,6 +36,8 @@ pub struct Block {
     formulas: HashMap<i32, Arc<Formula>>,
     /// Merged areas inside the block, as offsets.
     merges: Vec<CellArea>,
+    /// The conditional formats of its cells.
+    conds: Vec<CondRule>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +116,8 @@ pub struct PasteOptions {
     pub transpose: bool,
     /// Blank copied cells leave the cell under them as it is.
     pub skip_blanks: bool,
+    /// A fill: conditional formats widen instead of being copied.
+    pub fill: bool,
 }
 
 /// A copied cell's value, for writing it out (the clipboard's text and
@@ -163,6 +169,47 @@ pub(crate) fn rows_between(ws: &Worksheet, top: i32, bottom: i32) -> Vec<i32> {
     let mut rows = ws.sheet_data.rows();
     rows.retain(|r| (top..=bottom).contains(r));
     rows
+}
+
+/// `rules` on the cells of `area` in its row runs `parts`, where they come
+/// to when those rows are packed from its top down.
+fn packed<R: Ruled>(rules: &[R], area: &CellArea, parts: &[(u32, u32)]) -> Vec<R> {
+    rules
+        .iter()
+        .filter_map(|rule| {
+            let mut areas: Vec<CellArea> = Vec::new();
+            for a in rule.areas() {
+                let (left, right) = (a.left.max(area.left), a.right.min(area.right));
+                if left > right {
+                    continue;
+                }
+                let first = areas.len();
+                let mut at = area.top;
+                for &(top, bottom) in parts {
+                    let (from, to) = (a.top.max(top), a.bottom.min(bottom));
+                    if from <= to {
+                        let (top, bottom) = (at + from - top, at + to - top);
+                        match areas.get_mut(first..).and_then(<[_]>::last_mut) {
+                            Some(last) if last.bottom + 1 == top => last.bottom = bottom,
+                            _ => areas.push(CellArea {
+                                top,
+                                left,
+                                bottom,
+                                right,
+                            }),
+                        }
+                    }
+                    at += bottom - top + 1;
+                }
+            }
+            if areas.is_empty() {
+                return None;
+            }
+            let mut rule = rule.clone();
+            rule.change_areas(areas);
+            Some(rule)
+        })
+        .collect()
 }
 
 /// What some cells add up to, for the status bar.
@@ -247,6 +294,15 @@ impl Block {
     /// Merged areas inside it, as offsets from its top-left corner.
     pub fn merges(&self) -> &[CellArea] {
         &self.merges
+    }
+
+    /// The conditional formats of its cells, to paste with their formats.
+    pub fn conds(&self, transpose: bool) -> CondCopy {
+        CondCopy {
+            area: self.area,
+            rules: self.conds.clone(),
+            transpose,
+        }
     }
 
     /// The cells holding a value or formula (not only a format), as
@@ -800,12 +856,17 @@ impl IronCalcEngine {
                 right: m.right - area.left,
             })
             .collect();
+        let conds = match self.cond_formats_of(sheet) {
+            Some(c) if !for_undo => c.within(&area),
+            _ => Vec::new(),
+        };
         Ok(Block {
             sheet,
             area,
             cells,
             formulas,
             merges,
+            conds,
         })
     }
 
@@ -841,6 +902,10 @@ impl IronCalcEngine {
         if let [] | [_] = parts.as_slice() {
             return self.copy_cells(sheet, parts.first().map_or(area, part_area), false);
         }
+        let conds = self
+            .cond_formats_of(sheet)
+            .map(|c| packed(&c.rules, &area, &parts))
+            .unwrap_or_default();
         let mut cells = Vec::new();
         let mut merges = Vec::new();
         let mut rows = 0;
@@ -888,6 +953,7 @@ impl IronCalcEngine {
             cells,
             formulas: HashMap::new(),
             merges,
+            conds,
         })
     }
 
@@ -1136,6 +1202,10 @@ impl IronCalcEngine {
                 }
                 row += h;
             }
+        }
+        if options.what == PasteWhat::All && !options.skip_blanks {
+            let copy = block.conds(options.transpose);
+            self.paste_cond_copy(sheet, &area, anchor, &copy, options.fill);
         }
         self.put_texts(sheet, texts)
     }

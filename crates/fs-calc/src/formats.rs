@@ -10,11 +10,12 @@
 //! that into our format: the cell's old format with the new number format.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ironcalc::base::types::{Cell, CellXfs, Col, FormulaValue, NumFmt, SpillValue, Worksheet};
 
 use crate::style::StyleBook;
-use crate::style::numfmt::{self, Formatted};
+use crate::style::numfmt::{self, Formatted, NumberFormat};
 use crate::{CalcError, CellArea, IronCalcEngine, coords, to_u32};
 
 /// A cell's value as its format shows it.
@@ -220,13 +221,27 @@ impl IronCalcEngine {
 
     /// The cell's value as its format shows it.
     pub(crate) fn shown(&self, sheet: u32, row: i32, col: i32) -> Result<Shown, CalcError> {
+        self.shown_as(sheet, row, col, None)
+    }
+
+    /// The same in number format `code` (a conditional format's).
+    pub(crate) fn shown_as(
+        &self,
+        sheet: u32,
+        row: i32,
+        col: i32,
+        code: Option<&str>,
+    ) -> Result<Shown, CalcError> {
         let ws = self.model.workbook.worksheet(sheet)?;
         let Some(cell) = ws.cell(row, col) else {
             return Ok(Shown::default());
         };
-        let fmt = || {
-            let xf = self.styles.xf(to_u32(cell.get_style()));
-            self.styles.format(xf.num_fmt)
+        let fmt = || match code {
+            Some(code) => Arc::new(NumberFormat::parse(code)),
+            None => {
+                let xf = self.styles.xf(to_u32(cell.get_style()));
+                self.styles.format(xf.num_fmt)
+            }
         };
         let number = |v: f64| self.to_shown(fmt().format_number(v));
         let text = |t: &str| match fmt().format_text(t) {

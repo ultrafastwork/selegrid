@@ -31,6 +31,7 @@ use ironcalc::base::types::{
     ArrayKind, Cell, DefinedName, FormulaValue, Row, SheetData, SpillValue, Workbook,
 };
 
+use crate::cond::CondFormats;
 use crate::filter::AutoFilter;
 
 use super::assemble::SheetFormulas;
@@ -58,6 +59,8 @@ pub struct SaveSnapshot {
     pub(crate) changes: Vec<crate::structure::SheetChange>,
     /// By sheet id: the AutoFilters.
     pub(crate) filters: HashMap<u32, Arc<AutoFilter>>,
+    /// By sheet id: the conditional formats.
+    pub(crate) conds: HashMap<u32, Arc<CondFormats>>,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -76,6 +79,7 @@ impl SaveSnapshot {
         styles: crate::style::StyleBook,
         changes: Vec<crate::structure::SheetChange>,
         filters: HashMap<u32, Arc<AutoFilter>>,
+        conds: HashMap<u32, Arc<CondFormats>>,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -89,6 +93,7 @@ impl SaveSnapshot {
             styles,
             changes,
             filters,
+            conds,
         }
     }
 }
@@ -604,7 +609,13 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         styles,
         changes,
         filters,
+        conds,
     } = snapshot;
+    let conds: Vec<Option<Arc<CondFormats>>> = workbook
+        .worksheets
+        .iter()
+        .map(|w| conds.get(&w.sheet_id).cloned())
+        .collect();
     let filters: Vec<Option<Arc<AutoFilter>>> = workbook
         .worksheets
         .iter()
@@ -793,11 +804,15 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 head.insert_str(open, &format!("<sheetPr{mode}>{tab}</sheetPr>"));
             }
             let mut tail = text[at + "<sheetData>".len()..].to_owned();
+            if let Some(conds) = conds.get(index).and_then(Option::as_ref) {
+                put_rules(&mut tail, conds)?;
+            }
             if let Some(filter) = filter {
                 // Right after the cells in the schema's order (what `fs-io`
                 // keeps goes around it).
                 tail.insert_str("</sheetData>".len(), &filter.to_xml().to_xml());
             }
+
             let tail = tail.into_bytes();
             if let Some((r1, r2, c1, c2)) = dimension {
                 let mut range = Vec::new();
@@ -860,6 +875,24 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         recalc_on_load,
         changes,
     })
+}
+
+/// Puts a sheet's rules into what follows its cells: after the merged
+/// cells, the newer ones at the end.
+fn put_rules(tail: &mut String, conds: &CondFormats) -> Result<(), String> {
+    let (rules, newer) = conds.to_xml();
+    let at = ["</mergeCells>", "</sheetData>"]
+        .iter()
+        .find_map(|end| tail.find(end).map(|at| at + end.len()))
+        .ok_or("the engine wrote no end of the cells")?;
+    tail.insert_str(at, &rules);
+    if let Some(newer) = newer {
+        let end = tail
+            .rfind("</worksheet>")
+            .ok_or("the engine wrote no end of the sheet")?;
+        tail.insert_str(end, &format!("<extLst>{newer}</extLst>"));
+    }
+    Ok(())
 }
 
 /// The hidden name Excel gives a sheet's filtered range.

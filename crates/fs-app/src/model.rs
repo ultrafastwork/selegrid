@@ -4,22 +4,23 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fs_calc::style::FormatChange;
-use fs_calc::{Engine, MAX_COLS, MAX_ROWS, ValueKind};
+use fs_calc::{CondLook, Engine, MAX_COLS, MAX_ROWS, ValueKind};
 use fs_core::command::{SetAutoRowHeights, SetColumnWidths, SetFrozenPanes, SetRowHeights};
 use fs_core::fill::FillDirection;
 use fs_core::format::{FormatCells, Formatting};
 use fs_core::navigation::{NavContext, NavKey, NavMods, Navigator, select_all_or_region};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, Command, Edit, EditDone, EditKind, History, RecalcJob,
-    Selection, Workbook,
+    RulesLeft, Selection, Workbook,
 };
 use fs_render::scene::{
-    self, Align, Block, CELL_PADDING, CellSource, CellText, Decor, RefOutline, ResizeGuide, Scene,
-    SelectionView, TextLook,
+    self, Align, Bar, Block, CELL_PADDING, CellSource, CellText, Decor, RefOutline, ResizeGuide,
+    Scene, SelectionView, TextLook,
 };
 
 use crate::clipboard::{ClipTask, CopyMode};
@@ -35,7 +36,7 @@ use fs_render::units::{
     DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
     column_chars_to_points, column_points_to_chars, row_points_to_pt, row_pt_to_points,
 };
-use fs_render::{Hit, SheetLayout, TextWidthCache, Viewport};
+use fs_render::{Hit, SheetLayout, Span, TextWidthCache, Viewport};
 
 /// The font cells are drawn in (Excel's default, Calibri 11 pt).
 pub const CELL_FONT: &str = "14.6667px Calibri";
@@ -86,12 +87,26 @@ pub(crate) struct SheetCells<'a> {
     pub(crate) widths: &'a mut TextWidthCache,
     pub(crate) measure: Measure,
     pub(crate) looks: &'a RefCell<Looks>,
+    /// Draw the sheet's conditional formats (it has some).
+    pub(crate) conds: bool,
 }
 
 impl SheetCells<'_> {
     fn style(&self, row: u32, col: u32) -> CellStyle {
         let index = self.engine.style_index(self.sheet, row, col);
-        self.looks.borrow_mut().get(self.engine, index)
+        let mut looks = self.looks.borrow_mut();
+        let style = looks.get(self.engine, index);
+        match self.cond(row, col) {
+            Some(cond) => looks.with_cond(style, &cond),
+            None => style,
+        }
+    }
+
+    fn cond(&self, row: u32, col: u32) -> Option<Arc<CondLook>> {
+        if !self.conds {
+            return None;
+        }
+        self.engine.cond_look(self.sheet, row, col)
     }
 }
 
@@ -101,7 +116,15 @@ impl CellSource for SheetCells<'_> {
         if kind == ValueKind::Empty {
             return None;
         }
-        let shown = self.engine.display(self.sheet, row, col).ok()?;
+        let cond = self.cond(row, col);
+        if cond.as_ref().is_some_and(|c| c.hide_value) {
+            return None;
+        }
+        let shown = match cond.as_ref().and_then(|c| c.format.as_deref()) {
+            Some(code) => self.engine.display_as(self.sheet, row, col, code),
+            None => self.engine.display(self.sheet, row, col),
+        }
+        .ok()?;
         let style = self.style(row, col);
         let mut look = style.text;
         if shown.color.is_some() {
@@ -162,6 +185,23 @@ impl CellSource for SheetCells<'_> {
                 right: a.right,
             })
             .collect()
+    }
+
+    fn has_bars(&self) -> bool {
+        self.conds
+    }
+
+    fn bar(&self, row: u32, col: u32) -> Option<Bar> {
+        let b = self.cond(row, col)?.bar?;
+        Some(Bar {
+            from: b.from,
+            to: b.to,
+            color: b.color,
+            gradient: b.gradient,
+            leftward: b.leftward,
+            border: b.border,
+            axis: b.axis,
+        })
     }
 
     fn fit_number(&mut self, row: u32, col: u32, chars: usize) -> Option<String> {
@@ -340,6 +380,10 @@ pub struct GridModel {
     pub(crate) calc_since: Option<Instant>,
     /// A recalculation has been timed (until then, they run on a worker).
     pub(crate) recalc_measured: bool,
+    /// What the conditional formats in view still need, as last drawn.
+    pub(crate) rules_left: RulesLeft,
+    /// They can't be read: drawn without them.
+    pub(crate) rules_off: bool,
     /// What the grid showed when the engine went out to recalculate.
     pub(crate) frozen_scene: Option<Scene>,
     /// What the formula bar showed then.
@@ -434,6 +478,8 @@ impl GridModel {
             job: None,
             calc_since: None,
             recalc_measured: false,
+            rules_left: RulesLeft::Nothing,
+            rules_off: false,
             frozen_scene: None,
             frozen_content: String::new(),
             alerts: VecDeque::new(),
@@ -560,8 +606,10 @@ impl GridModel {
             return self.frozen_scene.clone().unwrap_or_default();
         }
         let viewport = self.fitted_viewport();
+        self.rules_left = self.ready_rules(&viewport);
         let selection = self.selection_view();
         let mut cells = SheetCells {
+            conds: self.workbook.engine().cond_formats(self.sheet).is_some(),
             engine: self.workbook.engine(),
             sheet: self.sheet,
             widths: &mut self.widths,
@@ -571,6 +619,39 @@ impl GridModel {
         let scene = scene::build(&self.layout, &viewport, &mut cells, &selection, self.guide);
         self.viewport.header_width = scene.header_width;
         scene
+    }
+
+    /// Gets the conditional formats of the cells in view ready; what is
+    /// left for later frames or the worker.
+    fn ready_rules(&mut self, viewport: &Viewport) -> RulesLeft {
+        if self.rules_off {
+            return RulesLeft::Nothing;
+        }
+        // Hidden lines (a filter's, perhaps a million) part the runs.
+        let runs = |lines: Span| {
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for line in lines.lines() {
+                match runs.last_mut() {
+                    Some(run) if run.1 + 1 == line.index => run.1 = line.index,
+                    _ => runs.push((line.index, line.index)),
+                }
+            }
+            runs
+        };
+        let rows = runs(self.layout.visible_rows(viewport));
+        let cols = runs(self.layout.visible_cols(viewport));
+        self.workbook.ready_rules(self.sheet, &rows, &cols)
+    }
+
+    /// Goes on with the conditional formats the last drawing left out: the
+    /// next drawing does some more, or the worker reads their cells.
+    pub fn go_on_with_rules(&mut self) {
+        if self.rules_left == RulesLeft::All && !self.workbook.is_calculating() {
+            self.freeze_view();
+            if let Some(job) = self.workbook.start_rules(self.sheet) {
+                self.send_job(job);
+            }
+        }
     }
 
     /// What the name box shows: the active cell, or the size of the block
@@ -1335,6 +1416,7 @@ impl GridModel {
                 widths: &mut self.widths,
                 measure: self.measure,
                 looks: &self.looks,
+                conds: false,
             };
             let engine = cells.engine;
             let mut cells_seen = 0usize;

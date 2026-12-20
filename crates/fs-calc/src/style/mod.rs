@@ -10,7 +10,7 @@
 
 pub mod numfmt;
 mod palette;
-mod parse;
+pub(crate) mod parse;
 mod write;
 
 pub(crate) use write::esc as escape_xml;
@@ -362,8 +362,8 @@ impl ThemeColors {
 /// the color a filter looks for. Parts it doesn't set are `None`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dxf {
-    /// As the file has it.
-    pub(crate) xml: String,
+    /// As the file has it; [`StyleBook::add_dxf`] writes it anew.
+    pub xml: String,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<Underline>,

@@ -18,6 +18,7 @@ use memchr::memmem;
 use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
+use crate::cond::{COND_EXT, CondFormats};
 use crate::filter::AutoFilter;
 
 use super::assemble::{SheetBuild, SheetFormulas, StringTable};
@@ -38,26 +39,52 @@ pub struct ReadWorkbook {
     /// The file's styles, read by us (`None`: they couldn't be).
     pub styles: Option<crate::style::StyleBook>,
     /// By worksheet index: its AutoFilter.
-    pub filters: Vec<Option<AutoFilter>>,
+    pub rules: Vec<SheetRules>,
+}
+
+/// The rules of one sheet that this crate reads and writes itself.
+#[derive(Debug, Clone, Default)]
+pub struct SheetRules {
+    pub filter: Option<AutoFilter>,
+    pub conds: Option<CondFormats>,
 }
 
 /// The sheet elements the engine reads and writes itself ([`take_rules`]).
-const OWN_RULES: [&str; 1] = ["autoFilter"];
+const OWN_RULES: [&str; 3] = ["autoFilter", "conditionalFormatting", "extLst"];
 
 /// Takes the rules this crate owns out of a sheet's XML around its rows.
-fn take_rules(split: &mut Split) -> Result<Option<AutoFilter>, String> {
+fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
     let root = tree::root_of(&split.head)?;
     let part = if split.tail.is_empty() {
         &mut split.head
     } else {
         &mut split.tail
     };
-    let found = tree::take(part, &root, &OWN_RULES)?;
-    Ok(found.iter().find_map(AutoFilter::from_xml))
+    let mut found = tree::take(part, &root, &OWN_RULES)?;
+    // The other entries of xtLst mean nothing to IronCalc; `fs-io` keeps
+    // them from the file.
+    let ext = |uri: &str| {
+        found
+            .iter()
+            .filter(|e| e.local() == "extLst")
+            .flat_map(|e| &e.children)
+            .find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(uri)))
+            .cloned()
+    };
+    let newer = ext(COND_EXT);
+    let filter = found
+        .iter()
+        .filter(|e| e.local() == "autoFilter")
+        .find_map(AutoFilter::from_xml);
+    found.retain(|e| e.local() == "conditionalFormatting");
+    Ok(SheetRules {
+        filter,
+        conds: CondFormats::from_xml(&found, newer.as_ref()),
+    })
 }
 
 /// The same from a whole package, for a workbook IronCalc's importer read.
-pub(crate) fn rules_of<R: Read + Seek>(file: R) -> Result<Vec<Option<AutoFilter>>, String> {
+pub(crate) fn rules_of<R: Read + Seek>(file: R) -> Result<Vec<SheetRules>, String> {
     let mut zip = ZipArchive::new(file).map_err(zip_err)?;
     let paths = worksheet_paths(&mut zip)?;
     paths
@@ -316,7 +343,7 @@ pub fn read<R: Read + Seek>(
         (splits, assembled)
     });
     let mut splits = splits?;
-    let filters = splits
+    let rules = splits
         .iter_mut()
         .map(take_rules)
         .collect::<Result<Vec<_>, _>>()?;
@@ -365,7 +392,7 @@ pub fn read<R: Read + Seek>(
         workbook,
         formulas,
         styles,
-        filters,
+        rules,
     })
 }
 

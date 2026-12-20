@@ -29,6 +29,7 @@ use ironcalc::base::types::{
 };
 
 use crate::clip::{Block, Coord, RcRef, column_letters, column_number, rc_refs};
+use crate::cond::CondFormats;
 use crate::filter::FilterUndo;
 use crate::xlsx::SheetFormulas;
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, formula_references};
@@ -521,7 +522,7 @@ pub fn remove_sheet_in_formula(text: &str, name: &str) -> String {
 }
 
 /// `text` with each reference replaced by what `change` makes of it.
-fn rewrite_references(
+pub(crate) fn rewrite_references(
     text: &str,
     mut change: impl FnMut(&crate::FormulaRef, &str) -> Option<String>,
 ) -> String {
@@ -795,7 +796,8 @@ pub struct LinesUndo {
     rows_gone: Vec<Row>,
     cols: Vec<Col>,
     merged: Vec<MergedCell>,
-    conditional: Vec<ironcalc::base::cf_types::ConditionalFormatting>,
+    /// Every sheet's conditional formats (others read this sheet too).
+    conds: HashMap<u32, Arc<CondFormats>>,
     links: HashMap<(i32, i32), Link>,
     comments: Vec<Comment>,
     names: Vec<DefinedName>,
@@ -820,6 +822,7 @@ pub struct SheetUndo {
     /// Formula cells of other sheets made `#REF!` (sheet index before the
     /// removal, row, column, cell, edited).
     rewritten: Vec<(u32, i32, i32, Cell, bool)>,
+    conds: HashMap<u32, Arc<CondFormats>>,
 }
 
 pub(crate) const ARRAY_PART: &str = "You can't change part of an array.";
@@ -852,6 +855,8 @@ impl IronCalcEngine {
         match Model::from_workbook(workbook, "en") {
             Ok(model) => {
                 self.model = model;
+                // The new one hasn't worked out any value yet.
+                self.evaluated = false;
                 self.index_lines();
                 Ok(())
             }
@@ -1164,7 +1169,7 @@ impl IronCalcEngine {
             rows_gone: Vec::new(),
             cols: ws.cols.clone(),
             merged: ws.merged_cells.clone(),
-            conditional: ws.conditional_formatting.clone(),
+            conds: self.conds.clone(),
             links: ws.links.clone(),
             comments: ws.comments.clone(),
             names: self.model.workbook.defined_names.clone(),
@@ -1207,6 +1212,7 @@ impl IronCalcEngine {
             self.index_lines();
         }
         undo.filter = self.shift_filter(sheet, &shift)?;
+        self.shift_conds(&names, sheet, &shift);
         Ok(undo)
     }
 
@@ -1252,7 +1258,7 @@ impl IronCalcEngine {
             rows_gone,
             cols,
             merged,
-            conditional,
+            conds,
             links,
             comments,
             names,
@@ -1282,11 +1288,11 @@ impl IronCalcEngine {
         }
         ws.cols = cols;
         ws.merged_cells = merged;
-        ws.conditional_formatting = conditional;
         ws.links = links;
         ws.comments = comments;
         self.model.workbook.defined_names = names;
         self.model.workbook.tables = tables;
+        self.put_all_conds(conds);
         if let Some(block) = &deleted {
             // The lines just opened up: there is nothing to clear.
             self.put_back(block)?;
@@ -1316,18 +1322,13 @@ impl IronCalcEngine {
     }
 
     /// Moves the sheet's records of rows and columns, merged cells,
-    /// conditional formats, hyperlinks and notes.
+    /// hyperlinks and notes.
     fn shift_records(
         &mut self,
         sheet: u32,
         shift: &LineShift,
         undo: &mut LinesUndo,
     ) -> Result<(), CalcError> {
-        let target = self
-            .sheet_names_list()
-            .get(sheet as usize)
-            .cloned()
-            .unwrap_or_default();
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         let line =
             |p: i32| -> Option<i32> { i32::try_from(shift.line(u32::try_from(p).ok()?)?).ok() };
@@ -1383,15 +1384,6 @@ impl IronCalcEngine {
                     }
                 }
                 (m.width > 1 || m.height > 1).then_some(m)
-            })
-            .collect();
-        let conditional = std::mem::take(&mut ws.conditional_formatting);
-        ws.conditional_formatting = conditional
-            .into_iter()
-            .filter_map(|mut cf| {
-                cf.range = shift_sqref(&cf.range, shift)?;
-                cf.cf_rule = shift_rule(cf.cf_rule, &target, shift);
-                Some(cf)
             })
             .collect();
         let links = std::mem::take(&mut ws.links);
@@ -1968,8 +1960,12 @@ impl IronCalcEngine {
             self.set_edited(now, row, col, true);
             rewritten.push((here, row, col, old, edited));
         }
+        let conds = self.conds.clone();
+        self.conds.remove(&sheet_id);
+        self.change_cond_formulas(&|f| remove_sheet_in_formula(f, &name));
         self.changes.push(SheetChange::Removed { sheet_id, name });
         Ok(SheetUndo {
+            conds,
             index,
             worksheet: Box::new(worksheet),
             texts,
@@ -1990,7 +1986,9 @@ impl IronCalcEngine {
             names,
             tables,
             rewritten,
+            conds,
         } = undo;
+        self.put_all_conds(conds);
         let sheet_id = worksheet.sheet_id;
         self.model.workbook.defined_names = names;
         self.model.workbook.tables = tables;
@@ -2052,6 +2050,7 @@ impl IronCalcEngine {
                 }
             }
         }
+        self.change_cond_formulas(&|f| rename_in_formula(f, &old, new));
         let ws = self.model.workbook.worksheet_mut(index)?;
         ws.name = new.to_owned();
         let sheet_id = ws.sheet_id;
@@ -2195,41 +2194,6 @@ fn free_column_name(columns: &[TableColumn]) -> String {
             return name;
         }
         n += 1;
-    }
-}
-
-/// A conditional format's formulas, moved (formula and comparison rules).
-fn shift_rule(
-    rule: ironcalc::base::cf_types::CfRule,
-    sheet: &str,
-    shift: &LineShift,
-) -> ironcalc::base::cf_types::CfRule {
-    use ironcalc::base::cf_types::CfRule;
-    let s = |f: String| shift_formula_text(&f, sheet, sheet, shift);
-    match rule {
-        CfRule::Formula {
-            formula,
-            dxf_id,
-            stop_if_true,
-        } => CfRule::Formula {
-            formula: s(formula),
-            dxf_id,
-            stop_if_true,
-        },
-        CfRule::CellIs {
-            operator,
-            formula,
-            formula2,
-            dxf_id,
-            stop_if_true,
-        } => CfRule::CellIs {
-            operator,
-            formula: s(formula),
-            formula2: formula2.map(s),
-            dxf_id,
-            stop_if_true,
-        },
-        other => other,
     }
 }
 

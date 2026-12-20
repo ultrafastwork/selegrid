@@ -52,6 +52,7 @@ impl PasteSpecial {
             },
             transpose: self.transpose,
             skip_blanks: self.skip_blanks,
+            fill: false,
         }
     }
 }
@@ -92,7 +93,10 @@ fn formats_of(wb: &Workbook, sheet: u32, parts: &[CellRange]) -> Option<Formatti
     }
     let (mut all, mut wide, mut looks) = (0, 0, Vec::new());
     for part in parts {
-        let Some(Formatting::Paste { rows, cols, styles }) = copy_formats(wb, sheet, part) else {
+        let Some(Formatting::Paste {
+            rows, cols, styles, ..
+        }) = copy_formats(wb, sheet, part)
+        else {
             return None;
         };
         all += rows;
@@ -106,6 +110,7 @@ fn formats_of(wb: &Workbook, sheet: u32, parts: &[CellRange]) -> Option<Formatti
         rows: all,
         cols: wide,
         styles: looks,
+        conds: None,
     })
 }
 
@@ -322,10 +327,13 @@ impl GridModel {
             return;
         }
         if special.what == PasteKind::Formats {
-            let Some(formatting) = formats_of(&self.workbook, copy.sheet, &copy.parts) else {
+            let Some(mut formatting) = formats_of(&self.workbook, copy.sheet, &copy.parts) else {
                 self.message = Some("Formats paste at most 1,000,000 cells.".to_owned());
                 return;
             };
+            if let Formatting::Paste { conds, .. } = &mut formatting {
+                *conds = Some(copy.block.conds(special.transpose));
+            }
             self.run(Box::new(FormatCells::new(
                 self.sheet,
                 vec![target],

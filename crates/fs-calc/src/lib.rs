@@ -7,15 +7,20 @@
 //! Rows and columns are 1-based, as in Excel and IronCalc. Sheets are 0-based
 //! indexes in tab order.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub mod clip;
+pub mod cond;
+pub mod cond_eval;
 pub mod filter;
 pub mod foreign;
 mod formats;
+mod rules;
 pub mod sort;
 pub mod structure;
 pub mod style;
@@ -25,6 +30,8 @@ pub mod xlsx;
 
 pub use clip::column_letters;
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat, Tally};
+pub use cond::{CondCopy, CondFormats, CondKind, CondRule, CondSet};
+pub use cond_eval::{BarLook, CondLook};
 pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format};
@@ -591,6 +598,102 @@ pub trait Engine: Send {
         0
     }
 
+    // ----- Conditional formats (M8, `cond.rs`) -----------------------------
+
+    /// The sheet's conditional formats.
+    fn cond_formats(&self, _sheet: u32) -> Option<Arc<CondFormats>> {
+        None
+    }
+
+    /// Gives the sheet other conditional formats.
+    fn set_cond_formats(
+        &mut self,
+        _sheet: u32,
+        _conds: Option<Arc<CondFormats>>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Every sheet's, to put back when undoing.
+    fn all_cond_formats(&self) -> CondSet {
+        CondSet::default()
+    }
+
+    fn put_cond_formats(&mut self, _conds: &CondSet) {}
+
+    /// The rules on `area`, to paste elsewhere.
+    fn copy_cond_formats(&self, _sheet: u32, _area: CellArea) -> CondCopy {
+        CondCopy::default()
+    }
+
+    /// Pastes them over `target` in place of its own.
+    fn paste_cond_formats(
+        &mut self,
+        _sheet: u32,
+        _target: CellArea,
+        _copy: &CondCopy,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Cut cells take their rules along, over those where they land.
+    fn move_cond_formats(
+        &mut self,
+        _sheet: u32,
+        _from: CellArea,
+        _to_sheet: u32,
+        _by: (i64, i64),
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// What they change of a cell's look.
+    fn cond_look(&self, _sheet: u32, _row: u32, _col: u32) -> Option<Arc<CondLook>> {
+        None
+    }
+
+    /// How many cells must be read before the sheet's rules can be drawn
+    /// (0: they are ready).
+    fn conds_pending(&self, _sheet: u32) -> u64 {
+        0
+    }
+
+    /// Reads them.
+    fn ready_conds(&mut self, _sheet: u32) {}
+
+    /// Runs the rules' formulas for the cells in `rows` and `cols` (first
+    /// and last of each run), until `until`; whether it got through.
+    fn run_conds(
+        &mut self,
+        _sheet: u32,
+        _rows: &[(u32, u32)],
+        _cols: &[(u32, u32)],
+        _until: Instant,
+    ) -> bool {
+        true
+    }
+
+    /// The cell's value as number format `code` shows it.
+    fn display_as(
+        &self,
+        _sheet: u32,
+        _row: u32,
+        _col: u32,
+        _code: &str,
+    ) -> Result<Shown, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// A format record of the workbook (`<dxf>`), by place.
+    fn dxf(&self, _index: u32) -> Option<style::Dxf> {
+        None
+    }
+
+    /// Its place, added if new.
+    fn add_dxf(&mut self, _dxf: style::Dxf) -> u32 {
+        0
+    }
+
     /// Whether a formula's value depends on which rows are hidden
     /// (`SUBTOTAL`): hiding and filtering then recalculate.
     fn reads_hidden_rows(&self) -> bool {
@@ -684,7 +787,7 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// A rectangle of cells, 1-based and inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CellArea {
     pub top: u32,
     pub left: u32,
@@ -851,6 +954,12 @@ pub struct IronCalcEngine {
     max_sheet_id: u32,
     /// By sheet id (`filter.rs`).
     filters: HashMap<u32, Arc<AutoFilter>>,
+    /// By sheet id: the conditional formats (`cond.rs`), and what was
+    /// worked out of them.
+    conds: HashMap<u32, Arc<CondFormats>>,
+    cond_cache: RefCell<HashMap<u32, cond_eval::CondCache>>,
+    /// IronCalc worked out every formula itself since the model was made.
+    evaluated: bool,
 }
 
 impl IronCalcEngine {
@@ -865,17 +974,25 @@ impl IronCalcEngine {
             changes: Vec::new(),
             max_sheet_id: 0,
             filters: HashMap::new(),
+            conds: HashMap::new(),
+            cond_cache: RefCell::default(),
+            evaluated: false,
         };
         engine.mirror_styles();
         engine.index_lines();
         engine
     }
 
-    /// Takes the filters read with the workbook, by sheet index.
-    fn adopt_filters(&mut self, filters: Vec<Option<AutoFilter>>) {
-        for (ws, filter) in self.model.workbook.worksheets.iter().zip(filters) {
-            if let Some(f) = filter {
+    /// Takes the rules read with the workbook, by sheet index.
+    fn adopt_rules(&mut self, rules: Vec<xlsx::SheetRules>) {
+        for (ws, rules) in self.model.workbook.worksheets.iter_mut().zip(rules) {
+            // IronCalc's importer read them too.
+            ws.conditional_formatting.clear();
+            if let Some(f) = rules.filter {
                 self.filters.insert(ws.sheet_id, Arc::new(f));
+            }
+            if let Some(c) = rules.conds {
+                self.conds.insert(ws.sheet_id, Arc::new(c));
             }
         }
     }
@@ -922,17 +1039,17 @@ impl IronCalcEngine {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let read = catch_unwind(AssertUnwindSafe(|| {
             let mut read = xlsx::read(&mut *file, name, true, progress)?;
-            drop_filter_names(&mut read.workbook, &read.filters);
+            drop_filter_names(&mut read.workbook, &read.rules);
             let model = ironcalc::base::Model::from_workbook(read.workbook, "en")?;
-            Ok::<_, String>((model, read.formulas, read.styles, read.filters))
+            Ok::<_, String>((model, read.formulas, read.styles, read.rules))
         }));
         let why = match read {
-            Ok(Ok((model, formulas, styles, filters))) => {
+            Ok(Ok((model, formulas, styles, rules))) => {
                 let edited = vec![HashSet::new(); formulas.len()];
                 let mut engine = Self::from_model(model, styles);
                 engine.formulas = Arc::new(formulas);
                 engine.edited = edited;
-                engine.adopt_filters(filters);
+                engine.adopt_rules(rules);
                 return Ok(engine);
             }
             Ok(Err(why)) => why,
@@ -966,17 +1083,17 @@ impl IronCalcEngine {
                     }
                     other => other.to_string(),
                 })?;
-            let filters = xlsx::rules_of(io::Cursor::new(bytes))?;
-            drop_filter_names(&mut workbook, &filters);
-            ironcalc::base::Model::from_workbook(workbook, "en").map(|m| (m, filters))
+            let rules = xlsx::rules_of(io::Cursor::new(bytes))?;
+            drop_filter_names(&mut workbook, &rules);
+            ironcalc::base::Model::from_workbook(workbook, "en").map(|m| (m, rules))
         }));
         let styles = zip::ZipArchive::new(io::Cursor::new(bytes))
             .ok()
             .and_then(|mut zip| formats::read_styles(&mut zip));
         match loaded {
-            Ok(Ok((model, filters))) => {
+            Ok(Ok((model, rules))) => {
                 let mut engine = Self::from_model(model, styles);
-                engine.adopt_filters(filters);
+                engine.adopt_rules(rules);
                 Ok(engine)
             }
             Ok(Err(why)) => Err(CalcError(why)),
@@ -1037,17 +1154,14 @@ impl IronCalcEngine {
     }
 }
 
-/// Drops the hidden names of the ranges `filters` cover (by sheet index):
+/// Drops the hidden names of the ranges the filters in `rules` cover (by sheet index):
 /// saving writes them again for the filters there are then.
-fn drop_filter_names(
-    workbook: &mut ironcalc::base::types::Workbook,
-    filters: &[Option<AutoFilter>],
-) {
+fn drop_filter_names(workbook: &mut ironcalc::base::types::Workbook, rules: &[xlsx::SheetRules]) {
     let ids: Vec<u32> = workbook
         .worksheets
         .iter()
-        .zip(filters)
-        .filter(|(_, f)| f.is_some())
+        .zip(rules)
+        .filter(|(_, r)| r.filter.is_some())
         .map(|(w, _)| w.sheet_id)
         .collect();
     workbook.defined_names.retain(|n| {
@@ -1108,6 +1222,8 @@ impl Engine for IronCalcEngine {
 
     fn evaluate(&mut self) {
         self.recalculate();
+        self.evaluated = true;
+        self.refresh_conds();
     }
 
     fn value_kind(&self, sheet: u32, row: u32, col: u32) -> Result<ValueKind, CalcError> {
@@ -1495,6 +1611,96 @@ impl Engine for IronCalcEngine {
         IronCalcEngine::unsort(self, undo)
     }
 
+    fn cond_formats(&self, sheet: u32) -> Option<Arc<CondFormats>> {
+        self.cond_formats_of(sheet)
+    }
+
+    fn set_cond_formats(
+        &mut self,
+        sheet: u32,
+        conds: Option<Arc<CondFormats>>,
+    ) -> Result<(), CalcError> {
+        self.model.workbook.worksheet(sheet)?;
+        self.put_conds(sheet, conds);
+        Ok(())
+    }
+
+    fn all_cond_formats(&self) -> CondSet {
+        CondSet(self.conds.clone())
+    }
+
+    fn put_cond_formats(&mut self, conds: &CondSet) {
+        self.put_all_conds(conds.0.clone());
+    }
+
+    fn copy_cond_formats(&self, sheet: u32, area: CellArea) -> CondCopy {
+        CondCopy {
+            area,
+            rules: self
+                .cond_formats_of(sheet)
+                .map(|c| c.within(&area))
+                .unwrap_or_default(),
+            transpose: false,
+        }
+    }
+
+    fn paste_cond_formats(
+        &mut self,
+        sheet: u32,
+        target: CellArea,
+        copy: &CondCopy,
+    ) -> Result<(), CalcError> {
+        self.model.workbook.worksheet(sheet)?;
+        self.paste_cond_copy(sheet, &target, (target.top, target.left), copy, false);
+        Ok(())
+    }
+
+    fn move_cond_formats(
+        &mut self,
+        sheet: u32,
+        from: CellArea,
+        to_sheet: u32,
+        by: (i64, i64),
+    ) -> Result<(), CalcError> {
+        self.move_conds(sheet, &from, to_sheet, by);
+        Ok(())
+    }
+
+    fn cond_look(&self, sheet: u32, row: u32, col: u32) -> Option<Arc<CondLook>> {
+        self.cond_look_at(sheet, row, col)
+    }
+
+    fn conds_pending(&self, sheet: u32) -> u64 {
+        IronCalcEngine::conds_pending(self, sheet)
+    }
+
+    fn ready_conds(&mut self, sheet: u32) {
+        IronCalcEngine::ready_conds(self, sheet);
+    }
+
+    fn run_conds(
+        &mut self,
+        sheet: u32,
+        rows: &[(u32, u32)],
+        cols: &[(u32, u32)],
+        until: Instant,
+    ) -> bool {
+        IronCalcEngine::run_conds(self, sheet, rows, cols, until)
+    }
+
+    fn display_as(&self, sheet: u32, row: u32, col: u32, code: &str) -> Result<Shown, CalcError> {
+        let (row, col) = coords(row, col)?;
+        self.shown_as(sheet, row, col, Some(code))
+    }
+
+    fn dxf(&self, index: u32) -> Option<style::Dxf> {
+        self.styles.dxfs.get(index as usize).cloned()
+    }
+
+    fn add_dxf(&mut self, dxf: style::Dxf) -> u32 {
+        self.styles.add_dxf(dxf)
+    }
+
     fn filter(&self, sheet: u32) -> Option<Arc<AutoFilter>> {
         self.filter_of(sheet)
     }
@@ -1581,6 +1787,7 @@ impl Engine for IronCalcEngine {
             self.styles.clone(),
             self.changes.clone(),
             self.filters.clone(),
+            self.conds.clone(),
         ))
     }
 

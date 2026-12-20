@@ -15,6 +15,7 @@ use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
 use crate::grid::{Grid, bind_ok, open_selected};
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
+use crate::rule_windows::{rule_window, rules_window};
 
 /// The most columns the Sort window's menus list.
 const MENU_COLUMNS: usize = 200;
@@ -28,6 +29,8 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
                 Dialog::Sort(spec) => sort_window(grid, spec).into_element(),
                 Dialog::CustomFilter(spec) => custom_filter_window(grid, spec).into_element(),
                 Dialog::TopFilter(spec) => top_filter_window(grid, spec).into_element(),
+                Dialog::Rule(draft) => rule_window(grid, *draft).into_element(),
+                Dialog::Rules(list) => rules_window(grid, *list).into_element(),
             })
             .into_iter()
             .collect::<Vec<_>>()
@@ -44,6 +47,20 @@ pub fn window(
     ok: impl Fn() + Clone + 'static,
     body: impl IntoElement,
 ) -> impl IntoElement {
+    let close = move || grid.close_dialog();
+    window_with(grid, title, width, focus_ok, ok, close, body)
+}
+
+/// As [`window`], with what Cancel and Escape do.
+pub fn window_with(
+    grid: Grid,
+    title: &'static str,
+    width: f32,
+    focus_ok: bool,
+    ok: impl Fn() + Clone + 'static,
+    close: impl Fn() + Copy + 'static,
+    body: impl IntoElement,
+) -> impl IntoElement {
     bind_ok(grid, ok.clone());
     let ok_button = element_ref();
     let focusing = stored(None::<Spawned<()>>);
@@ -52,7 +69,7 @@ pub fn window(
     }
     let cancel = move || {
         if !grid.menu_took_key() {
-            grid.close_dialog();
+            close();
         }
     };
     modal().on_cancel(cancel).child(
@@ -82,7 +99,7 @@ pub fn window(
                             .justify_end()
                             .gap_2()
                             .child(button("OK", ok).element_ref(&ok_button))
-                            .child(button("Cancel", move || grid.close_dialog())),
+                            .child(button("Cancel", close)),
                     ),
             ),
     )
