@@ -136,15 +136,44 @@ impl IronCalcEngine {
         }
     }
 
+    /// [`pinned`], with ranges cut off where their sheet's cells end:
+    /// `COUNTA(Lists!$A:$A)` would go through a million cells for every
+    /// question. Not where a formula counts the cells themselves.
+    fn pinned_to_used(&self, sheet: u32, formula: &str) -> String {
+        let upper = formula.to_uppercase();
+        if ["ROWS(", "COLUMNS(", "COUNTBLANK("]
+            .iter()
+            .any(|f| upper.contains(f))
+        {
+            return pinned(formula);
+        }
+        let cut = rewrite_references(formula, |r, token| {
+            let a = &r.area;
+            let on = match &r.sheet {
+                Some(name) => self.sheet_named(name)?,
+                None => sheet,
+            };
+            let (rows, cols) = self.used_extent(on).ok()?.unwrap_or((1, 1));
+            let (bottom, right) = (a.bottom.min(rows.max(a.top)), a.right.min(cols.max(a.left)));
+            if (bottom, right) == (a.bottom, a.right) {
+                return None;
+            }
+            let at = |row: u32, col: u32| format!("${}${row}", column_letters(col));
+            let on = token.rfind('!').map_or("", |i| &token[..=i]);
+            Some(format!("{on}{}:{}", at(a.top, a.left), at(bottom, right)))
+        });
+        pinned(&cut)
+    }
+
     /// The cells a formula comes to (`OFFSET(…)`, `INDIRECT(…)`). The
     /// engine only answers yes or no for a cell, so it is asked for the
     /// answer bit by bit, in the cells of a small block.
     fn worked_out(&mut self, sheet: u32, formula: &str) -> Option<(u32, CellArea)> {
         const BITS: u32 = 21;
-        const PARTS: u32 = 5;
-        let f = pinned(formula);
+        const PARTS: u32 = 4;
+        let f = self.pinned_to_used(sheet, formula);
         let ask = format!(
-            "MOD(INT(CHOOSE(COLUMN(),MIN(ROW({f})),MIN(COLUMN({f})),ROWS({f}),COLUMNS({f}),SHEET({f}))/2^(ROW()-1)),2)=1"
+            "MOD(INT(CHOOSE(COLUMN(),MIN(ROW({f})),MIN(COLUMN({f})),ROWS({f}),COLUMNS({f}))/2^(ROW()-1)),2)=1"
         );
         let cells: Vec<(u32, u32)> = (1..=PARTS)
             .flat_map(|c| (1..=BITS).map(move |r| (r, c)))
@@ -167,7 +196,39 @@ impl IronCalcEngine {
             bottom: top + rows - 1,
             right: left + cols - 1,
         };
-        Some((part(4).checked_sub(1).unwrap_or(sheet), area))
+        Some((self.sheet_of(sheet, &f)?, area))
+    }
+
+    /// The sheet of the cells `formula` comes to: the one whose A1 makes a
+    /// range with them (the engine's `SHEET` only knows plain references).
+    fn sheet_of(&mut self, sheet: u32, formula: &str) -> Option<u32> {
+        let names: Vec<String> = self
+            .model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.name.replace('\'', "''"))
+            .collect();
+        // The sheets the formula names first, then its own.
+        let mut order: Vec<u32> = formula_references(&format!("={formula}"))
+            .iter()
+            .filter_map(|r| self.sheet_named(r.sheet.as_deref()?))
+            .collect();
+        order.push(sheet);
+        order.extend((0_u32..).zip(&names).map(|(i, _)| i));
+        let mut asked = Vec::new();
+        for on in order {
+            if asked.contains(&on) {
+                continue;
+            }
+            asked.push(on);
+            let name = names.get(on as usize)?;
+            let ask = format!("ISNUMBER(COUNTA(OFFSET({formula},0,0,1,1):'{name}'!$A$1))");
+            if self.ask(sheet, &ask, (1, 1), &[(1, 1)]) == [true] {
+                return Some(on);
+            }
+        }
+        None
     }
 
     /// [`Self::formula_holds`] for a workbook whose values may still be the
@@ -783,6 +844,26 @@ mod tests {
             assert!(e.input_takes_calculating((0, 1, 1), "=F4"), "{a}");
             assert!(!e.input_takes_calculating((0, 1, 1), ""), "{a}");
             assert!(!e.input_takes_calculating((0, 1, 2), "=F4"), "no rule");
+        }
+    }
+
+    #[test]
+    fn a_list_worked_out_on_another_sheet() {
+        let mut e = book();
+        ok(e.add_sheet(1, "It's a list"));
+        for (row, text) in (1..).zip(["one", "two", "three"]) {
+            ok(e.set_input(1, row, 1, text));
+        }
+        e.recalculate();
+        let of = "'It''s a list'!";
+        for formula in [
+            format!("OFFSET({of}$A$1,0,0,COUNTA({of}$A:$A),1)"),
+            format!("INDIRECT(\"{of}A1:A3\")"),
+        ] {
+            let r = rule(ValidKind::List, CellOp::Between, &formula, "");
+            e.put_validations(0, Some(Arc::new(Validations::default().with(r))));
+            let items: Vec<String> = e.list_items(0, 1, 1).into_iter().map(|i| i.shown).collect();
+            assert_eq!(items, ["one", "two", "three"], "{formula}");
         }
     }
 

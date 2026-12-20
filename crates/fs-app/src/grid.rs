@@ -120,6 +120,8 @@ pub struct Grid {
     pub filter_menu: Signal<Option<FilterChoice>>,
     /// The open list of a cell.
     pub valid_list: Signal<Option<crate::valid::ListChoice>>,
+    /// A box for several lines has the keyboard: Enter is a new line there.
+    pub in_message: Signal<bool>,
     /// The message beside the active cell.
     pub prompt: Signal<Option<crate::valid::Prompt>>,
     /// Adds up a big selection for the status bar, slice by slice.
@@ -425,6 +427,7 @@ impl Grid {
             dialog: signal(None),
             filter_menu: signal(None),
             valid_list: signal(None),
+            in_message: signal(false),
             prompt: signal(None),
             totals: stored(None),
             all_keys: signal(false),
@@ -948,11 +951,7 @@ impl Grid {
             }
             let mut dialog = alert_dialog().title(title).action("ok", "OK");
             if let Alert::MergeLosesValues(kind) = alert {
-                let answer = dialog
-                    .cancel("cancel", "Cancel")
-                    .close_on_escape(true)
-                    .show()
-                    .await;
+                let answer = dialog.cancel("cancel", "Cancel").show().await;
                 match answer {
                     Ok(r) if r.action.as_deref() == Some("ok") => {
                         self.send(Input::Format(FormatAction::MergeConfirmed(kind)));
@@ -969,7 +968,6 @@ impl Grid {
                     .description(body)
                     .destructive("delete", "Delete")
                     .cancel("cancel", "Cancel")
-                    .close_on_escape(true)
                     .show()
                     .await;
                 match answer {
@@ -994,7 +992,6 @@ impl Grid {
                     .action("only", "Continue with the current selection")
                     .action("expand", "Expand the selection")
                     .cancel("cancel", "Cancel")
-                    .close_on_escape(true)
                     .show()
                     .await;
                 let range = match answer {
@@ -1034,11 +1031,7 @@ impl Grid {
             dialog = dialog.action(*name, *name);
         }
         let (other, otherwise) = ask.otherwise;
-        let answer = dialog
-            .cancel(other, other)
-            .close_on_escape(true)
-            .show()
-            .await;
+        let answer = dialog.cancel(other, other).show().await;
         let chosen = match answer {
             Ok(r) => ask
                 .answers

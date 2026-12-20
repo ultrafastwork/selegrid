@@ -1258,19 +1258,29 @@ impl Engine for IronCalcEngine {
     fn set_input(&mut self, sheet: u32, row: u32, col: u32, input: &str) -> Result<(), CalcError> {
         let (row, col) = coords(row, col)?;
         let old_style = self.input_style(sheet, row, col);
+        // IronCalc keeps a typed time as text.
+        let time = self.time_input(sheet, row, col, input);
+        let text = time.map_or_else(|| input.to_owned(), |(value, _)| value.to_string());
         let result = self
             .model
-            .set_user_input(sheet, row, col, input.to_owned())
+            .set_user_input(sheet, row, col, text)
             .map_err(CalcError);
         // Even refused input may have left styles behind.
         self.sync_input_style(sheet, row, col, old_style);
         result?;
+        if let Some((_, Some(format))) = time {
+            self.give_number_format(sheet, row, col, format);
+        }
         self.set_edited(sheet, row, col, true);
         Ok(())
     }
 
     fn content(&self, sheet: u32, row: u32, col: u32) -> Result<String, CalcError> {
         let (row, col) = coords(row, col)?;
+        // Dates and times in full, whatever the format leaves out.
+        if let Some(text) = self.moment_content(sheet, row, col) {
+            return Ok(text);
+        }
         self.model
             .get_localized_cell_content(sheet, row, col)
             .map_err(CalcError)

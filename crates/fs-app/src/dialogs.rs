@@ -63,7 +63,13 @@ pub fn window_with(
     close: impl Fn() + Copy + 'static,
     body: impl IntoElement,
 ) -> impl IntoElement {
-    bind_ok(grid, ok.clone());
+    grid.in_message.set(false);
+    let on_enter = ok.clone();
+    effect(move || {
+        if !grid.in_message.get() {
+            bind_ok(grid, on_enter.clone());
+        }
+    });
     let ok_button = element_ref();
     let focusing = stored(None::<Spawned<()>>);
     if focus_ok {

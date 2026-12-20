@@ -726,43 +726,108 @@ pub fn typed_number(text: &str) -> Option<f64> {
     {
         return Some(if negative { -n * scale } else { n * scale });
     }
-    if let Some(time) = typed_time(text) {
+    if let Some((time, _)) = typed_moment(text) {
         return Some(time);
     }
-    if let Some(date) = typed_date(text) {
-        return Some(date as f64);
-    }
-    text.match_indices(' ')
-        .find_map(|(at, _)| Some(typed_date(&text[..at])? as f64 + typed_time(text[at..].trim())?))
+    typed_date(text).map(|date| date as f64)
 }
 
-/// A time as a share of the day.
-fn typed_time(text: &str) -> Option<f64> {
+/// The number a typed time, or a date with a time, stands for, and the
+/// format Excel gives a General cell for it.
+pub(crate) fn typed_moment(text: &str) -> Option<(f64, &'static str)> {
+    let text = text.trim();
+    typed_time(text).or_else(|| {
+        text.match_indices(' ').find_map(|(at, _)| {
+            let (a, b) = (&text[..at], text[at..].trim());
+            let (date, time) = match (typed_date(a), typed_date(b)) {
+                (Some(date), _) => (date, typed_time(b)?.0),
+                (_, Some(date)) => (date, typed_time(a)?.0),
+                _ => return None,
+            };
+            Some((date as f64 + time, "m/d/yyyy h:mm"))
+        })
+    })
+}
+
+/// A time as a share of the day: `9:30`, `9:30:15`, `25:30`, `9 PM`.
+fn typed_time(text: &str) -> Option<(f64, &'static str)> {
     let lower = text.to_lowercase();
-    let (body, half) = match (lower.strip_suffix("am"), lower.strip_suffix("pm")) {
-        (Some(body), _) => (body.trim_end(), Some(0.0)),
-        (_, Some(body)) => (body.trim_end(), Some(12.0)),
+    let half = |ends: [&str; 2]| ends.iter().find_map(|e| lower.strip_suffix(e));
+    let (body, half) = match (half([" am", " a"]), half([" pm", " p"])) {
+        (Some(body), _) => (body.trim_end(), Some(0)),
+        (_, Some(body)) => (body.trim_end(), Some(12)),
         _ => (lower.as_str(), None),
     };
+    // `9:` is nine o'clock.
+    let body = body.strip_suffix(':').map_or(body, |h| {
+        if h.contains(':') || half.is_some() {
+            body
+        } else {
+            h
+        }
+    });
+    let clock = text.contains(':') || half.is_some();
     let parts = body
         .split(':')
-        .map(|p| p.parse::<u32>().ok().map(f64::from))
-        .collect::<Option<Vec<f64>>>()?;
+        .map(|p| {
+            let digits = (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| p.parse::<u32>().ok()).flatten()
+        })
+        .collect::<Option<Vec<u32>>>()?;
     let (hours, minutes, seconds) = match parts.as_slice() {
-        [h] if half.is_some() => (*h, 0.0, 0.0),
-        [h, m] => (*h, *m, 0.0),
+        _ if !clock => return None,
+        [h] => (*h, 0, 0),
+        [h, m] => (*h, *m, 0),
         [h, m, s] => (*h, *m, *s),
         _ => return None,
     };
     let hours = match half {
-        Some(half) if (1.0..=12.0).contains(&hours) => hours % 12.0 + half,
-        None if hours < 24.0 => hours,
-        _ => return None,
+        Some(half) if (1..=12).contains(&hours) => hours % 12 + half,
+        Some(_) => return None,
+        None => hours,
     };
-    (minutes < 60.0 && seconds < 60.0)
-        .then_some((hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0)
+    let long = parts.len() == 3;
+    // Excel takes `9:75`, but shows it as a plain number.
+    let format = match half {
+        _ if minutes > 59 || seconds > 59 => "General",
+        Some(_) if long => "h:mm:ss AM/PM",
+        Some(_) => "h:mm AM/PM",
+        None if hours > 23 => "[h]:mm:ss",
+        None if long => "h:mm:ss",
+        None => "h:mm",
+    };
+    let seconds = f64::from(hours) * 3600.0 + f64::from(minutes) * 60.0 + f64::from(seconds);
+    Some((seconds / 86_400.0, format))
 }
 
+/// A date or time as the formula bar shows it: `3/15/2024`, `9:30:00 AM`,
+/// or both.
+pub(crate) fn moment_text(value: f64) -> Option<String> {
+    if !(0.0..2_958_466.0).contains(&value) {
+        return None;
+    }
+    let seconds = (value * 86_400.0).round();
+    let (day, second) = ((seconds / 86_400.0).floor(), seconds % 86_400.0);
+    let (day, second) = (day as i64, second as u32);
+    let hour = second / 3600;
+    let time = format!(
+        "{}:{:02}:{:02} {}",
+        (hour + 11) % 12 + 1,
+        second / 60 % 60,
+        second % 60,
+        if hour < 12 { "AM" } else { "PM" }
+    );
+    if day == 0 {
+        return Some(time);
+    }
+    let (year, month, date) = serial_to_date(day);
+    let date = format!("{month}/{date}/{year}");
+    Some(if second == 0 {
+        date
+    } else {
+        format!("{date} {time}")
+    })
+}
 fn typed_date(text: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -798,7 +863,10 @@ fn typed_date(text: &str) -> Option<i64> {
         return None;
     }
     let serial = date_to_serial(year, month, day);
-    (serial_to_date(serial) == (year, month, day)).then_some(serial)
+    // Excel's 1900 has a 29 February: the days before it are one less.
+    [serial, serial - 1]
+        .into_iter()
+        .find(|&s| s > 0 && serial_to_date(s) == (year, month, day))
 }
 
 /// Rows in a row, as (first, last).
@@ -1350,6 +1418,12 @@ mod tests {
             ("2024-03-15", 45366.0),
             ("15-Mar-24", 45366.0),
             ("March 15, 2024", 45366.0),
+            ("9:30", 9.5 / 24.0),
+            ("9:30:15 PM", (21.5 * 3600.0 + 15.0) / 86_400.0),
+            ("12 am", 0.0),
+            ("25:30", 25.5 / 24.0),
+            ("3/15/2024 18:00", 45366.75),
+            ("6 PM 3/15/2024", 45366.75),
         ] {
             let got = typed_number(text);
             assert!(
@@ -1357,9 +1431,51 @@ mod tests {
                 "{text}: {got:?}"
             );
         }
-        for text in ["", "abc", "2/30/2024", "1-2", "inf", "13/1/2024"] {
+        for text in [
+            "",
+            "abc",
+            "2/30/2024",
+            "1-2",
+            "inf",
+            "13/1/2024",
+            "13 PM",
+            "9:30PM",
+            "10000:00",
+            "-9:30",
+        ] {
             assert_eq!(typed_number(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn typed_times_are_times() {
+        let mut e = IronCalcEngine::new_empty().unwrap_or_else(|e| panic!("{e}"));
+        // What Excel shows in the cell and in the formula bar (asked by
+        // script; the bar from its window).
+        for (row, (text, shown, bar)) in (1..).zip([
+            ("9:30", "9:30", "9:30:00 AM"),
+            ("9:30:15", "9:30:15", "9:30:15 AM"),
+            ("9:30 PM", "9:30 PM", "9:30:00 PM"),
+            ("12 am", "12:00 AM", "12:00:00 AM"),
+            ("25:30", "25:30:00", "1/1/1900 1:30:00 AM"),
+            ("1/5/2024 14:00", "1/5/2024 14:00", "1/5/2024 2:00:00 PM"),
+            ("9:30PM", "9:30PM", "9:30PM"),
+            ("'9:30", "9:30", "'9:30"),
+        ]) {
+            for text in [text, bar] {
+                assert_eq!(e.set_input(0, row, 1, text), Ok(()));
+                assert_eq!(e.display_value(0, row, 1).as_deref(), Ok(shown), "{text}");
+                assert_eq!(e.content(0, row, 1).as_deref(), Ok(bar), "{text}");
+            }
+        }
+        // A cell with a format keeps it; one for dates takes a time's.
+        assert_eq!(e.set_input(0, 1, 2, "5%"), Ok(()));
+        assert_eq!(e.set_input(0, 1, 2, "12:00"), Ok(()));
+        assert_eq!(e.display_value(0, 1, 2).as_deref(), Ok("50%"));
+        assert_eq!(e.set_input(0, 2, 2, "1/5/2024"), Ok(()));
+        assert_eq!(e.content(0, 2, 2).as_deref(), Ok("1/5/2024"));
+        assert_eq!(e.set_input(0, 2, 2, "9:30"), Ok(()));
+        assert_eq!(e.display_value(0, 2, 2).as_deref(), Ok("9:30"));
     }
 
     fn engine(values: &[&str]) -> IronCalcEngine {

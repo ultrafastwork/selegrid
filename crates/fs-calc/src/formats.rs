@@ -150,6 +150,62 @@ impl IronCalcEngine {
         }
     }
 
+    /// The number format of a cell, as its code.
+    fn number_format_of(&self, sheet: u32, row: i32, col: i32) -> String {
+        let styles = &self.model.workbook.styles;
+        let index = self.input_style(sheet, row, col);
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| styles.cell_xfs.get(i))
+            .map(|x| ironcalc::base::number_format::get_num_fmt(x.num_fmt_id, &styles.num_fmts))
+            .unwrap_or_default()
+    }
+
+    /// The number a typed time stands for in the cell, with the format the
+    /// cell gets for it, as Excel decides it: only a General cell takes it,
+    /// and one that shows only dates when a time alone is typed.
+    pub(crate) fn time_input(
+        &self,
+        sheet: u32,
+        row: i32,
+        col: i32,
+        input: &str,
+    ) -> Option<(f64, Option<&'static str>)> {
+        let (value, format) = crate::filter::typed_moment(input)?;
+        let now = self.number_format_of(sheet, row, col).to_lowercase();
+        if now == "@" {
+            return None;
+        }
+        let takes =
+            now == "general" || (value < 1.0 && is_date_format(&now) && !now.contains(['h', 's']));
+        Some((value, (takes && format != "General").then_some(format)))
+    }
+
+    /// Gives a cell just typed in a number format.
+    pub(crate) fn give_number_format(&mut self, sheet: u32, row: i32, col: i32, code: &str) {
+        let index = self.input_style(sheet, row, col);
+        let styled = self.styles.with_number_format(to_u32(index), code, false);
+        self.mirror_new_styles();
+        if let Ok(ws) = self.model.workbook.worksheet_mut(sheet)
+            && let Some(cell) = ws.sheet_data.cell_mut(row, col)
+        {
+            cell.set_style(i32::try_from(styled).unwrap_or(0));
+        }
+    }
+
+    /// The date or time a number cell holds, in full, when its format shows
+    /// dates or times.
+    pub(crate) fn moment_content(&self, sheet: u32, row: i32, col: i32) -> Option<String> {
+        use ironcalc::base::types::Cell;
+        let ws = self.model.workbook.worksheet(sheet).ok()?;
+        let value = match ws.cell(row, col).as_deref() {
+            Some(Cell::NumberCell { v, .. }) => *v,
+            _ => return None,
+        };
+        is_date_format(&self.number_format_of(sheet, row, col))
+            .then(|| crate::filter::moment_text(value))?
+    }
+
     /// The format IronCalc starts from when the user types into a cell.
     pub(crate) fn input_style(&self, sheet: u32, row: i32, col: i32) -> i32 {
         self.model

@@ -41,13 +41,18 @@ fn typed(
         .on_change(move |t: &str| draft.update(|d| t.clone_into(set(d))))
 }
 
-/// A box for a message of several lines.
+/// A box for a message of several lines. Enter starts a line there.
 fn message(
+    grid: Grid,
     draft: Signal<ValidDraft>,
     get: fn(&ValidDraft) -> &String,
     set: fn(&mut ValidDraft) -> &mut String,
 ) -> impl IntoElement {
+    let keys = element_ref();
+    keys.on_focus_in(move || grid.in_message.set(true));
+    keys.on_focus_out(move || grid.in_message.set(false));
     typed(draft, get, set)
+        .element_ref(&keys)
         .multiline(true)
         .h(px(84.0))
         .py(px(3.0))
@@ -91,7 +96,7 @@ pub fn validation_window(grid: Grid, start: ValidDraft) -> impl IntoElement {
     let shown = dynamic(move || {
         vec![match page.get() {
             0 => settings(grid, draft, first.replace(false)).into_element(),
-            1 => prompt_page(draft).into_element(),
+            1 => prompt_page(grid, draft).into_element(),
             _ => alert_page(grid, draft).into_element(),
         }]
     });
@@ -211,7 +216,7 @@ fn settings(grid: Grid, draft: Signal<ValidDraft>, opening: bool) -> View {
         ))
 }
 
-fn prompt_page(draft: Signal<ValidDraft>) -> View {
+fn prompt_page(grid: Grid, draft: Signal<ValidDraft>) -> View {
     view()
         .flex_col()
         .gap_2()
@@ -226,6 +231,7 @@ fn prompt_page(draft: Signal<ValidDraft>) -> View {
             |d| &mut d.rule.prompt_title,
         )))
         .child(row("Input message:").items_start().child(message(
+            grid,
             draft,
             |d| &d.rule.prompt,
             |d| &mut d.rule.prompt,
@@ -260,6 +266,7 @@ fn alert_page(grid: Grid, draft: Signal<ValidDraft>) -> View {
             |d| &mut d.rule.error_title,
         )))
         .child(row("Error message:").items_start().child(message(
+            grid,
             draft,
             |d| &d.rule.error,
             |d| &mut d.rule.error,

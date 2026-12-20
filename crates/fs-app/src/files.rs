@@ -149,7 +149,6 @@ impl Files {
             .action("open", "Open")
             .destructive("discard", "Delete It")
             .cancel("later", "Not Now")
-            .close_on_escape(true)
             .show()
             .await;
         match answer.ok().and_then(|a| a.action).as_deref() {
@@ -282,7 +281,6 @@ impl Files {
             .action("save", "Save")
             .destructive("discard", "Don't Save")
             .cancel("cancel", "Cancel")
-            .close_on_escape(true)
             .show()
             .await;
         match answer.ok().and_then(|a| a.action).as_deref() {
@@ -391,7 +389,6 @@ impl Files {
             .description(body)
             .action("save", "Save Anyway")
             .cancel("cancel", "Cancel")
-            .close_on_escape(true)
             .show()
             .await;
         matches!(answer.ok().and_then(|a| a.action).as_deref(), Some("save"))
