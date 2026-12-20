@@ -191,12 +191,15 @@ impl CellSource for SheetCells<'_> {
         if is_numeric_text(text) {
             // Numbers are summed from each character's cached width: their
             // digits are all as wide (tabular), and scrolling shows new
-            // numbers every frame, too many to measure each.
+            // numbers every frame, too many to measure each. NSH rounds a
+            // width up to a whole point, so a run of each is measured.
+            const RUN: usize = 16;
+            let one = |font: &str, c: &str| measure(font, &c.repeat(RUN)) / RUN as f64;
             return text
                 .chars()
                 .map(|c| {
                     let mut buf = [0u8; 4];
-                    self.widths.width(font, c.encode_utf8(&mut buf), measure)
+                    self.widths.width(font, c.encode_utf8(&mut buf), one)
                 })
                 .sum();
         }
@@ -2038,6 +2041,15 @@ mod tests {
         m.press(edge, 10.0, NONE, 2);
         m.release(edge, 10.0);
         assert_eq!(m.layout.cols.size(5), 64.0);
+    }
+
+    #[test]
+    fn digits_are_measured_finer_than_whole_points() {
+        let mut m = model(&[(1, 1, "1194")]);
+        // As NSH does: rounded up to a whole point.
+        m.measure = |_, t| (t.chars().count() as f64 * 7.41).ceil();
+        // 4 digits of 7.4375 + padding 6 + gridline 1, not 4 of 8.
+        assert_eq!(m.fit_width(1), Some(37.0));
     }
 
     #[test]
