@@ -334,7 +334,10 @@ Checked on screen by Claude (computer use, 2026-12-20, dev-release build, dark a
 
 ## M8 — Data tools
 
-Claude saw sort and filter work on 2026-12-20 (listed in `progress.md`). Left for a person:
+Checked on screen by Claude (computer use, 2026-12-20, dev-release build): sort and filter in dark mode, conditional
+formatting and validation in both modes (listed in `progress.md`). Left for a person:
 
 - [ ] Filter a sheet of yours you know well and compare the list, the rows and the status bar's count with Excel.
 - [ ] Light mode: the filter buttons, the list and the Sort window are easy to read.
+- [ ] Sort or filter your biggest sheet: the window goes on drawing, and what you type meanwhile comes in afterwards.
+- [ ] Scroll a sheet with color scales or data bars: it looks as smooth as one without.

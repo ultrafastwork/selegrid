@@ -3,8 +3,8 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M8 — Data tools: in progress. Order: sort (done), filter (done), conditional formatting, validation; each piece is
-committed when it works. M7 is done; its lines that need a person are unticked in `onscreen-checks.md`.
+M8 — Data tools is done (2026-12-20); waiting for the owner. The lines that need a person are unticked in
+`onscreen-checks.md`.
 
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
@@ -36,6 +36,23 @@ committed when it works. M7 is done; its lines that need a person are unticked i
 - **Filter speed**: 1,000,000 rows filter in 0.2 to 1.5 s on the worker. Measuring found and fixed: 124 ms frames over
   long hidden runs (now 0.6 ms), 243 s to copy 50,000 separate rows (now 0.04 s), deleting the rows that show taking
   minutes (one pass now, 2.5 s on the worker), 16 s to list a million different texts (now 2.5 s).
+- **Conditional formatting (done)**: Home > Conditional Formatting (Alt, H, L): Highlight Cells Rules, Top/Bottom Rules, Data
+  Bars, Color Scales, New Rule, Clear Rules and Manage Rules (edit, reorder, delete, Stop If True). Rules follow inserts,
+  deletes, sorts, copies and the format painter. `fs-calc/src/rules.rs`, `cond.rs`, `cond_eval.rs`, `fs-app/src/rules.rs`,
+  `rule_windows.rs`. Icon sets and other rules we can't edit stay in the file.
+- **Data validation (done)**: Data > Data Validation (Alt, A, V, V) with Settings, Input Message, Error Alert and Clear All;
+  every kind Excel has; the list's button and Alt+Down; the message under the cell; Stop, Warning and Information alerts;
+  Paste Special > Validation. `fs-calc/src/valid.rs`, `valid_eval.rs`, `fs-app/src/valid.rs`, `valid_windows.rs`.
+- **Compared with Excel**: `scripts/excel-cond.ps1` (31 rules, 153 cells) and `scripts/excel-valid.ps1` (57 cells of every kind,
+  and copies of 13 real workbooks, 8 validated cells among them): same rules after saving, every cell judged alike.
+  No real workbook has conditional formats or tables, so those were compared on files made by Excel.
+- **On screen (Claude, 2026-12-20)**: conditional formatting in both modes, validation in both modes, Top 10 filter.
+  **Fixed**: a typed time (`9:30`) was stored as text, so time rules refused every time (IronCalc only reads dates); the
+  formula bar shows dates and times in full; a list from `OFFSET` or `INDIRECT` was read from the wrong sheet, and slowly;
+  a click outside a question answered Cancel and threw the typed entry away (also in the older questions: save, delete
+  sheet); Enter in a message box pressed OK; a long list didn't scroll to its chosen item; Paste Special > Formats with
+  Transpose didn't turn the formats.
+
 ## M7 — Ribbon and menus (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
 - **The ribbon** (`fs-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own
@@ -374,6 +391,17 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M8) Icon sets are kept in the file but not drawn or made here. A rule whose limit is a formula for a scale or bar isn't
+  drawn either.
+- (M8) Filter by Color and Sort by Color look at the cells' own colors, not those a conditional format gives.
+- (M8) Conditional looks aren't copied to other programs (they get the cells' own formats).
+- (M8) A rule's format has fixed choices (fill, text, border, bold, italic, underline, strikethrough), not Excel's whole
+  Format Cells window; Excel's rule with a text from a cell becomes a formula rule when edited.
+- (M8) In a file just opened, rules with formulas show after a short calculation on the worker.
+- (M8) Validation: no Circle Invalid Data; no typing to search in the list; Ctrl+Enter over several cells checks only the
+  active one, as it is typed; Excel's "disable all prompts" flag is kept but not obeyed.
+- (M8) Times typed with tenths (`1:30.5`) stay text.
+- (M8) A list read by a formula over whole columns ignores cells below the last used one.
 - (M8) A table's own filter can't be changed or added here: it stays in the file, and Filter on a table says so.
 - (M8) The filter list is used with the mouse: only its search box, Enter and Escape answer the keyboard.
 - (M8) Formatting a whole column of a filtered sheet also formats the blank cells of hidden rows (Excel leaves them).
@@ -616,9 +644,22 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | 100,000 rows, every other one filtered out (sheet of 1,000,000): filter, worker / longest on the UI thread / frame | 1.4 s / 22 ms / 0.6 ms |
 | 2026-12-20 | Same: copy / clear / bold 50,000 separate rows, longest on the UI thread | 42 / 63 / 53 ms |
 | 2026-12-20 | Same: delete 1,000 separate rows / undo (worker) | 2.5 s / 1.8 s |
+| 2026-12-20 | M8 cold start to first frame, dev-release (target < 500 ms), 8 runs, on battery | median 222 ms (215–273) |
+| 2026-12-20 | M8 scroll 1,000,000 × 10, dev-release, on battery: frame gap mean / grid code mean, p95 (target < 16 ms) | wheel 16.8 / 1.07, 1.47; fast 16.7 / 2.70, 3.98; jumps 16.7 / 1.58, 3.11 ms |
+| 2026-12-20 | Same with conditional formats on every column (`--bench-rules`) | wheel 16.8 / 1.14, 2.06; fast 16.7 / 3.62, 4.84; jumps 16.7 / 2.10, 4.02 ms |
+| 2026-12-20 | Same with formats on every cell as well, 3 runs | wheel 16.8 / 1.24, 2.25; fast 16.7 / 3.71, 4.91; jumps 16.8 / 2.45, 4.68 ms |
+| 2026-12-20 | Sort 1,000,000 rows × 10 in the grid: longest on the UI thread / worker; its undo | 0.10 s (0.33 s right after an edit) / 1.2–2.6 s; 1 ms / 0.7–1.6 s |
+| 2026-12-20 | Filter 1,000,000 rows / the list of a column of 1,000,000 different values | 0.2–1.5 s / 2.1–2.4 s on the worker, UI thread ≤ 24 ms |
+| 2026-12-20 | Conditional formats over 1,000,000 × 10: top 10 / duplicates / scale / bar, first time | 41 / 71 / 42 / 42 ms |
+| 2026-12-20 | M8 typing with 10,000 dependents (target < 100 ms) | median 2.3 ms (2.1–3.5) |
 
 ## Decisions made without the owner
 
+- (M8) A check that has to calculate runs on the worker when calculating takes 30 ms or more; input waits, and if the entry is
+  refused, what was typed after it is dropped.
+- (M8) "No" to "extend Data Validation to these cells?" opens an empty window.
+- (M8) A click outside a question leaves it open, as in Excel; Escape is Cancel.
+- (M8) A typed time gets Excel's format only in a General cell, or in one that shows only a date.
 - (M7) We draw the title bar (Save, Undo, Redo and the name), as Excel does; Windows draws the window buttons.
 - (M7) A small piece of unsafe code (`alt_key.rs`) for Alt and menu letters, the only one in the workspace.
 - (M7) One row of buttons per tab, close to Excel's Simplified Ribbon, with the classic ribbon's group names.
@@ -740,9 +781,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M7.
-2. Apply the owner's notes from the on-screen checks (M7 section first, then the older unticked lines).
-3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, see whether its key hook still
-   takes keys from open menus (`Grid::show_menu` works around it) and still escapes `&` in menu labels (`alt_key.rs`).
-4. M8 (data tools) from `.agents/plans/roadmap.md`: its commands open the Data tab, conditional formatting goes to
-   Home, Styles.
+1. Wait for the owner after M8.
+2. Apply the owner's notes from the on-screen checks (M8 section first, then the older unticked lines).
+3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
+   (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
+4. M9 (images) from `.agents/plans/roadmap.md`.

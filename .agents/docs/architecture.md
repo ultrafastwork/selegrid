@@ -231,6 +231,17 @@ As built in M1:
 - **Windows of our own** (`fs-app/src/dialogs.rs`): NSH's system dialogs hold only text and buttons on Windows, so the
   Sort window and those after it are `modal()` roots drawn in the app's window. `GridModel::dialog` opens them, their
   OK sends a `DataAction` through the input queue (`fs-app/src/data.rs`).
+- **Conditional formats**: the engine owns each sheet's rules (`rules.rs`, read from and written to the file, Excel's
+  extended bars included) and works out looks for the cells on screen only (`cond_eval.rs`): what a rule needs over its whole
+  range (top 10, duplicates, a scale's ends) is computed once and kept until the values change. Drawing has a time limit per
+  frame; what doesn't fit comes in the next ones (`Grid::go_on_with_rules`), so rules can't cost the 60 fps.
+- **Formulas in rules** (conditional formats and validation) are run by IronCalc as a temporary conditional format of its own
+  (`formula_holds`), the only way to evaluate one without writing a cell. It answers yes or no; the cells a list formula
+  comes to are asked for bit by bit (`valid_eval.rs`, `worked_out`).
+- **Validation** (`valid.rs`, `valid_eval.rs`): the rules belong to the engine, the checks answer as Excel's
+  `Validation.Value` does. `GridModel::takes_entry` (`fs-app/src/valid.rs`) asks before an entry is made: here when the answer
+  is cheap, else on the worker while input waits. The list and the message are drawn by `valid_windows.rs`.
+- **Typed times** (`filter.rs`, `typed_moment`) become numbers in our `set_input`, before IronCalc sees them.
 
 ## Commands and undo
 

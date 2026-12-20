@@ -349,8 +349,21 @@ impl GridModel {
                 self.message = Some("Formats paste at most 1,000,000 cells.".to_owned());
                 return;
             };
-            if let Formatting::Paste { conds, .. } = &mut formatting {
+            if let Formatting::Paste {
+                rows,
+                cols,
+                styles,
+                conds,
+            } = &mut formatting
+            {
                 *conds = Some(copy.block.conds(special.transpose));
+                if special.transpose {
+                    let wide = (*cols).max(1) as usize;
+                    *styles = (0..wide)
+                        .flat_map(|c| styles.iter().skip(c).step_by(wide).copied())
+                        .collect();
+                    std::mem::swap(rows, cols);
+                }
             }
             self.run(Box::new(FormatCells::new(
                 self.sheet,
@@ -623,6 +636,26 @@ mod tests {
     fn select(m: &mut GridModel, a: (u32, u32), b: (u32, u32)) {
         m.selection.select_cell(c(a.0, a.1));
         m.selection.extend_to(c(b.0, b.1));
+    }
+
+    #[test]
+    fn formats_paste_transposed() {
+        let mut m = model(&[(1, 1, "1"), (1, 2, "50%"), (1, 3, "$3")]);
+        select(&mut m, (1, 1), (1, 3));
+        m.input(Input::Copy { cut: false });
+        select(&mut m, (3, 1), (3, 1));
+        m.paste_ours(PasteSpecial {
+            what: PasteKind::Formats,
+            transpose: true,
+            ..PasteSpecial::default()
+        });
+        settle(&mut m);
+        let style = |row, col| m.workbook.engine().style_index(0, row, col);
+        for i in 1..=3 {
+            assert_eq!(style(2 + i, 1), style(1, i), "cell {i}");
+        }
+        assert_ne!(style(4, 1), style(3, 1));
+        assert_eq!(style(3, 2), 0, "only down");
     }
 
     #[test]

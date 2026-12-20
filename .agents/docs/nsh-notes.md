@@ -269,7 +269,14 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **A key press on a button has no place** (`PressEvent::clicks == 0`, position 0,0): measure the element first
   (`Grid::show_menu_by`).
 - **The Escape that closes a native menu can also reach the window behind it**: `Grid::menu_took_key`.
-- **`alert_dialog`**: the last `.action(..)` is the default button (Enter), whatever comes first on screen.
+- **`alert_dialog`**: the last `.action(..)` is the default button (Enter), whatever comes first on screen. With a `.cancel(..)`
+  button, Escape presses it without `close_on_escape`; setting that one also lets a click outside cancel (they are one switch).
+- **A window opened by a key hears that same key.** What a key opens or sends goes out in the next frame
+  (`close_dialog_then`, `close_list_then`).
+- **A binding can't tell a text box of several lines from one of one line.** `Grid::in_message` lifts the Enter binding while such a
+  box has the keyboard (`on_focus_in` / `on_focus_out` of its ref; an `effect` owns what it binds and drops it when it reruns).
+- **`Percentage` is a fraction**: `Percentage(0.5)` is 50%, also for `scroll_to_index`'s position.
+- **A `stored` value goes with its owner**: read it before closing the window that made it. The memo is called `computed`.
 
 ## Background work and reporting to the UI
 

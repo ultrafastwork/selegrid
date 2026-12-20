@@ -1166,6 +1166,11 @@ mod tests {
         println!("extent {extent:?}: {:?}", t.elapsed());
         let filter = |a| Input::Data(DataAction::Filter(a));
         let undo = || Input::Key(GridKey::Undo, Mods::default());
+        for descending in [true, false] {
+            let what = format!("sort by column A, descending {descending}");
+            step(&mut m, &what, Input::Data(DataAction::Sort { descending }));
+            step(&mut m, "undo the sort", undo());
+        }
         step(&mut m, "filter buttons on", filter(FilterAction::Toggle));
         for col in 1..=4 {
             step(

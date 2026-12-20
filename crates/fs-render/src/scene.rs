@@ -1989,6 +1989,31 @@ mod tests {
     }
 
     #[test]
+    fn the_list_button_is_drawn_under_the_headers() {
+        let mut cells = Cells::new(&[]);
+        let button = Rect::new(100.0, 40.0, 17.0, 17.0);
+        let sel = SelectionView {
+            active: (1, 1),
+            list_button: Some(button),
+            ..SelectionView::default()
+        };
+        let with = build(&layout(), &vp(), &mut cells, &sel, None).items;
+        let plain = SelectionView {
+            list_button: None,
+            ..sel
+        };
+        let without = build(&layout(), &vp(), &mut cells, &plain, None).items;
+        assert!(with.len() > without.len());
+        let face = with
+            .iter()
+            .position(|i| matches!(i, Item::Fill { rect, .. } if rect.x >= 99.0 && rect.w <= 17.5 && rect.y >= 39.0 && rect.h <= 17.5));
+        let header = with
+            .iter()
+            .position(|i| matches!(i, Item::Text { text, .. } if text == "A"));
+        assert!(face.is_some() && face < header, "{face:?} {header:?}");
+    }
+
+    #[test]
     fn selected_headers_are_highlighted() {
         let mut cells = Cells::new(&[]);
         let sel = SelectionView {

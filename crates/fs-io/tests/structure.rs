@@ -7,7 +7,7 @@
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use fs_calc::{Axis, Engine, LineShift, SheetColor};
+use fs_calc::{Axis, CellArea, Engine, LineShift, SheetColor, SortKey, SortOn};
 use fs_io::{FileFormat, Opened};
 use rust_xlsxwriter::{Chart, ChartType, Color, DataValidation, Image, Note, Table, Workbook};
 
@@ -209,6 +209,44 @@ fn inserted_rows_move_what_the_file_keeps() {
         again.engine.sheet_color(1),
         Some(SheetColor::Rgb("#0070C0".to_owned()))
     );
+}
+
+#[test]
+fn sorted_rows_take_their_notes() {
+    let dir = out_dir();
+    let original = dir.join("m8-sort-original.xlsx");
+    ok(std::fs::write(&original, workbook()));
+    let mut opened = open(&original);
+    let area = CellArea {
+        top: 2,
+        left: 1,
+        bottom: 6,
+        right: 2,
+    };
+    let key = SortKey {
+        col: 1,
+        descending: true,
+        on: SortOn::Values,
+    };
+    let order = ok(opened.engine.sort_order(0, area, &[key], false));
+    ok(opened.engine.reorder_rows(0, area, &order));
+    let saved = dir.join("m8-sorted.xlsx");
+    save(&mut opened, &saved);
+
+    // "item 2" and its note went from row 3 to row 5; the rest stayed.
+    let mut p = Package::read(&saved);
+    p.check_links();
+    let notes = p.text("xl/comments1.xml");
+    assert!(notes.contains(r#"ref="B5""#), "{notes}");
+    let vml = p.text("xl/drawings/vmlDrawing1.vml");
+    assert!(vml.contains("<x:Row>4</x:Row>"), "{vml}");
+    let data = p.text("xl/worksheets/sheet1.xml");
+    assert!(data.contains(r#"sqref="C2:C6""#), "{data}");
+    let mut again = open(&saved);
+    again.engine.evaluate();
+    let shown = |row, col| again.engine.display_value(0, row, col);
+    assert_eq!(shown(5, 2), Ok("item 2".to_owned()));
+    assert_eq!(shown(7, 1), Ok("150".to_owned()));
 }
 
 #[test]
