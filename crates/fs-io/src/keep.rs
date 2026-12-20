@@ -14,21 +14,28 @@
 //! the app can warn before saving. Cell formats aren't IronCalc's to keep:
 //! fs-calc writes styles.xml and the theme itself.
 //!
-//! The kept elements are positional (cell ranges, anchors): saving moves
-//! them as the rows, columns and sheets moved since the file was opened
-//! ([Kept::adjusted], `shift.rs`).
+//! The kept elements are positional (cell ranges): saving moves them as the
+//! rows, columns and sheets moved since the file was opened
+//! ([Kept::adjusted], `shift.rs`). What lies over the cells (pictures,
+//! charts, shapes) goes to the engine, and its drawing parts are written
+//! again when it changed (`drawing.rs`).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{Cursor, Read, Write};
+use std::sync::Arc;
 
-use fs_calc::{Body, Package, RawPart, SheetChange, ZipOut};
+use fs_calc::drawing::{Media, NewImage};
+use fs_calc::{
+    Body, Drawings, Engine, IronCalcEngine, Package, RawPart, SheetChange, Sizes, ZipOut,
+};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
+use crate::drawing::{self, AsOpened};
 use crate::shift;
-use crate::source::Held;
+use crate::source::{Found, Held, Source};
 use crate::xml::{self, ContentTypes, MC_NS, REL_NS, Rel};
 
 /// The children of a worksheet in the order the file format requires
@@ -108,6 +115,16 @@ const OUTLINES: &str = "Grouped rows or columns (outlines)";
 const UNREADABLE: &str = "Parts of the file FastSpreadsheet couldn't read";
 const OBJECTS: &str = "Some embedded objects";
 
+const DRAWING_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
+const DRAWING_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
+
+/// The place of `<drawing>` in [`SHEET_ORDER`].
+fn drawing_order() -> usize {
+    let place = SHEET_ORDER.iter().position(|n| *n == "drawing");
+    place.unwrap_or(SHEET_ORDER.len())
+}
+
 /// One sheet's kept elements.
 #[derive(Debug, Clone, Default)]
 struct KeptSheet {
@@ -125,11 +142,62 @@ struct KeptSheet {
     rels: Vec<Rel>,
 }
 
+impl KeptSheet {
+    /// The relationship of its drawing.
+    fn drawing(&self) -> Option<&Rel> {
+        let (_, tag) = self.fragments.iter().find(|f| f.0 == drawing_order())?;
+        let used = drawing::used_ids(tag).ok()?;
+        self.rels.iter().find(|r| used.contains(&r.id))
+    }
+
+    fn drop_drawing(&mut self) {
+        let id = self.drawing().map(|r| r.id.clone());
+        self.rels.retain(|r| Some(&r.id) != id.as_ref());
+        self.fragments.retain(|f| f.0 != drawing_order());
+    }
+
+    /// Part `path` is its drawing: it had none.
+    fn add_drawing(&mut self, path: &str) {
+        let taken = |id: &String| self.rels.iter().any(|r| r.id == *id);
+        let mut ids = (1..).map(|n| format!("fs{n}"));
+        let id = ids.find(|id| !taken(id)).unwrap_or_default();
+        self.fragments.push((
+            drawing_order(),
+            format!("<drawing xmlns:r=\"{REL_NS}\" r:id=\"{id}\"/>"),
+        ));
+        self.rels.push(Rel {
+            id,
+            rel_type: DRAWING_REL.to_owned(),
+            target: format!("/{}", encode_target(path)),
+            external: false,
+        });
+    }
+}
+
+/// Where a part's bytes are.
+#[derive(Debug, Clone)]
+enum Bytes {
+    /// In the original file, copied from it when saving.
+    InFile,
+    Here(Arc<[u8]>),
+    /// An image inserted since the file was opened.
+    Image(Arc<NewImage>),
+}
+
+impl Bytes {
+    fn held(&self) -> Option<&[u8]> {
+        match self {
+            Bytes::InFile => None,
+            Bytes::Here(bytes) => Some(bytes),
+            Bytes::Image(image) => Some(&image.bytes),
+        }
+    }
+}
+
 /// A part copied as it was (a drawing, an image, a chart, its `.rels`).
 #[derive(Debug, Clone)]
 struct KeptPart {
-    /// `None`: copied from the original file when saving.
-    bytes: Option<Vec<u8>>,
+    bytes: Bytes,
     /// `None` for `.rels` parts, which have a default type.
     content_type: Option<String>,
 }
@@ -150,6 +218,12 @@ pub struct Kept {
     /// By part path: the sheets (their `sheetId`) whose elements lead to it;
     /// 0 for the workbook's.
     owners: BTreeMap<String, BTreeSet<u32>>,
+    /// By part path: the parts it points at.
+    leads_to: BTreeMap<String, Vec<String>>,
+    /// By `sheetId`: what the sheet's drawing part held, until the engine
+    /// has it, and then what the engine was given.
+    raws: BTreeMap<u32, (Arc<str>, Vec<drawing::Raw>)>,
+    drawings: BTreeMap<u32, AsOpened>,
     /// The features of the file that saving loses, in Excel's words, each
     /// once.
     pub lost: Vec<String>,
@@ -531,7 +605,8 @@ impl Kept {
                 continue;
             };
             match self.read_sheet(zip, &path) {
-                Ok(Some((sheet, targets))) => {
+                Ok(Some((mut sheet, targets))) => {
+                    self.read_drawing(zip, entry.sheet_id, &mut sheet);
                     for target in &targets {
                         self.owners
                             .entry(target.clone())
@@ -551,6 +626,40 @@ impl Kept {
         self.copy_parts(zip, &types, queue, parts_in_file);
         self.check_formatting(zip, &workbook_dir, &workbook_rels);
         Ok(())
+    }
+
+    /// What lies over the sheet's cells, for [`Kept::give_drawings`].
+    fn read_drawing<R: Read + std::io::Seek>(
+        &mut self,
+        zip: &mut ZipArchive<R>,
+        sheet_id: u32,
+        sheet: &mut KeptSheet,
+    ) {
+        let part = sheet
+            .drawing()
+            .filter(|r| !r.external)
+            .and_then(|r| xml::resolve(&sheet.source_dir, &r.target));
+        let Some(path) = part else {
+            return;
+        };
+        let raws = (|| {
+            let text = read_text(zip, &path).ok_or("it is missing or isn't text")?;
+            let rels = match read_text(zip, &xml::rels_path(&path)) {
+                Some(rels) => xml::rels(&rels)?,
+                None => Vec::new(),
+            };
+            drawing::parse(&text, &path, &rels)
+        })();
+        match raws {
+            Ok(raws) => {
+                self.raws.insert(sheet_id, (path.into(), raws));
+            }
+            Err(why) => {
+                log::warn!("could not read {path}: {why}");
+                sheet.drop_drawing();
+                self.lose(OBJECTS);
+            }
+        }
     }
 
     /// One sheet: its elements IronCalc drops and the parts they point at.
@@ -723,9 +832,9 @@ impl Kept {
                 continue;
             }
             let bytes = if parts_in_file {
-                zip.index_for_name(&path).map(|_| None)
+                zip.index_for_name(&path).map(|_| Bytes::InFile)
             } else {
-                read_bytes(zip, &path).map(Some)
+                read_bytes(zip, &path).map(|b| Bytes::Here(b.into()))
             };
             let (Some(bytes), Some(content_type)) = (bytes, types.of(&path)) else {
                 // A missing part: Excel would complain about it too.
@@ -761,7 +870,10 @@ impl Kept {
             self.parts.insert(
                 rels_path,
                 KeptPart {
-                    bytes: (!parts_in_file).then_some(rels_bytes),
+                    bytes: match parts_in_file {
+                        true => Bytes::InFile,
+                        false => Bytes::Here(rels_bytes.into()),
+                    },
                     content_type: None,
                 },
             );
@@ -782,6 +894,7 @@ impl Kept {
                 }
             }
         }
+        self.leads_to = children;
     }
 
     /// Rich text inside cells, which no part of the save keeps. Every cell
@@ -806,43 +919,237 @@ impl Kept {
     /// The parts read from the original file that `adjusted` (made from
     /// this) writes changed, or leaves out.
     pub(crate) fn changed_in(&self, adjusted: &Kept) -> Vec<String> {
+        let in_file = |part: &KeptPart| matches!(part.bytes, Bytes::InFile);
         self.parts
             .iter()
-            .filter(|(path, part)| {
-                part.bytes.is_none() && adjusted.parts.get(*path).is_none_or(|p| p.bytes.is_some())
-            })
+            .filter(|(path, part)| in_file(part) && !adjusted.parts.get(*path).is_some_and(in_file))
             .map(|(path, _)| path.clone())
             .collect()
     }
 
-    /// The sheets (their `sheetId`) with pictures, shapes or charts.
-    pub fn drawn_sheets(&self) -> BTreeSet<u32> {
-        let drawing = |part: &KeptPart| {
-            part.content_type
-                .as_deref()
-                .is_some_and(|t| matches!(PartKind::of(t), PartKind::Drawing))
-        };
-        self.parts
+    /// The sheets' pictures, charts and shapes go to the engine, which
+    /// moves them with the cells.
+    pub(crate) fn give_drawings(&mut self, engine: &mut IronCalcEngine) {
+        for sheet in 0..engine.sheet_names().len() {
+            let Ok(sheet) = u32::try_from(sheet) else {
+                return;
+            };
+            let Some(id) = engine.sheet_key(sheet) else {
+                continue;
+            };
+            let Some((part, raws)) = self.raws.remove(&id) else {
+                continue;
+            };
+            let needs_sizes = drawing::need_sizes(&raws);
+            let given = engine.sizes(sheet).and_then(|sizes| {
+                let drawn = Arc::new(drawing::resolve(raws, &part, &sizes));
+                engine.set_drawings(sheet, Some(drawn.clone()))?;
+                Ok(drawn)
+            });
+            match given {
+                Ok(drawn) => {
+                    let opened = AsOpened {
+                        part,
+                        drawn,
+                        needs_sizes,
+                    };
+                    self.drawings.insert(id, opened);
+                }
+                Err(why) => log::warn!("the drawings of sheet {sheet} stay as they are: {why}"),
+            }
+        }
+        self.raws.clear();
+    }
+
+    /// The bytes of image `path` of the file as it was opened, when they
+    /// aren't in the file.
+    fn held_part(&self, path: &str) -> Option<&[u8]> {
+        self.parts.get(path)?.bytes.held()
+    }
+
+    /// The bytes of a picture's image. Any thread.
+    pub fn image(&self, media: &Media, source: Option<&Source>) -> Result<Vec<u8>, String> {
+        match media {
+            Media::New(image) => Ok(image.bytes.clone()),
+            Media::Part(path) => match (self.held_part(path), source) {
+                (Some(bytes), _) => Ok(bytes.to_vec()),
+                (None, Some(source)) => source.part(path),
+                (None, None) => Err(format!("{path} isn't held")),
+            },
+        }
+    }
+
+    /// Writes the drawings of the sheets whose pictures, charts and shapes
+    /// aren't as they were opened; `drawings`: what each sheet has now.
+    fn compose_drawings(
+        &mut self,
+        opened: &Kept,
+        removed: &BTreeSet<u32>,
+        drawings: &HashMap<u32, (Drawings, Sizes)>,
+        original: &Originals<'_>,
+    ) -> Result<(), String> {
+        let mut changed: Vec<u32> = drawings
             .iter()
-            .filter(|(_, part)| drawing(part))
-            .filter_map(|(path, _)| self.owners.get(path))
-            .flatten()
-            .copied()
-            .collect()
+            .filter(|(id, (drawn, _))| {
+                opened.drawings.get(*id).is_none_or(|was| {
+                    was.needs_sizes || !Arc::ptr_eq(drawn, &was.drawn) && **drawn != *was.drawn
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        changed.extend(
+            opened
+                .drawings
+                .keys()
+                .filter(|id| !drawings.contains_key(id)),
+        );
+        changed.retain(|id| !removed.contains(id));
+        // The same order every time, for the numbers of new parts.
+        changed.sort_unstable();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let read = |path: &str| -> Result<String, String> {
+            let bytes = match opened.held_part(path) {
+                Some(bytes) => bytes.to_vec(),
+                None => original.read(path)?,
+            };
+            utf8_text(bytes).ok_or_else(|| format!("{path} isn't text"))
+        };
+        let mut composer = drawing::Composer {
+            parts: HashMap::new(),
+            read: Box::new(|path| {
+                let rels_path = xml::rels_path(path);
+                let rels = match opened.parts.contains_key(&rels_path) {
+                    true => xml::rels(&read(&rels_path)?)?,
+                    false => Vec::new(),
+                };
+                drawing::Part::new(path, read(path)?, rels)
+            }),
+            images: BTreeMap::new(),
+            next_image: opened.next_number("xl/media/image"),
+        };
+        let mut next_drawing = opened.next_number("xl/drawings/drawing");
+        for id in changed {
+            let own = opened.drawings.get(&id).map(|was| &was.part);
+            let Some((drawn, sizes)) = drawings.get(&id) else {
+                // Every one of them deleted.
+                if let Some(sheet) = self.sheets.get_mut(&id) {
+                    sheet.drop_drawing();
+                }
+                continue;
+            };
+            let path = match own {
+                Some(part) => part.to_string(),
+                None => {
+                    next_drawing += 1;
+                    format!("xl/drawings/drawing{}.xml", next_drawing - 1)
+                }
+            };
+            let written = composer.compose(&path, own, drawn, sizes)?;
+            let rels_path = xml::rels_path(&path);
+            let rels = xml::rels_xml(&written.rels);
+            if own.is_some() && read(&path)? == written.text {
+                // As it was: copied with the rest.
+                continue;
+            }
+            let dir = xml::folder(&path);
+            let targets = written.rels.iter().filter(|r| !r.external);
+            let targets = targets.filter_map(|r| xml::resolve(dir, &r.target));
+            self.leads_to.insert(path.clone(), targets.collect());
+            if written.rels.is_empty() {
+                self.parts.remove(&rels_path);
+            } else {
+                self.parts.insert(
+                    rels_path,
+                    KeptPart {
+                        bytes: Bytes::Here(rels.into_bytes().into()),
+                        content_type: None,
+                    },
+                );
+            }
+            self.parts.insert(
+                path.clone(),
+                KeptPart {
+                    bytes: Bytes::Here(written.text.into_bytes().into()),
+                    content_type: Some(DRAWING_TYPE.to_owned()),
+                },
+            );
+            if own.is_none() {
+                self.sheets.entry(id).or_default().add_drawing(&path);
+            }
+        }
+        for (path, image) in composer.images.into_values() {
+            let content_type = match image.ext {
+                "jpg" => "image/jpeg",
+                "gif" => "image/gif",
+                "svg" => "image/svg+xml",
+                _ => "image/png",
+            };
+            self.parts.insert(
+                path,
+                KeptPart {
+                    bytes: Bytes::Image(image),
+                    content_type: Some(content_type.to_owned()),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The number after those of the parts named `stem` and a number.
+    fn next_number(&self, stem: &str) -> u32 {
+        let numbers = self.parts.keys().filter_map(|path| {
+            let rest = path.strip_prefix(stem)?;
+            rest.split('.').next()?.parse::<u32>().ok()
+        });
+        numbers.max().unwrap_or(0).saturating_add(1)
+    }
+
+    /// Leaves out the parts nothing leads to any more: `dropped` ones, and
+    /// what only they or the `removed` sheets led to.
+    fn drop_unreachable(&mut self, removed: &BTreeSet<u32>, dropped: &BTreeSet<String>) {
+        let mut reached: BTreeSet<String> = BTreeSet::new();
+        let mut queue: Vec<String> = Vec::new();
+        for (_, sheet) in self.sheets.iter().filter(|(id, _)| !removed.contains(id)) {
+            let targets = sheet.rels.iter().filter(|r| !r.external);
+            queue.extend(targets.filter_map(|r| xml::resolve(&sheet.source_dir, &r.target)));
+        }
+        let targets = self.workbook_rels.iter().filter(|r| !r.external);
+        queue.extend(targets.filter_map(|r| xml::resolve("xl", &r.target)));
+        while let Some(path) = queue.pop() {
+            if dropped.contains(&path) || reached.contains(&path) {
+                continue;
+            }
+            queue.extend(self.leads_to.get(&path).into_iter().flatten().cloned());
+            reached.insert(xml::rels_path(&path));
+            reached.insert(path);
+        }
+        self.parts.retain(|path, _| reached.contains(path));
     }
 
     /// What was kept, moved as `changes` (rows and columns inserted or
     /// deleted, sheets renamed or deleted since the file was opened) move
-    /// the workbook: the sheets' elements, their pictures, notes and
-    /// tables, the charts' ranges. Parts still in the original file are
-    /// read from `source`. What belonged only to deleted sheets, or lost
-    /// all its cells, goes.
+    /// the workbook: the sheets' elements, their notes and tables, the
+    /// charts' ranges; with `drawings`, what lies over each sheet's cells
+    /// now. Parts still in the original file are read from `source`. What
+    /// belonged only to deleted sheets, or lost all its cells, goes.
     pub(crate) fn adjusted(
         &self,
         changes: &[SheetChange],
+        drawings: &HashMap<u32, (Drawings, Sizes)>,
         source: Option<&Held>,
     ) -> Result<Cow<'_, Kept>, String> {
-        if changes.is_empty() || !self.has_parts() {
+        let as_opened = || {
+            drawings.len() == self.drawings.len()
+                && self.drawings.iter().all(|(id, was)| {
+                    !was.needs_sizes
+                        && drawings
+                            .get(id)
+                            .is_some_and(|(now, _)| Arc::ptr_eq(now, &was.drawn))
+                })
+        };
+        if (changes.is_empty() || !self.has_parts()) && as_opened() {
             return Ok(Cow::Borrowed(self));
         }
         let mut kept = self.clone();
@@ -878,12 +1185,12 @@ impl Kept {
         }
         // The parts.
         let mut dropped: BTreeSet<String> = BTreeSet::new();
-        let mut original = Originals::new(source);
+        let original = Originals(source);
         let paths: Vec<String> = kept.parts.keys().cloned().collect();
         for path in paths {
             let owners = self.owners.get(&path).cloned().unwrap_or_default();
             if !owners.is_empty() && owners.iter().all(|o| removed.contains(o)) {
-                dropped.insert(path);
+                // Goes, unless another sheet took something of it.
                 continue;
             }
             let Some(part) = kept.parts.get(&path) else {
@@ -896,10 +1203,6 @@ impl Kept {
             let relevant: Vec<&SheetChange> = changes
                 .iter()
                 .filter(|c| match (kind, c) {
-                    (PartKind::Drawing, SheetChange::Sorted { sheet_id, .. }) => {
-                        owners.contains(sheet_id)
-                    }
-                    (_, SheetChange::Sorted { .. }) => false,
                     (PartKind::Chart, _) => true,
                     (PartKind::Other, _) => false,
                     (_, SheetChange::Lines { sheet_id, .. }) => owners.contains(sheet_id),
@@ -912,8 +1215,8 @@ impl Kept {
             if relevant.is_empty() {
                 continue;
             }
-            let bytes = match &part.bytes {
-                Some(bytes) => bytes.clone(),
+            let bytes = match part.bytes.held() {
+                Some(bytes) => bytes.to_vec(),
                 None => original.read(&path)?,
             };
             let Ok(mut text) = String::from_utf8(bytes) else {
@@ -924,12 +1227,6 @@ impl Kept {
             for change in relevant {
                 let next = match (kind, change) {
                     (PartKind::Chart, change) => shift::chart(&text, change),
-                    (PartKind::Drawing, SheetChange::Lines { shift, .. }) => {
-                        shift::drawing(&text, shift)
-                    }
-                    (PartKind::Drawing, SheetChange::Sorted { rows, .. }) => {
-                        shift::sorted_drawing(&text, rows)
-                    }
                     (PartKind::Notes, SheetChange::Lines { shift, .. }) => {
                         shift::notes(&text, shift)
                     }
@@ -977,15 +1274,13 @@ impl Kept {
                 continue;
             }
             if let Some(part) = kept.parts.get_mut(&path) {
-                part.bytes = Some(text.into_bytes());
+                part.bytes = Bytes::Here(text.into_bytes().into());
             }
         }
+        kept.compose_drawings(self, &removed, drawings, &original)?;
+        kept.drop_unreachable(&removed, &dropped);
         if dropped.is_empty() {
             return Ok(Cow::Owned(kept));
-        }
-        for path in &dropped {
-            kept.parts.remove(path);
-            kept.parts.remove(&xml::rels_path(path));
         }
         // What points at the parts that went: the sheets' relationships
         // and their `<tablePart>`s.
@@ -1154,13 +1449,20 @@ impl Kept {
                 Body::Streamed(part) => zip.add_streamed(name, part).map_err(io)?,
             }
         }
-        let mut original = Originals::new(source);
+        let original = Originals(source);
         for (name, part) in &self.parts {
-            if let Some(bytes) = part.bytes.as_deref().or_else(|| original.held(name)) {
-                zip.add(name, bytes, !is_compressed(name)).map_err(io)?;
+            let mut add = |bytes: &[u8]| zip.add(name, bytes, !is_compressed(name)).map_err(io);
+            if let Some(bytes) = part.bytes.held() {
+                add(bytes)?;
                 continue;
             }
-            let archive = original.archive()?;
+            let mut archive = match original.find(name)? {
+                Found::Bytes(bytes) => {
+                    add(bytes)?;
+                    continue;
+                }
+                Found::In(archive) => archive,
+            };
             let index = archive
                 .index_for_name(name)
                 .ok_or_else(|| format!("{name} is missing from the original file"))?;
@@ -1187,7 +1489,7 @@ impl Kept {
             } else {
                 // Another compression: written again as deflate.
                 drop(file);
-                let bytes = read_bytes(archive, name)
+                let bytes = read_bytes(&mut archive, name)
                     .ok_or_else(|| format!("{name} couldn't be read from the original file"))?;
                 zip.add(name, &bytes, !is_compressed(name)).map_err(io)?;
             }
@@ -1197,65 +1499,24 @@ impl Kept {
 }
 
 /// The parts as they were in the file the workbook was opened from.
-struct Originals<'h> {
-    source: Option<&'h Held>,
-    archive: Option<ZipArchive<&'h std::fs::File>>,
-}
+struct Originals<'h>(Option<&'h Held>);
 
 impl<'h> Originals<'h> {
-    fn new(source: Option<&'h Held>) -> Self {
-        Originals {
-            source,
-            archive: None,
-        }
+    fn find(&self, path: &str) -> Result<Found<'h>, String> {
+        self.0
+            .ok_or("the original file isn't open any more")?
+            .find(path)
     }
 
-    /// A part the held file no longer has as it was.
-    fn held(&self, path: &str) -> Option<&'h [u8]> {
-        Some(self.source?.originals.get(path)?.as_slice())
-    }
-
-    fn archive(&mut self) -> Result<&mut ZipArchive<&'h std::fs::File>, String> {
-        match &mut self.archive {
-            Some(archive) => Ok(archive),
-            empty => {
-                let held = self.source.ok_or("the original file isn't open any more")?;
-                Ok(empty.insert(ZipArchive::new(&held.file).map_err(|e| e.to_string())?))
-            }
-        }
-    }
-
-    fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
-        if let Some(bytes) = self.held(path) {
-            return Ok(bytes.to_vec());
-        }
-        read_bytes(self.archive()?, path)
-            .ok_or_else(|| format!("{path} couldn't be read from the original file"))
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0
+            .ok_or("the original file isn't open any more")?
+            .read(path)
     }
 }
-
-impl Held {
-    /// The parts at `paths` as they were opened, but those already held.
-    pub(crate) fn originals_of(
-        &self,
-        paths: Vec<String>,
-    ) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let mut original = Originals::new(Some(self));
-        paths
-            .into_iter()
-            .filter(|path| !self.originals.contains_key(path))
-            .map(|path| {
-                let bytes = original.read(&path)?;
-                Ok((path, bytes))
-            })
-            .collect()
-    }
-}
-
 /// The kinds of kept parts that follow structure changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PartKind {
-    Drawing,
     Vml,
     Notes,
     Table,
@@ -1266,7 +1527,6 @@ enum PartKind {
 impl PartKind {
     fn of(content_type: &str) -> Self {
         match content_type {
-            "application/vnd.openxmlformats-officedocument.drawing+xml" => PartKind::Drawing,
             "application/vnd.openxmlformats-officedocument.vmlDrawing" => PartKind::Vml,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"
             | "application/vnd.ms-excel.threadedcomments+xml" => PartKind::Notes,
@@ -1554,7 +1814,7 @@ fn splice(sheet: &str, kept: &KeptSheet) -> Result<String, String> {
 }
 
 /// A part path as a relationship target (a URI): spaces and `%` encoded.
-fn encode_target(path: &str) -> String {
+pub(crate) fn encode_target(path: &str) -> String {
     path.replace('%', "%25").replace(' ', "%20")
 }
 

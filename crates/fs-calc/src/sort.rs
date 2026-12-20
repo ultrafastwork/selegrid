@@ -24,7 +24,8 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::types::{Cell, Comment, FormulaValue, Link, SpillValue};
 
 use crate::clip::{Coord, RcRef, column_letters, rc_refs, shifted_text};
-use crate::structure::{ARRAY_PART, Axis, CellMoves, SheetChange, SortedRows};
+use crate::drawing::Drawings;
+use crate::structure::{ARRAY_PART, Axis, CellMoves, SheetChange};
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_ROWS, coords, to_u32};
 
 const MERGED: &str = "To do this, all the merged cells need to be the same size.";
@@ -360,8 +361,8 @@ pub struct SortUndo {
     links: Option<HashMap<(i32, i32), Link>>,
     comments: Option<Vec<Comment>>,
     logged: bool,
-    /// The sheet has drawings: its rows' moves were logged too.
-    drawn: bool,
+    /// What lay over the sheet, when some of it went with its rows.
+    drawings: Option<Drawings>,
 }
 
 /// What a formula needs when its cell moves to another row.
@@ -674,10 +675,7 @@ impl IronCalcEngine {
         if edited.is_some() {
             self.mark_moved(sheet, left, right, &moves)?;
         }
-        let drawn = self.drawn.contains(&sheet_id) && !moves.is_empty();
-        if drawn {
-            self.log_sorted(sheet, left, right, &moves)?;
-        }
+        let drawings = self.sort_drawings(sheet, (to_u32(left), to_u32(right)), &moves)?;
         Ok(SortUndo {
             sheet,
             left,
@@ -686,46 +684,10 @@ impl IronCalcEngine {
             rewritten,
             edited,
             logged: comments.is_some(),
-            drawn,
+            drawings,
             links,
             comments,
         })
-    }
-
-    /// Logs where the rows went, for the pictures on them.
-    fn log_sorted(
-        &mut self,
-        sheet: u32,
-        left: i32,
-        right: i32,
-        moves: &[(i32, i32)],
-    ) -> Result<(), CalcError> {
-        let mut by_from: Vec<(u32, u32)> = moves
-            .iter()
-            .map(|&(to, from)| (to_u32(from), to_u32(to)))
-            .collect();
-        by_from.sort_unstable();
-        let widths = crate::Engine::custom_column_widths(self, sheet)?;
-        let ws = self.model.workbook.worksheet(sheet)?;
-        let moved = |row: u32| by_from.binary_search_by_key(&row, |m| m.0).is_ok();
-        let heights = ws
-            .rows
-            .iter()
-            .map(|r| (to_u32(r.r), r.height))
-            .filter(|r| moved(r.0))
-            .collect();
-        let rows = Arc::new(SortedRows {
-            left: to_u32(left),
-            right: to_u32(right),
-            heights,
-            widths,
-            moves: by_from,
-        });
-        self.changes.push(SheetChange::Sorted {
-            sheet_id: ws.sheet_id,
-            rows,
-        });
-        Ok(())
     }
 
     /// Every moved cell's file text is another cell's now.
@@ -834,7 +796,7 @@ impl IronCalcEngine {
             links,
             comments,
             logged,
-            drawn,
+            drawings,
         } = undo;
         let back: Vec<(i32, i32)> = moves.iter().map(|&(to, from)| (from, to)).collect();
         self.permute_cells(sheet, left, right, &back)?;
@@ -856,13 +818,8 @@ impl IronCalcEngine {
         {
             self.changes.remove(at);
         }
-        if drawn
-            && let Some(at) = self
-                .changes
-                .iter()
-                .rposition(|c| matches!(c, SheetChange::Sorted { .. }))
-        {
-            self.changes.remove(at);
+        if drawings.is_some() {
+            self.put_drawings(sheet, drawings);
         }
         if let Some(edited) = edited
             && let Some(slot) = self.edited.get_mut(sheet as usize)

@@ -19,6 +19,7 @@ use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 use crate::cond::{COND_EXT, CondFormats};
+use crate::drawing::DEFAULT_SIZES;
 use crate::filter::AutoFilter;
 use crate::valid::{VALID_EXT, Validations};
 
@@ -49,6 +50,8 @@ pub struct SheetRules {
     pub filter: Option<AutoFilter>,
     pub conds: Option<CondFormats>,
     pub valids: Option<Validations>,
+    /// The default row height (points) and column width (characters).
+    pub defaults: (f64, f64),
 }
 
 /// The sheet elements the engine reads and writes itself ([`take_rules`]).
@@ -62,6 +65,7 @@ const OWN_RULES: [&str; 4] = [
 /// Takes the rules this crate owns out of a sheet's XML around its rows.
 fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
     let root = tree::root_of(&split.head)?;
+    let defaults = default_sizes(&split.head)?;
     let part = if split.tail.is_empty() {
         &mut split.head
     } else {
@@ -91,7 +95,38 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
         filter,
         conds: CondFormats::from_xml(&found, newer.as_ref()),
         valids,
+        defaults,
     })
+}
+
+/// The sizes `<sheetFormatPr>`, before the rows, gives those without their
+/// own; Excel's for what it doesn't say.
+fn default_sizes(head: &[u8]) -> Result<(f64, f64), String> {
+    let mut sizes = DEFAULT_SIZES;
+    let mut tokens = Tokens::new(head);
+    while let Some(tok) = tokens.next()? {
+        match tok {
+            Tok::Start(b"sheetFormatPr", a) | Tok::Empty(b"sheetFormatPr", a) => {
+                for (key, value) in attrs(a) {
+                    let size = match key {
+                        b"defaultRowHeight" => &mut sizes.0,
+                        b"defaultColWidth" => &mut sizes.1,
+                        _ => continue,
+                    };
+                    if let Ok(v) = attr_value(value)?.parse::<f64>()
+                        && v.is_finite()
+                        && v > 0.0
+                    {
+                        *size = v;
+                    }
+                }
+                break;
+            }
+            Tok::Start(b"cols" | b"sheetData", _) | Tok::Empty(b"sheetData", _) => break,
+            _ => {}
+        }
+    }
+    Ok(sizes)
 }
 
 /// The same from a whole package, for a workbook IronCalc's importer read.

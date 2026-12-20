@@ -15,8 +15,7 @@ use fs_core::format::{FormatCells, Formatting, codes};
 use fs_core::rules::SetValidations;
 use fs_core::{CellEditor, CellRange, CellRef, MAX_COLS, MAX_ROWS};
 use fs_render::units::{
-    DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
-    column_points_to_chars, row_points_to_pt,
+    MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_points_to_chars, row_points_to_pt,
 };
 
 use crate::model::{GridModel, MAX_LINES_PER_RESIZE};
@@ -559,11 +558,11 @@ impl GridModel {
 
     fn run_sizes(&mut self, axis: Axis, sizes: Vec<(u32, f64)>) {
         self.run(match axis {
-            Axis::Rows => Box::new(SetRowHeights::new(self.sheet, sizes, DEFAULT_ROW_HEIGHT_PT)),
+            Axis::Rows => Box::new(SetRowHeights::new(self.sheet, sizes, self.default_height())),
             Axis::Cols => Box::new(SetColumnWidths::new(
                 self.sheet,
                 sizes,
-                DEFAULT_COLUMN_WIDTH_CHARS,
+                self.default_width(),
             )),
         });
     }

@@ -32,6 +32,7 @@ use ironcalc::base::types::{
 };
 
 use crate::cond::CondFormats;
+use crate::drawing::{DEFAULT_SIZES, Drawings, Sizes};
 use crate::filter::AutoFilter;
 use crate::valid::{RuleSet, Validations};
 
@@ -60,8 +61,10 @@ pub struct SaveSnapshot {
     pub(crate) changes: Vec<crate::structure::SheetChange>,
     /// By sheet id: the AutoFilters.
     pub(crate) filters: HashMap<u32, Arc<AutoFilter>>,
-    /// The conditional formats and validations.
+    /// The conditional formats, validations and drawings.
     pub(crate) rules: RuleSet,
+    /// By sheet id: the default row height and column width its file gives.
+    pub(crate) defaults: HashMap<u32, (f64, f64)>,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -73,6 +76,7 @@ impl std::fmt::Debug for SaveSnapshot {
 }
 
 impl SaveSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         model: &Model<'_>,
         formulas: Arc<Vec<SheetFormulas>>,
@@ -81,6 +85,7 @@ impl SaveSnapshot {
         changes: Vec<crate::structure::SheetChange>,
         filters: HashMap<u32, Arc<AutoFilter>>,
         rules: RuleSet,
+        defaults: HashMap<u32, (f64, f64)>,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -95,6 +100,7 @@ impl SaveSnapshot {
             changes,
             filters,
             rules,
+            defaults,
         }
     }
 }
@@ -118,6 +124,9 @@ pub struct Package {
     /// since the file was opened, in order: what the file keeps by position
     /// outside the engine must follow them.
     pub changes: Vec<crate::structure::SheetChange>,
+    /// By sheet id: what lies over its cells, with the sizes of its rows and
+    /// columns, for `fs-io` to write.
+    pub drawings: HashMap<u32, (Drawings, Sizes)>,
 }
 
 /// One sheet's cells, taken out of the workbook.
@@ -344,8 +353,10 @@ fn write_rows(sheet: &SheetCells, rows: &[i32], found: &mut Found) -> Vec<u8> {
         if let Some(style) = sheet.row_styles.get(&r) {
             out.extend_from_slice(b" s=\"");
             push_display(&mut out, style.s, &mut scratch);
-            out.extend_from_slice(b"\" ht=\"");
-            push_display(&mut out, style.height, &mut scratch);
+            if !crate::no_height(style) {
+                out.extend_from_slice(b"\" ht=\"");
+                push_display(&mut out, style.height, &mut scratch);
+            }
             out.extend_from_slice(b"\" customHeight=\"");
             out.push(if style.custom_height { b'1' } else { b'0' });
             out.extend_from_slice(b"\" customFormat=\"");
@@ -611,7 +622,17 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         changes,
         filters,
         rules,
+        defaults,
     } = snapshot;
+    let drawings = workbook
+        .worksheets
+        .iter()
+        .filter_map(|w| {
+            let drawn = rules.drawings.get(&w.sheet_id)?.clone();
+            let defaults = defaults.get(&w.sheet_id).copied().unwrap_or(DEFAULT_SIZES);
+            Some((w.sheet_id, (drawn, Sizes::of(w, defaults))))
+        })
+        .collect();
     let rules: Vec<_> = workbook
         .worksheets
         .iter()
@@ -876,6 +897,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
     }
     Ok(Package {
         parts,
+        drawings,
         recalc_on_load,
         changes,
     })

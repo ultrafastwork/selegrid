@@ -35,8 +35,8 @@ use crate::data::Dialog;
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
 use fs_render::units::{
-    DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
-    column_chars_to_points, column_points_to_chars, row_points_to_pt, row_pt_to_points,
+    MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_chars_to_points, column_points_to_chars,
+    row_points_to_pt, row_pt_to_points,
 };
 use fs_render::{Hit, SheetLayout, Span, TextWidthCache, Viewport};
 
@@ -1161,7 +1161,7 @@ impl GridModel {
                 self.run(Box::new(SetColumnWidths::new(
                     self.sheet,
                     widths.collect(),
-                    DEFAULT_COLUMN_WIDTH_CHARS,
+                    self.default_width(),
                 )));
             }
             Some(Drag::ResizeRow {
@@ -1172,13 +1172,23 @@ impl GridModel {
                 self.run(Box::new(SetRowHeights::new(
                     self.sheet,
                     heights.collect(),
-                    DEFAULT_ROW_HEIGHT_PT,
+                    self.default_height(),
                 )));
             }
             Some(Drag::Select) => self.paint_selection(),
             Some(Drag::Fill { source, target }) => self.finish_fill(source, target),
             _ => {}
         }
+    }
+
+    /// The height (pt) of the sheet's rows without one of their own.
+    pub(crate) fn default_height(&self) -> f64 {
+        self.workbook.engine().default_sizes(self.sheet).0
+    }
+
+    /// The width (characters) of its columns without one of their own.
+    pub(crate) fn default_width(&self) -> f64 {
+        self.workbook.engine().default_sizes(self.sheet).1
     }
 
     /// The columns a resize of `col` changes: every selected whole column
@@ -1227,7 +1237,7 @@ impl GridModel {
         self.run(Box::new(SetColumnWidths::new(
             self.sheet,
             widths,
-            DEFAULT_COLUMN_WIDTH_CHARS,
+            self.default_width(),
         )));
     }
 
@@ -1242,7 +1252,7 @@ impl GridModel {
         self.run(Box::new(SetRowHeights::new(
             self.sheet,
             heights,
-            DEFAULT_ROW_HEIGHT_PT,
+            self.default_height(),
         )));
     }
 
@@ -1296,7 +1306,7 @@ impl GridModel {
     /// wrapped text's lines; at least the default.
     pub fn fit_height(&self, row: u32) -> f64 {
         let engine = self.workbook.engine();
-        let mut need = row_pt_to_points(DEFAULT_ROW_HEIGHT_PT);
+        let mut need = self.layout.rows.default_size();
         let area = fs_calc::CellArea {
             top: row,
             left: 1,
@@ -1346,7 +1356,7 @@ impl GridModel {
             .map(|(r, _)| r)
             .collect();
         let auto = self.workbook.engine().auto_row_heights(self.sheet);
-        let default = row_pt_to_points(DEFAULT_ROW_HEIGHT_PT);
+        let default = self.layout.rows.default_size();
         let mut changes = Vec::new();
         for row in rows {
             if custom.binary_search(&row).is_ok() {
@@ -1530,7 +1540,7 @@ impl GridModel {
         let command = Box::new(SetColumnWidths::new(
             self.sheet,
             widths,
-            DEFAULT_COLUMN_WIDTH_CHARS,
+            self.default_width(),
         ));
         if let Err(err) = self.history.attach(&mut self.workbook, command) {
             self.message = Some(format!("Column Width failed: {err}"));
@@ -1713,14 +1723,15 @@ fn block_size(range: CellRange) -> String {
     format!("{rows}R x {cols}C")
 }
 
-/// The layout of `sheet`: Excel's default sizes, the sheet's own sizes and
+/// The layout of `sheet`: its default sizes, its lines' own sizes and
 /// frozen panes. What the engine can't read is logged and left default.
 pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
+    let (height, width) = engine.default_sizes(sheet);
     let mut layout = SheetLayout::new(
         MAX_ROWS,
         MAX_COLS,
-        row_pt_to_points(DEFAULT_ROW_HEIGHT_PT),
-        column_chars_to_points(DEFAULT_COLUMN_WIDTH_CHARS),
+        row_pt_to_points(height),
+        column_chars_to_points(width),
     );
     // Heights Excel fitted to the text first; the user's own win.
     let points = |rows: Vec<(u32, f64)>| -> Vec<(u32, f64)> {

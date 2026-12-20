@@ -17,6 +17,7 @@ use std::time::Instant;
 pub mod clip;
 pub mod cond;
 pub mod cond_eval;
+pub mod drawing;
 pub mod filter;
 pub mod foreign;
 mod formats;
@@ -705,6 +706,29 @@ pub trait Engine: Send {
         Vec::new()
     }
 
+    // ----- Pictures and other objects (M9, `drawing.rs`) --------------------
+
+    /// What lies over the sheet's cells, the lowest first.
+    fn drawings(&self, _sheet: u32) -> Option<Drawings> {
+        None
+    }
+
+    /// Gives the sheet other objects.
+    fn set_drawings(&mut self, _sheet: u32, _drawn: Option<Drawings>) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// The sheet's default row height (points) and column width
+    /// (characters), as its file gives them.
+    fn default_sizes(&self, _sheet: u32) -> (f64, f64) {
+        drawing::DEFAULT_SIZES
+    }
+
+    /// The sizes of its rows and columns, to place what lies over them.
+    fn sizes(&self, _sheet: u32) -> Result<Sizes, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
     /// What they change of a cell's look.
     fn cond_look(&self, _sheet: u32, _row: u32, _col: u32) -> Option<Arc<CondLook>> {
         None
@@ -765,10 +789,19 @@ pub trait Engine: Send {
     }
 }
 
-pub use structure::{Axis, LineShift, LinesUndo, SheetChange, SheetColor, SheetUndo, SortedRows};
+pub use drawing::{Anchor, Drawings, Drawn, Frame, Grid, Placement, Sizes};
+pub use structure::{Axis, LineShift, LinesUndo, SheetChange, SheetColor, SheetUndo};
 
 /// Excel's default row height (Calibri 11), in points.
 const DEFAULT_ROW_PT: f64 = 15.0;
+/// What IronCalc writes in a row record that has a format but no height (its
+/// constant is private): such a row has its sheet's default height.
+const NO_HEIGHT: f64 = 14.5;
+
+/// A row record gives no height of its own.
+pub(crate) fn no_height(row: &ironcalc::base::types::Row) -> bool {
+    !row.custom_height && (row.height == NO_HEIGHT || row.height <= 0.0)
+}
 
 const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
@@ -1010,8 +1043,10 @@ pub struct IronCalcEngine {
     /// Inserted and deleted lines, renamed and deleted sheets since the
     /// file was opened, for what the file keeps by position (structure.rs).
     changes: Vec<structure::SheetChange>,
-    /// By sheet id: the sheets with drawings in their file.
-    drawn: HashSet<u32>,
+    /// By sheet id: what lies over its cells (`drawing.rs`).
+    drawings: HashMap<u32, Drawings>,
+    /// By sheet id: the default row height and column width its file gives.
+    defaults: HashMap<u32, (f64, f64)>,
     /// The highest sheet id given out: ids of deleted sheets aren't reused.
     max_sheet_id: u32,
     /// By sheet id (`filter.rs`).
@@ -1036,7 +1071,8 @@ impl IronCalcEngine {
             styles,
             lines: Vec::new(),
             changes: Vec::new(),
-            drawn: HashSet::new(),
+            drawings: HashMap::new(),
+            defaults: HashMap::new(),
             max_sheet_id: 0,
             filters: HashMap::new(),
             conds: HashMap::new(),
@@ -1047,12 +1083,6 @@ impl IronCalcEngine {
         engine.mirror_styles();
         engine.index_lines();
         engine
-    }
-
-    /// Names the sheets (their `sheetId`) whose file has pictures, shapes or
-    /// charts: sorting them is logged, so that those go with their rows.
-    pub fn set_drawn_sheets(&mut self, ids: impl IntoIterator<Item = u32>) {
-        self.drawn = ids.into_iter().collect();
     }
 
     /// Takes the rules read with the workbook, by sheet index.
@@ -1068,6 +1098,9 @@ impl IronCalcEngine {
             }
             if let Some(v) = rules.valids {
                 self.valids.insert(ws.sheet_id, Arc::new(v));
+            }
+            if rules.defaults != drawing::DEFAULT_SIZES {
+                self.defaults.insert(ws.sheet_id, rules.defaults);
             }
         }
     }
@@ -1792,7 +1825,25 @@ impl Engine for IronCalcEngine {
         by: (i64, i64),
     ) -> Result<(), CalcError> {
         self.move_rules_of(sheet, &from, to_sheet, by);
+        self.move_drawings(sheet, &from, to_sheet, by)
+    }
+
+    fn drawings(&self, sheet: u32) -> Option<Drawings> {
+        self.drawings_of(sheet)
+    }
+
+    fn set_drawings(&mut self, sheet: u32, drawn: Option<Drawings>) -> Result<(), CalcError> {
+        self.model.workbook.worksheet(sheet)?;
+        self.put_drawings(sheet, drawn);
         Ok(())
+    }
+
+    fn default_sizes(&self, sheet: u32) -> (f64, f64) {
+        self.default_sizes_of(sheet)
+    }
+
+    fn sizes(&self, sheet: u32) -> Result<Sizes, CalcError> {
+        self.sizes_of(sheet)
     }
 
     fn cond_look(&self, sheet: u32, row: u32, col: u32) -> Option<Arc<CondLook>> {
@@ -1917,6 +1968,7 @@ impl Engine for IronCalcEngine {
             self.changes.clone(),
             self.filters.clone(),
             self.rule_set(),
+            self.defaults.clone(),
         ))
     }
 
@@ -2022,12 +2074,12 @@ impl Engine for IronCalcEngine {
         let Ok(ws) = self.model.workbook.worksheet(sheet) else {
             return Vec::new();
         };
-        let default = DEFAULT_ROW_PT;
+        let default = self.default_sizes_of(sheet).0;
         let mut rows: Vec<(u32, f64)> = ws
             .rows
             .iter()
             .filter(|r| !r.custom_height && !r.hidden && r.r >= 1 && to_u32(r.r) <= MAX_ROWS)
-            .filter(|r| r.height > 0.0 && (r.height - default).abs() > 0.01)
+            .filter(|r| !no_height(r) && (r.height - default).abs() > 0.01)
             .map(|r| (to_u32(r.r), r.height))
             .collect();
         rows.sort_by_key(|&(r, _)| r);
@@ -2045,8 +2097,8 @@ impl Engine for IronCalcEngine {
         if let Some(pt) = pt {
             check_size(pt)?;
         }
+        let default = self.default_sizes_of(sheet).0;
         let ws = self.model.workbook.worksheet_mut(sheet)?;
-        let default = DEFAULT_ROW_PT;
         match ws.rows.iter_mut().find(|r| r.r == row) {
             Some(r) if r.custom_height || r.hidden => {}
             Some(r) => r.height = pt.unwrap_or(default),

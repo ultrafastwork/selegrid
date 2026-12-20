@@ -17,12 +17,17 @@ use ironcalc::base::expressions::types::{Area, CellReferenceIndex, CellReference
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, Worksheet};
 
 use crate::cond::{CondCopy, CondRule};
+use crate::drawing::Drawn;
 use crate::rules::{RuleList, Ruled};
 use crate::style::CellLook;
 use crate::valid::{ValidCopy, Validation};
 use crate::{
     CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, coords, formula_references, to_u32,
 };
+
+/// Pictures aren't repeated over more copies of their cells than this (one
+/// cell pasted over a whole column).
+const MOST_REPEATS: u64 = 10_000;
 
 /// Cells copied from a sheet: what they held when copied, whatever happens
 /// to the sheet afterwards. Opaque: only the engine that made it reads it.
@@ -41,6 +46,8 @@ pub struct Block {
     conds: Vec<CondRule>,
     /// Their validations.
     valids: Vec<Validation>,
+    /// The pictures on them, where they lay.
+    drawings: Vec<Drawn>,
 }
 
 #[derive(Debug, Clone)]
@@ -876,6 +883,11 @@ impl IronCalcEngine {
             Some(v) if !for_undo => v.within(&area),
             _ => Vec::new(),
         };
+        let drawings = if for_undo {
+            Vec::new()
+        } else {
+            self.drawings_on(sheet, &area)
+        };
         Ok(Block {
             sheet,
             area,
@@ -884,6 +896,7 @@ impl IronCalcEngine {
             merges,
             conds,
             valids,
+            drawings,
         })
     }
 
@@ -929,9 +942,18 @@ impl IronCalcEngine {
             .unwrap_or_default();
         let mut cells = Vec::new();
         let mut merges = Vec::new();
+        let mut drawings: Vec<Drawn> = Vec::new();
         let mut rows = 0;
         for part in &parts {
             let block = self.copy_cells(sheet, part_area(part), false)?;
+            for d in block.drawings {
+                // One over a gap is on the rows on both sides of it.
+                if drawings.iter().all(|x| x.id != d.id) {
+                    let up = i64::from(area.top + rows) - i64::from(part.0);
+                    let anchor = d.anchor.moved_by(up, 0);
+                    drawings.push(Drawn { anchor, ..d });
+                }
+            }
             let mut strings = Vec::new();
             let mut added = HashMap::new();
             for mut c in block.cells {
@@ -976,6 +998,7 @@ impl IronCalcEngine {
             merges,
             conds,
             valids,
+            drawings,
         })
     }
 
@@ -1230,7 +1253,27 @@ impl IronCalcEngine {
             self.paste_cond_copy(sheet, &area, anchor, &copy, options.fill);
             self.paste_valid_copy(sheet, &area, anchor, &block.valids(options.transpose));
         }
+        if options.what == PasteWhat::All && !options.transpose && !options.fill {
+            self.paste_pictures(sheet, &area, block);
+        }
         self.put_texts(sheet, texts)
+    }
+
+    /// The copied cells' pictures, at every repeat of the block in `area`.
+    fn paste_pictures(&mut self, sheet: u32, area: &CellArea, block: &Block) {
+        let times = |size: u32, of: u32| u64::from(size.div_ceil(of));
+        let repeats = times(area.bottom - area.top + 1, block.rows())
+            * times(area.right - area.left + 1, block.cols());
+        if block.drawings.is_empty() || repeats > MOST_REPEATS {
+            return;
+        }
+        let by = |to: u32, from: u32| i64::from(to) - i64::from(from);
+        for top in (area.top..=area.bottom).step_by(block.rows() as usize) {
+            for left in (area.left..=area.right).step_by(block.cols() as usize) {
+                let by = (by(top, block.area.top), by(left, block.area.left));
+                self.paste_drawings(sheet, &block.drawings, by);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

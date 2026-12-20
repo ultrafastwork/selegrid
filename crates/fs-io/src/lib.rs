@@ -7,6 +7,7 @@
 
 pub mod clipboard;
 pub mod csv;
+mod drawing;
 pub mod keep;
 pub mod recent;
 pub mod recovery;
@@ -25,7 +26,7 @@ use fs_calc::{Engine, IronCalcEngine, panic_message};
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
 pub use source::Source;
-use source::{Held, ReadAt};
+use source::{Held, Past, ReadAt};
 
 /// A file format we open and save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,10 +140,10 @@ pub fn open_with(
         // Read from the held file a part at a time: a file of pictures
         // needn't pass through memory.
         let read = catch_unwind(AssertUnwindSafe(|| {
-            let held = source.file()?;
+            let held = source.now();
             read_xlsx(
-                ReadAt::new(&held.file),
-                ReadAt::new(&held.file),
+                ReadAt::new(held.file()),
+                ReadAt::new(held.file()),
                 &name,
                 true,
                 progress,
@@ -249,8 +250,8 @@ fn open_xlsx(
     Ok(opened_xlsx(engine, kept, None))
 }
 
-fn opened_xlsx(mut engine: IronCalcEngine, kept: Kept, source: Option<Source>) -> Opened {
-    engine.set_drawn_sheets(kept.drawn_sheets());
+fn opened_xlsx(mut engine: IronCalcEngine, mut kept: Kept, source: Option<Source>) -> Opened {
+    kept.give_drawings(&mut engine);
     let sheets = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     let active_sheet = if kept.active_sheet < sheets {
         kept.active_sheet
@@ -357,7 +358,7 @@ fn write_xlsx<W: Write>(
     };
     let mut package = snapshot.write().map_err(|e| e.to_string())?;
     let adjusted = kept
-        .adjusted(&package.changes, source)
+        .adjusted(&package.changes, &package.drawings, source)
         .map_err(|why| format!("The file couldn't be finished: {why}"))?;
     adjusted
         .merge(&mut package)
@@ -375,14 +376,9 @@ pub fn xlsx_bytes(
     source: Option<&Source>,
 ) -> Result<Vec<u8>, String> {
     catch_unwind(AssertUnwindSafe(|| {
-        let guard = source.map(Source::file).transpose()?;
-        write_xlsx(
-            exported,
-            kept,
-            guard.as_deref(),
-            io::Cursor::new(Vec::new()),
-        )
-        .map(|(out, _)| out.into_inner())
+        let held = source.map(Source::now);
+        write_xlsx(exported, kept, held.as_deref(), io::Cursor::new(Vec::new()))
+            .map(|(out, _)| out.into_inner())
     }))
     .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
 }
@@ -406,22 +402,20 @@ pub fn write_file(
         (FileFormat::Xlsx, exported) => {
             let nothing_kept = Kept::default();
             let kept = kept.unwrap_or(&nothing_kept);
-            let mut guard = source.map(Source::file).transpose()?;
-            let relock = guard.is_some();
-            let mut originals = Vec::new();
-            let new_lock = replace_file_with(path, relock, |file| {
+            let held = source.map(Source::now);
+            let mut past = Past::default();
+            let new_lock = replace_file_with(path, held.is_some(), |file| {
                 let out = BufWriter::with_capacity(1 << 20, file);
-                let (out, changed) = write_xlsx(exported, kept, guard.as_deref(), out)?;
-                if let Some(held) = guard.as_deref() {
-                    originals = held.originals_of(changed)?;
+                let (out, changed) = write_xlsx(exported, kept, held.as_deref(), out)?;
+                if let Some(held) = &held {
+                    past = held.past_after(path, changed)?;
                 }
                 out.into_inner().map(|_| ()).map_err(|e| e.to_string())
             })?;
             // The new file holds the kept parts now: keep it open instead,
             // with the parts it has changed as they were.
-            if let (Some(held), Some(new_lock)) = (guard.as_mut(), new_lock) {
-                held.file = new_lock;
-                held.originals.extend(originals);
+            if let (Some(source), Some(new_lock)) = (source, new_lock) {
+                source.replace(new_lock, path, past);
             }
             Ok(())
         }
@@ -484,8 +478,8 @@ fn replace_file_with(
     drop(file);
     // Held before the rename, so nothing can change it in between.
     let held = if lock {
-        match Source::lock(&temp) {
-            Ok(source) => source.into_file(),
+        match source::hold(&temp) {
+            Ok(file) => Some(file),
             Err(err) => {
                 log::warn!("could not hold {} open: {err}", path.display());
                 None

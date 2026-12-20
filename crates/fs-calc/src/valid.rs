@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::CellArea;
 use crate::clip::shifted_text;
 use crate::cond::{CellOp, CondFormats, X14, XM, joined};
+use crate::drawing::Drawings;
 use crate::formula_references;
 use crate::rules::{RuleList, Ruled, overlap, parse_sqref, repeated, sqref_text};
 use crate::xlsx::tree::Elem;
@@ -186,12 +187,13 @@ pub struct ValidCopy {
     pub transpose: bool,
 }
 
-/// Every sheet's conditional formats and validations, to put back when
-/// undoing.
+/// Every sheet's conditional formats, validations and drawings, to put back
+/// when undoing.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RuleSet {
     pub(crate) conds: HashMap<u32, Arc<CondFormats>>,
     pub(crate) valids: HashMap<u32, Arc<Validations>>,
+    pub(crate) drawings: HashMap<u32, Drawings>,
 }
 
 /// `text` for an attribute that holds line breaks (Excel's `_x000a_`).

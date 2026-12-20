@@ -798,7 +798,8 @@ impl IronCalcEngine {
         ((look != CondLook::default()).then_some(look), sure)
     }
 
-    fn sheet_key(&self, sheet: u32) -> Option<u32> {
+    /// The id the file knows a sheet by, whatever its place and name.
+    pub fn sheet_key(&self, sheet: u32) -> Option<u32> {
         Some(self.model.workbook.worksheet(sheet).ok()?.sheet_id)
     }
 
@@ -1078,12 +1079,14 @@ impl IronCalcEngine {
         RuleSet {
             conds: self.conds.clone(),
             valids: self.valids.clone(),
+            drawings: self.drawings.clone(),
         }
     }
 
     pub(crate) fn put_rule_set(&mut self, rules: RuleSet) {
         self.put_all_conds(rules.conds);
         self.valids = rules.valids;
+        self.drawings = rules.drawings;
     }
 
     pub(crate) fn validations_of(&self, sheet: u32) -> Option<Arc<Validations>> {

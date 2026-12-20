@@ -4,13 +4,14 @@
 //! The engine logs each change ([`SheetChange`]); saving applies the whole
 //! log, in order, to the elements and parts kept from the original file:
 //! protected ranges, ignored errors, AutoFilter and page
-//! breaks of a sheet, its pictures' anchors, notes, threaded comments and
-//! tables, and the ranges of every chart. An element whose cells are all
-//! deleted goes, as in Excel.
+//! breaks of a sheet, its notes, threaded comments and tables, and the
+//! ranges of every chart. An element whose cells are all deleted goes, as in
+//! Excel. Pictures, charts and shapes follow in the engine
+//! ([`crate::drawing`]).
 
 use fs_calc::structure::{
-    Axis, LineShift, SheetChange, SortedRows, remove_sheet_in_formula, rename_in_formula,
-    shift_formula_text, shift_reference, shift_sqref,
+    Axis, LineShift, SheetChange, remove_sheet_in_formula, rename_in_formula, shift_formula_text,
+    shift_reference, shift_sqref,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -223,7 +224,7 @@ fn set_number(tag: &str, key: &str, n: usize) -> String {
 }
 
 /// The start tag `raw` with new attribute values.
-fn set_attrs(
+pub(crate) fn set_attrs(
     raw: &str,
     attrs: &[(String, String)],
     values: &[(String, String)],
@@ -275,7 +276,7 @@ pub(crate) fn formula(text: &str, change: &SheetChange, own: bool) -> String {
         SheetChange::Renamed { old, new, .. } => rename_in_formula(text, old, new),
         SheetChange::Removed { name, .. } => remove_sheet_in_formula(text, name),
         // A sort: what points at the cells stays.
-        SheetChange::Moved { .. } | SheetChange::Sorted { .. } => text.to_owned(),
+        SheetChange::Moved { .. } => text.to_owned(),
     }
 }
 
@@ -368,163 +369,6 @@ pub(crate) fn sheet_fragment(
                 };
             }
             TextAct::Keep
-        },
-    )
-}
-
-/// A drawing part of the sheet whose lines changed: its anchors move with
-/// their cells (`xdr:from`, `xdr:to`, 0-based).
-pub(crate) fn drawing(text: &str, shift: &LineShift) -> Result<Option<String>, String> {
-    let want = match shift.axis {
-        Axis::Rows => "row",
-        Axis::Cols => "col",
-    };
-    rewrite(text, &mut |_, _| TagAct::Keep, &mut |names, value| {
-        let n = names.len();
-        if n < 2 || names[n - 1] != want || !matches!(names[n - 2].as_str(), "from" | "to") {
-            return TextAct::Keep;
-        }
-        match value.trim().parse::<u32>() {
-            Ok(p0) => {
-                let new = anchor_line(p0, shift);
-                if new == p0 {
-                    TextAct::Keep
-                } else {
-                    TextAct::Set(new.to_string())
-                }
-            }
-            Err(_) => TextAct::Keep,
-        }
-    })
-}
-
-/// Where an anchor of a drawing lies (0-based, offsets in EMU).
-#[derive(Default)]
-struct Place {
-    /// Column, its offset, row, its offset.
-    from: [u64; 4],
-    to: Option<[u64; 4]>,
-    /// The size a `oneCellAnchor` gives.
-    size: [u64; 2],
-}
-
-/// EMU in a point and in a pixel.
-const EMU_PER_PT: f64 = 12_700.0;
-const EMU_PER_PX: f64 = 9_525.0;
-
-impl Place {
-    /// The row (1-based) a sort takes this with: the one it lies in, when it
-    /// lies inside one and inside the sorted columns, as Excel judges it
-    /// (touching the next row is being in it).
-    fn row(&self, sorted: &SortedRows) -> Option<u32> {
-        let line = |v: u64| u32::try_from(v).ok()?.checked_add(1);
-        let (col, row) = (line(self.from[0])?, line(self.from[2])?);
-        let last_col = match self.to {
-            Some(to) if to[2] != self.from[2] => return None,
-            Some(to) => line(to[0])?,
-            None => {
-                let given =
-                    |sizes: &[(u32, f64)], at: u32| sizes.iter().find(|s| s.0 == at).map(|s| s.1);
-                let height = given(&sorted.heights, row).unwrap_or(15.0) * EMU_PER_PT;
-                if (self.from[3] + self.size[1]) as f64 >= height {
-                    return None;
-                }
-                let mut end = (self.from[1] + self.size[0]) as f64;
-                let mut last = col;
-                while last <= sorted.right {
-                    // Excel's pixels for a width in characters.
-                    let width = given(&sorted.widths, last)
-                        .map_or(64.0, |w| ((256.0 * w + 18.0) / 256.0 * 7.0).trunc());
-                    if end < width * EMU_PER_PX {
-                        break;
-                    }
-                    end -= width * EMU_PER_PX;
-                    last += 1;
-                }
-                last
-            }
-        };
-        (col >= sorted.left && last_col <= sorted.right).then_some(row)
-    }
-}
-
-/// A drawing part of a sorted sheet: what lies inside a row goes with it,
-/// whatever its "move with cells" says, as in Excel.
-pub(crate) fn sorted_drawing(text: &str, sorted: &SortedRows) -> Result<Option<String>, String> {
-    let is_anchor = |name: &str| matches!(name, "oneCellAnchor" | "twoCellAnchor");
-    let mut places: Vec<Place> = Vec::new();
-    // `on_tag` and `on_text` both add to it.
-    let seen = std::cell::RefCell::new(&mut places);
-    rewrite(
-        text,
-        &mut |names, attrs| {
-            let n = names.len();
-            let local = names.last().map_or("", String::as_str);
-            let mut places = seen.borrow_mut();
-            if is_anchor(local) {
-                places.push(Place::default());
-            } else if local == "ext"
-                && n > 1
-                && names[n - 2] == "oneCellAnchor"
-                && let Some(place) = places.last_mut()
-            {
-                let size = |k| xml::attr(attrs, k).and_then(|v| v.parse().ok());
-                place.size = [size("cx").unwrap_or(0), size("cy").unwrap_or(0)];
-            }
-            TagAct::Keep
-        },
-        &mut |names, value| {
-            let n = names.len();
-            if n < 3 || !is_anchor(&names[n - 3]) {
-                return TextAct::Keep;
-            }
-            let tags = ["col", "colOff", "row", "rowOff"];
-            let Some(at) = tags.iter().position(|t| *t == names[n - 1]) else {
-                return TextAct::Keep;
-            };
-            if let Some(place) = seen.borrow_mut().last_mut() {
-                // A negative offset is inside the line before: as good as 0.
-                let value = value.trim().parse::<i64>().unwrap_or(0).max(0) as u64;
-                match names[n - 2].as_str() {
-                    "from" => place.from[at] = value,
-                    "to" => place.to.get_or_insert_default()[at] = value,
-                    _ => {}
-                }
-            }
-            TextAct::Keep
-        },
-    )?;
-    let moved: Vec<Option<u32>> = places
-        .iter()
-        .map(|place| {
-            let row = place.row(sorted)?;
-            let at = sorted.moves.binary_search_by_key(&row, |m| m.0).ok()?;
-            Some(sorted.moves[at].1)
-        })
-        .collect();
-    if moved.iter().all(Option::is_none) {
-        return Ok(Some(text.to_owned()));
-    }
-    let next = std::cell::Cell::new(0usize);
-    rewrite(
-        text,
-        &mut |names, _| {
-            if names.last().is_some_and(|l| is_anchor(l)) {
-                next.set(next.get() + 1);
-            }
-            TagAct::Keep
-        },
-        &mut |names, _| {
-            let n = names.len();
-            let ours = n > 2
-                && names[n - 1] == "row"
-                && matches!(names[n - 2].as_str(), "from" | "to")
-                && is_anchor(&names[n - 3]);
-            let at = next.get().checked_sub(1).filter(|_| ours);
-            match at.and_then(|at| *moved.get(at)?) {
-                Some(row) => TextAct::Set((row - 1).to_string()),
-                None => TextAct::Keep,
-            }
         },
     )
 }
@@ -890,73 +734,6 @@ mod tests {
     use super::*;
 
     /// Excel's answers: rows 2 to 13 of A:C turned round (row r to 15 - r).
-    #[test]
-    fn a_sort_takes_what_lies_inside_a_row() {
-        let place = |tag: &str, col: u32, row: u32, off: u32| {
-            format!(
-                "<x:{tag}><x:col>{col}</x:col><x:colOff>9</x:colOff><x:row>{row}</x:row>\
-                 <x:rowOff>{off}</x:rowOff></x:{tag}>"
-            )
-        };
-        let two = |from: (u32, u32), to: (u32, u32)| {
-            format!(
-                "<x:twoCellAnchor editAs=\"absolute\">{}{}<x:pic/></x:twoCellAnchor>",
-                place("from", from.0, from.1, 5),
-                place("to", to.0, to.1, 0)
-            )
-        };
-        let one = |col: u32, row: u32, cx: u32, cy: u32| {
-            format!(
-                "<x:oneCellAnchor>{}<x:ext cx=\"{cx}\" cy=\"{cy}\"/><x:pic><a:ext cx=\"1\" \
-                 cy=\"1\"/></x:pic></x:oneCellAnchor>",
-                place("from", col, row, 5)
-            )
-        };
-        let rows_of = |text: &str| -> Vec<String> {
-            text.split("<x:row>")
-                .skip(1)
-                .filter_map(|s| s.split('<').next())
-                .map(str::to_owned)
-                .collect()
-        };
-        let all = [
-            // Inside B4; from B4 into C4; into D4, past the sort.
-            two((1, 3), (1, 3)),
-            two((1, 3), (2, 3)),
-            two((1, 3), (3, 3)),
-            // Reaching the next row; in D, outside; in row 20, outside.
-            two((1, 4), (1, 5)),
-            two((3, 3), (3, 3)),
-            two((1, 19), (1, 19)),
-            // 40 pt rows: 30 pt tall, 40 pt tall; 100 pixels wide from B
-            // (into C) and from C (into D).
-            one(1, 5, 9525, 30 * 12_700),
-            one(1, 5, 9525, 40 * 12_700),
-            one(1, 5, 100 * 9525, 12_700),
-            one(2, 5, 100 * 9525, 12_700),
-        ];
-        let text = format!("<x:wsDr>{}</x:wsDr>", all.concat());
-        let sorted = SortedRows {
-            left: 1,
-            right: 3,
-            moves: (2..=13).map(|r| (r, 15 - r)).collect(),
-            heights: (2..=13).map(|r| (r, 40.0)).collect(),
-            widths: Vec::new(),
-        };
-        let got = match sorted_drawing(&text, &sorted) {
-            Ok(Some(got)) => got,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(
-            rows_of(&got),
-            [
-                "10", "10", "10", "10", "3", "3", "4", "5", "3", "3", "19", "19", "8", "5", "8",
-                "5"
-            ]
-        );
-        assert_eq!(got.len(), text.len() + 4, "nothing else changed");
-    }
-
     fn rows_out(at: u32, n: u32) -> SheetChange {
         SheetChange::Lines {
             sheet_id: 1,
@@ -1019,13 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn anchors_notes_and_vml_move() {
-        let d = r#"<xdr:wsDr xmlns:xdr="x"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>5</xdr:rowOff></xdr:to></xdr:twoCellAnchor></xdr:wsDr>"#;
-        let shift = LineShift::insert(Axis::Rows, 2, 3);
-        let out = ok(drawing(d, &shift)).unwrap_or_default();
-        assert!(out.contains("<xdr:row>7</xdr:row>"), "{out}");
-        assert!(out.contains("<xdr:row>12</xdr:row>"), "{out}");
-        assert!(out.contains("<xdr:col>1</xdr:col>"), "{out}");
+    fn notes_and_vml_move() {
         let c = r#"<comments><commentList><comment ref="B5" authorId="0"><text/></comment><comment ref="B3" authorId="0"><text/></comment></commentList></comments>"#;
         let out = ok(notes(c, &LineShift::delete(Axis::Rows, 3, 1))).unwrap_or_default();
         assert_eq!(
