@@ -68,6 +68,9 @@ pub enum Role {
     /// A color of the workbook's own (0xRRGGBB): fills, font and border
     /// colors. The same in light and dark appearance.
     Rgb(u32),
+    /// A font color of the workbook's own (0xRRGGBB) on a cell without a
+    /// fill: lightened in dark appearance, as far as it takes to read it.
+    FontRgb(u32),
 }
 
 /// How a text sits horizontally on its `x`; for a cell, Excel's
@@ -106,6 +109,8 @@ pub struct TextLook {
     pub size: f64,
     /// 0xRRGGBB; `None` is automatic.
     pub color: Option<u32>,
+    /// The cell has a fill: its color stays as it is in dark appearance.
+    pub on_fill: bool,
     /// 0 none, 1 single, 2 double.
     pub underline: u8,
     pub strike: bool,
@@ -124,6 +129,7 @@ impl Default for TextLook {
             font: 0,
             size: DEFAULT_FONT_SIZE,
             color: None,
+            on_fill: false,
             underline: 0,
             strike: false,
             v_align: VAlign::Bottom,
@@ -1239,7 +1245,11 @@ fn lay_out_text(
     rect: Rect,
 ) -> Placed {
     let look = cell.look;
-    let role = look.color.map_or(Role::CellText, Role::Rgb);
+    let role = match look.color {
+        None => Role::CellText,
+        Some(rgb) if look.on_fill => Role::Rgb(rgb),
+        Some(rgb) => Role::FontRgb(rgb),
+    };
     let room = (rect.w - 2.0 * CELL_PADDING - look.indent).max(0.0);
     let mut out = Vec::new();
 
@@ -1592,7 +1602,7 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
                 });
             }
         }
-    } else if let Some(cell) = active {
+    } else if let Some(cell) = active.filter(|_| !selection.blocks.is_empty()) {
         // Several blocks: a thin border around the active cell.
         items.push(Item::Outline {
             rect: Rect::new(cell.x - 1.0, cell.y - 1.0, cell.w + 1.0, cell.h + 1.0),
@@ -2018,6 +2028,22 @@ mod tests {
                 .items
                 .iter()
                 .any(|i| matches!(i, Item::Outline { width, .. } if *width == 2.0))
+        );
+    }
+
+    #[test]
+    fn without_a_block_no_cell_is_outlined() {
+        // While a picture is selected.
+        let sel = SelectionView {
+            active: (2, 2),
+            ..SelectionView::default()
+        };
+        let scene = build(&layout(), &vp(), &mut Cells::new(&[]), &sel, None);
+        assert!(
+            !scene
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Outline { .. }))
         );
     }
 

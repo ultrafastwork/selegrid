@@ -97,6 +97,7 @@ impl Looks {
             font,
             size: look.font.size * 4.0 / 3.0,
             color: self.text_color(look),
+            on_fill: look.fill.is_some(),
             underline: underlines(look.font.underline),
             strike: look.font.strike,
             v_align: match a.vertical {
@@ -144,6 +145,7 @@ impl Looks {
         let text = &mut style.text;
         if let Some(fill) = cond.fill {
             style.decor.fill = fill;
+            text.on_fill = fill.is_some();
             // Automatic text is dark on a fill, else follows the appearance.
             match fill {
                 Some(_) if text.color.is_none() => text.color = Some(auto),

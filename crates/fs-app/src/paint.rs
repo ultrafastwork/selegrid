@@ -14,7 +14,7 @@ pub const ANT_DASH: f32 = 4.0;
 /// The color of `role` in light and dark appearance.
 fn adaptive(role: Role) -> AdaptiveColor {
     match role {
-        Role::Background => AdaptiveColor::rgb(0xffffff, 0x1f1f1f),
+        Role::Background => AdaptiveColor::rgb(0xffffff, DARK_CELLS),
         Role::Gridline => AdaptiveColor::rgb(0xe1e1e1, 0x3a3a3a),
         Role::CellText => AdaptiveColor::rgb(0x000000, 0xe8e8e8),
         Role::Header => AdaptiveColor::rgb(0xf5f5f5, 0x2b2b2b),
@@ -38,7 +38,41 @@ fn adaptive(role: Role) -> AdaptiveColor {
             AdaptiveColor::rgb(light, dark)
         }
         Role::Rgb(rgb) => AdaptiveColor::rgb(rgb, rgb),
+        Role::FontRgb(rgb) => AdaptiveColor::rgb(rgb, readable_on_dark(rgb)),
     }
+}
+
+/// The cells' background in dark appearance.
+const DARK_CELLS: u32 = 0x1f_1f_1f;
+
+/// How bright a color looks, 0 to 1 (WCAG's relative luminance).
+fn luminance(rgb: u32) -> f64 {
+    let part = |shift: u32| {
+        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+}
+
+/// `rgb` mixed with as little white as makes it readable on dark cells
+/// (a contrast of 4.5, WCAG's for text).
+fn readable_on_dark(rgb: u32) -> u32 {
+    let enough = 4.5 * (luminance(DARK_CELLS) + 0.05) - 0.05;
+    let mixed = |sixteenths: u32| {
+        let part = |shift: u32| {
+            let c = (rgb >> shift) & 0xff;
+            (c + (0xff - c) * sixteenths / 16) << shift
+        };
+        part(16) | part(8) | part(0)
+    };
+    (0..16)
+        .map(mixed)
+        .find(|&c| luminance(c) >= enough)
+        .unwrap_or(0xff_ff_ff)
 }
 
 /// The colors of a formula's references while it is edited, in Excel's
@@ -285,6 +319,7 @@ fn grouped(items: &[Item]) -> Vec<&Item> {
             Item::Text { font, role, .. } => {
                 let color = match role {
                     Role::Rgb(rgb) => u64::from(*rgb) + 1,
+                    Role::FontRgb(rgb) => u64::from(*rgb) + (1 << 32),
                     _ => 0,
                 };
                 Some((font.map(|(k, s)| (k, s.to_bits())), color))
@@ -309,4 +344,26 @@ fn grouped(items: &[Item]) -> Vec<&Item> {
         out[run_start..].sort_by_key(|i| key(i));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dark_font_colors_are_lightened_only_as_far_as_needed() {
+        let contrast = |rgb| (luminance(rgb) + 0.05) / (luminance(DARK_CELLS) + 0.05);
+        // The dark grays and blues of a list made for white paper.
+        for rgb in [0x1f_29_37, 0x00_00_00, 0x001f_3864, 0xc0_00_00, 0x00_00_ff] {
+            assert!(contrast(rgb) < 4.5, "{rgb:06x}");
+            assert!(contrast(readable_on_dark(rgb)) >= 4.5, "{rgb:06x}");
+        }
+        // Colors that read already stay as they are.
+        for rgb in [0xff_ff_ff, 0xff_c0_00, 0x92_d0_50] {
+            assert_eq!(readable_on_dark(rgb), rgb);
+        }
+        // Blue stays blue.
+        let blue = readable_on_dark(0x001f_3864);
+        assert!(blue & 0xff > (blue >> 16) & 0xff);
+    }
 }
