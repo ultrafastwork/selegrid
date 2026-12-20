@@ -15,4 +15,4 @@ pub(crate) use read::SheetRules;
 pub(crate) use read::rules_of;
 pub use read::{ReadWorkbook, read};
 pub(crate) use write::FILTER_NAME;
-pub use write::{Body, Package, SaveSnapshot, write};
+pub use write::{Body, OWN_ROW_HEIGHT, Package, SaveSnapshot, write};

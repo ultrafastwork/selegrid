@@ -70,6 +70,11 @@ pub struct SaveSnapshot {
     pub(crate) digit: f64,
 }
 
+/// The row height of a sheet that comes from no file: without it Excel
+/// takes one of its own (14.25 points on some screens), and what lies over
+/// the cells changes its size.
+pub const OWN_ROW_HEIGHT: &str = "<sheetFormatPr defaultRowHeight=\"15\"/>";
+
 impl std::fmt::Debug for SaveSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SaveSnapshot")
@@ -662,6 +667,11 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             Some((w.sheet_id, (drawn, Sizes::of(w, defaults, digit))))
         })
         .collect();
+    let own_sheets: Vec<bool> = workbook
+        .worksheets
+        .iter()
+        .map(|w| !defaults.contains_key(&w.sheet_id))
+        .collect();
     let charts = chart_values(&workbook, &styles, &rules);
     let rules: Vec<_> = workbook
         .worksheets
@@ -857,6 +867,10 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 let mode = if filtered { " filterMode=\"1\"" } else { "" };
                 let tab = tab.unwrap_or_default();
                 head.insert_str(open, &format!("<sheetPr{mode}>{tab}</sheetPr>"));
+            }
+            if own_sheets.get(index).copied().unwrap_or(false) {
+                let at = ["<cols>", "<sheetData>"].iter().find_map(|t| head.find(t));
+                head.insert_str(at.unwrap_or(head.len()), OWN_ROW_HEIGHT);
             }
             let mut tail = text[at + "<sheetData>".len()..].to_owned();
             if let Some((conds, valids)) = rules.get(index) {

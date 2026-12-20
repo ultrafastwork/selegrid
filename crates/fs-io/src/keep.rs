@@ -1904,6 +1904,14 @@ fn rename_ids(
 
 /// The sheet IronCalc wrote with `kept` put back in.
 fn splice(sheet: &str, kept: &KeptSheet) -> Result<String, String> {
+    let heights = SHEET_ORDER.iter().position(|n| *n == "sheetFormatPr");
+    // The file's own default sizes instead of a new sheet's.
+    let sheet = if kept.fragments.iter().any(|(o, _)| Some(*o) == heights) {
+        Cow::Owned(sheet.replacen(fs_calc::OWN_ROW_HEIGHT, "", 1))
+    } else {
+        Cow::Borrowed(sheet)
+    };
+    let sheet = sheet.as_ref();
     let top = xml::top(sheet)?;
     let order_of = |name: &str| SHEET_ORDER.iter().position(|n| *n == xml::local(name));
     // (position, place in order, text)
@@ -2079,7 +2087,7 @@ mod tests {
 
     #[test]
     fn splices_in_schema_order() {
-        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel"><dimension ref="A1"/><sheetViews/><sheetData/><mergeCells/><hyperlinks/></worksheet>"#;
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel"><dimension ref="A1"/><sheetViews/><sheetFormatPr defaultRowHeight="15"/><sheetData/><mergeCells/><hyperlinks/></worksheet>"#;
         let kept = KeptSheet {
             fragments: vec![
                 (
@@ -2106,6 +2114,13 @@ mod tests {
                 (
                     SHEET_ORDER
                         .iter()
+                        .position(|n| *n == "sheetFormatPr")
+                        .unwrap_or(0),
+                    "<sheetFormatPr defaultRowHeight=\"14.4\"/>".to_owned(),
+                ),
+                (
+                    SHEET_ORDER
+                        .iter()
                         .position(|n| *n == "autoFilter")
                         .unwrap_or(0),
                     "<autoFilter ref=\"A1:B2\"/>".to_owned(),
@@ -2120,7 +2135,7 @@ mod tests {
         assert_eq!(
             got.as_deref(),
             Ok(
-                r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel" xmlns:x14ac="ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac"><sheetPr><tabColor rgb="FFFF0000"/></sheetPr><dimension ref="A1"/><sheetViews/><sheetData/><autoFilter ref="A1:B2"/><mergeCells/><phoneticPr fontId="1"/><hyperlinks/><drawing r:id="fs1"/><extLst><ext uri="x"/></extLst></worksheet>"#
+                r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel" xmlns:x14ac="ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac"><sheetPr><tabColor rgb="FFFF0000"/></sheetPr><dimension ref="A1"/><sheetViews/><sheetFormatPr defaultRowHeight="14.4"/><sheetData/><autoFilter ref="A1:B2"/><mergeCells/><phoneticPr fontId="1"/><hyperlinks/><drawing r:id="fs1"/><extLst><ext uri="x"/></extLst></worksheet>"#
             )
         );
     }

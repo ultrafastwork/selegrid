@@ -841,7 +841,7 @@ const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 pub use valid::{AlertStyle, RuleSet, ValidCopy, ValidKind, Validation, Validations};
 pub use valid_eval::{ListItem, ValidProblem};
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
-pub use xlsx::{Body, Package, SaveSnapshot};
+pub use xlsx::{Body, OWN_ROW_HEIGHT, Package, SaveSnapshot};
 
 /// What saving takes from the engine while it is out (`fs-core`'s
 /// exporter), to be written into a file once it is back.
