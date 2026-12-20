@@ -902,16 +902,14 @@ impl IronCalcEngine {
     ) -> Result<(), CalcError> {
         if let Criteria::Color { font, dxf } = criteria {
             let wanted = self.styles.dxf_color(*dxf, *font);
+            let wanted = wanted.filter(|&c| !*font || c != 0);
             let c = i32::try_from(col).unwrap_or(i32::MAX);
             let mut known: HashMap<u32, bool> = HashMap::new();
             for (row, keep) in rows.iter().zip(keep) {
                 let style = self.style_at(sheet, i32::try_from(*row).unwrap_or(i32::MAX), c);
-                *keep &= *known.entry(style).or_insert_with(|| {
-                    let look = self.styles.look(style);
-                    let has = if *font { look.font_color } else { look.fill };
-                    // Automatic is black.
-                    has == wanted || (*font && has.unwrap_or(0) == wanted.unwrap_or(0))
-                });
+                *keep &= *known
+                    .entry(style)
+                    .or_insert_with(|| self.styles.look(style).color_of(*font) == wanted);
             }
             return Ok(());
         }
@@ -1236,11 +1234,12 @@ impl IronCalcEngine {
         };
         for style in styles {
             let look = self.styles.look(style);
-            if !list.fills.contains(&look.fill) {
-                list.fills.push(look.fill);
+            let (fill, font) = (look.color_of(false), look.color_of(true));
+            if !list.fills.contains(&fill) {
+                list.fills.push(fill);
             }
-            if !list.fonts.contains(&look.font_color) {
-                list.fonts.push(look.font_color);
+            if !list.fonts.contains(&font) {
+                list.fonts.push(font);
             }
         }
         // Contents that show alike are one item.
@@ -1367,6 +1366,32 @@ mod tests {
                 value: value.to_owned(),
             }],
         }
+    }
+
+    /// Text written in black and text with no color of its own are one
+    /// color, as in Excel: no choice to offer.
+    #[test]
+    fn black_text_is_automatic() {
+        use crate::style::{Color, FormatChange};
+        let paint = |e: &mut IronCalcEngine, row: u32, rgb: u32| {
+            let style = e
+                .style_with(0, &FormatChange::FontColor(Color::rgb(rgb)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(e.set_style_index(0, row, 1, style), Ok(()));
+        };
+        let mut e = engine(&["a", "b", "c"]);
+        paint(&mut e, 2, 0);
+        let a = area(&e);
+        e.put_filter(0, Some(AutoFilter::new(a)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let fonts = |e: &IronCalcEngine| {
+            let mut fonts = e.filter_list(0, 1).unwrap_or_else(|e| panic!("{e}")).fonts;
+            fonts.sort_unstable();
+            fonts
+        };
+        assert_eq!(fonts(&e), [None]);
+        paint(&mut e, 3, 0xFF_0000);
+        assert_eq!(fonts(&e), [None, Some(0xFF_0000)]);
     }
 
     /// Every expected list was read off the installed Excel.

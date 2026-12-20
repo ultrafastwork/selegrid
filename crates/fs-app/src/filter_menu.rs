@@ -167,7 +167,7 @@ fn colors(
         (false, "By Cell Color", &choice.list.fills),
         (true, "By Font Color", &choice.list.fonts),
     ] {
-        if colors.iter().all(Option::is_none) {
+        if colors.len() < 2 {
             continue;
         }
         if !items.is_empty() {
@@ -211,13 +211,22 @@ fn line(label: String, enabled: bool, checked: bool, menu: bool) -> View {
         .child(text(if menu { "▸" } else { "" }).text_xs())
 }
 
-/// Opens a menu at the right of the line pressed.
-fn beside(grid: Grid, e: &PressEvent, items: Vec<MenuItem>) {
-    let at = Point {
-        x: Points(e.page_position.x.0 - e.position.x.0 + WIDTH - 20.0),
-        y: Points(e.page_position.y.0 - e.position.y.0),
-    };
-    grid.show_menu_at(items, Some(at), || {});
+/// A line that opens a menu of `items` at its right.
+fn menu_line(
+    grid: Grid,
+    label: &str,
+    enabled: bool,
+    checked: bool,
+    items: impl Fn() -> Vec<MenuItem> + 'static,
+) -> View {
+    let at = element_ref();
+    line(label.to_owned(), enabled, checked, true)
+        .element_ref(&at)
+        .on_press(move |e: &PressEvent| {
+            if enabled {
+                grid.show_menu_by(&at, e, (WIDTH - 20.0, 0.0), items());
+            }
+        })
 }
 
 fn rule() -> View {
@@ -233,12 +242,7 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
     let header = start.header.clone();
     let kind = start.kind;
     let criteria = start.criteria.clone();
-    let has_colors = start
-        .list
-        .fills
-        .iter()
-        .chain(&start.list.fonts)
-        .any(Option::is_some);
+    let has_colors = start.list.fills.len() > 1 || start.list.fonts.len() > 1;
     let choice = signal(start);
     let change = move |f: &dyn Fn(&mut FilterChoice)| {
         choice.update(|c| f(c));
@@ -253,11 +257,7 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
             send(grid, FilterAction::Set(col, criteria));
         }
     };
-    crate::grid::bind("enter", move || {
-        if !grid.menu_is_open() {
-            ok();
-        }
-    });
+    crate::grid::bind_ok(grid, ok);
     let orders = kind.orders();
     let sort = move |descending: bool| {
         line(
@@ -337,15 +337,13 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
         .shadow_md()
         .child(sort(false))
         .child(sort(true))
-        .child(
-            line("Sort by Color".to_owned(), has_colors, false, true).on_press(
-                move |e: &PressEvent| {
-                    if has_colors {
-                        beside(grid, e, sort_colors());
-                    }
-                },
-            ),
-        )
+        .child(menu_line(
+            grid,
+            "Sort by Color",
+            has_colors,
+            false,
+            sort_colors,
+        ))
         .child(rule())
         .child(
             line(
@@ -360,22 +358,20 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
                 }
             }),
         )
-        .child(
-            line("Filter by Color".to_owned(), has_colors, by_color, true).on_press(
-                move |e: &PressEvent| {
-                    if has_colors {
-                        beside(grid, e, filter_colors());
-                    }
-                },
-            ),
-        )
-        .child(
-            line(conditions_name.to_owned(), true, by_condition, true).on_press(
-                move |e: &PressEvent| {
-                    beside(grid, e, choice.with_untracked(|c| conditions(grid, c)));
-                },
-            ),
-        )
+        .child(menu_line(
+            grid,
+            "Filter by Color",
+            has_colors,
+            by_color,
+            filter_colors,
+        ))
+        .child(menu_line(
+            grid,
+            conditions_name,
+            true,
+            by_condition,
+            move || choice.with_untracked(|c| conditions(grid, c)),
+        ))
         .child(rule())
         .child(
             view().px_1().pb_1().child(
@@ -431,12 +427,12 @@ fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
                 .placement(Placement::Bottom)
                 .align(Align::Start)
                 .on_press_outside(move |_: &Point<Points>| {
-                    if !grid.menu_is_open() {
+                    if !grid.menu_took_key() {
                         grid.close_filter();
                     }
                 })
                 .on_cancel(move || {
-                    if !grid.menu_is_open() {
+                    if !grid.menu_took_key() {
                         grid.close_filter();
                     }
                 })

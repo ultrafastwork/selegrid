@@ -331,3 +331,10 @@ Checked on screen by Claude (computer use, 2026-12-20, dev-release build, dark a
 - [ ] On a screen at 150% or 200% (Settings > Display > Scale): icons and text are sharp, key tips sit on their buttons.
 - [ ] Switch Windows between light and dark with the app open: the ribbon, its menus and the File page follow.
 - [ ] Press Alt and the letters on a real keyboard, also with a non-US layout: the same buttons answer.
+
+## M8 — Data tools
+
+Claude saw sort and filter work on 2026-12-20 (listed in `progress.md`). Left for a person:
+
+- [ ] Filter a sheet of yours you know well and compare the list, the rows and the status bar's count with Excel.
+- [ ] Light mode: the filter buttons, the list and the Sort window are easy to read.

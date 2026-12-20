@@ -14,7 +14,7 @@ committed when it works. M7 is done; its lines that need a person are unticked i
   (`fs-calc/src/sort.rs`, `fs-core/src/sort.rs`). Notes and links move with their cells, in saved files too.
 - **Checked**: `excel-structure.ps1` takes `sort|Sheet|A2:F90|B,D-[|case]`; 15 sorts on copies of 7 real workbooks match
   Excel cell by cell. The only differences are the values of a circular reference the sort itself makes (we show 0,
-  Excel its last values). Not checked on screen yet.
+  Excel its last values). Seen on screen.
 - **Speed**: 1,000,000 rows: 0.2 s to find the order and 2.1 s to move, on the worker (undo 1.6 s):
   `cargo test -p fs-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
 - **Fixed on the way**: formulas linking to another workbook, which IronCalc can't read, kept their references when
@@ -26,7 +26,13 @@ committed when it works. M7 is done; its lines that need a person are unticked i
   of them. Filters in files work and save again (criteria we can't apply stay as they were).
   `fs-calc/src/filter.rs`, `fs-core/src/filter.rs`, `fs-app/src/filters.rs`, `filter_menu.rs`, `totals.rs`.
 - **Filter checked**: `excel-structure.ps1` takes `filter|Sheet|A1:F90|2|>=5`; 5 filters on copies of 3 real workbooks show
-  the same rows and hold the same cells as Excel's. Not checked on screen yet.
+  the same rows and hold the same cells as Excel's.
+- **Sort and filter on screen (Claude, 2026-12-20, dark mode)**: the list with search, years and months, colors, Number
+  Filters, Custom AutoFilter, blue row numbers, record count, status bar totals, Sort window with two levels, Sort Warning,
+  key tips, right-click, and the refusal on a table. **Fixed**: windows opened without the keyboard (typing went to the
+  grid); Enter reopened a clicked dropdown instead of OK; Escape in a dropdown could close its window; Enter in the Sort
+  Warning sorted one column apart from its rows (now it expands, as in Excel); one color alone was offered as a choice,
+  and black text wasn't "Automatic".
 - **Filter speed**: 1,000,000 rows filter in 0.2 to 1.5 s on the worker. Measuring found and fixed: 124 ms frames over
   long hidden runs (now 0.6 ms), 243 s to copy 50,000 separate rows (now 0.04 s), deleting the rows that show taking
   minutes (one pass now, 2.5 s on the worker), 16 s to list a million different texts (now 2.5 s).

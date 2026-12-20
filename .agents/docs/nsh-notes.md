@@ -257,6 +257,20 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - `.label(..)` names an icon button for screen readers. `.truncate()` needs `.flex_shrink(1.0)` in a row.
   `set_color_scheme(Appearance::Light)` overrides Windows' setting.
 
+## Learned while building the data tools (M8, 0.10.1; seen on screen 2026-12-20)
+
+- **`modal()`** works as a window of ours: it covers the app, keeps Tab inside and reports Escape (`on_cancel`). **`overlay()`**
+  with `.anchor(..)` and a virtualized **`list(..)`** inside it works for the filter's list.
+- **Focus goes to whoever asks last in a commit.** An input's `auto_focus` counts as it mounts, so a `focus()` on the canvas
+  in the same step (closing a list, then opening a window) wins and typing goes to the grid. `open_selected` (dialogs' text
+  boxes) asks on the next frame; `Grid::refocus` does nothing while a window of ours is open.
+- **Enter belongs to the focused button**, even over an `OverFocused::Always` binding: a clicked dropdown took it and
+  reopened. `bind_ok` uses `OverFocused::Pointer`: Enter is OK after a click, and presses a control Tab reached.
+- **A key press on a button has no place** (`PressEvent::clicks == 0`, position 0,0): measure the element first
+  (`Grid::show_menu_by`).
+- **The Escape that closes a native menu can also reach the window behind it**: `Grid::menu_took_key`.
+- **`alert_dialog`**: the last `.action(..)` is the default button (Enter), whatever comes first on screen.
+
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

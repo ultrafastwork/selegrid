@@ -247,8 +247,7 @@ impl GridModel {
                 continue;
             }
             styles.push(style);
-            let look = engine.style_look(style);
-            let color = if font { look.font_color } else { look.fill };
+            let color = engine.style_look(style).color_of(font);
             if !colors.contains(&color) {
                 colors.push(color);
             }

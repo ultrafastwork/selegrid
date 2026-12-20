@@ -98,6 +98,10 @@ pub struct Grid {
     /// the last one opened.
     menu_owner: Stored<Option<Owner>>,
     menu_place: Stored<Option<Point<Points>>>,
+    /// When the last menu closed ([`Grid::menu_took_key`]).
+    menu_closed: Stored<Option<Instant>>,
+    /// Finds the place of a menu a key opens ([`Grid::show_menu_by`]).
+    menu_opening: Stored<Option<Spawned<()>>>,
     /// What the ribbon's buttons show, and what it was made from: set only
     /// when it changes, so scrolling reruns nothing in the ribbon.
     pub ribbon: Signal<RibbonState>,
@@ -284,6 +288,29 @@ pub(crate) fn bind(keystroke: &str, handler: impl Fn() + 'static) {
     );
 }
 
+/// How long after a menu closes the key that closed it can still arrive
+/// elsewhere.
+const MENU_KEY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Binds Enter to what OK does in a window or list of ours while the
+/// current owner lives: from its text boxes, and from a control that was
+/// clicked. A control that Tab reached is pressed instead.
+pub(crate) fn bind_ok(grid: Grid, ok: impl Fn() + 'static) {
+    on_key_with(
+        "enter",
+        KeyOptions {
+            when: When::Always,
+            over_focused: OverFocused::Pointer,
+            ..KeyOptions::default()
+        },
+        move |_| {
+            if !grid.menu_took_key() {
+                ok();
+            }
+        },
+    );
+}
+
 /// A text box that takes the keyboard as it appears, with `text` (what it
 /// starts with) selected, so typing replaces it. `select_text_on_focus`
 /// alone leaves the text unselected when the box opens from a menu.
@@ -376,7 +403,9 @@ impl Grid {
             menu_open: signal(false),
             menu: stored(None),
             menu_owner: stored(None),
+            menu_opening: stored(None),
             menu_place: stored(None),
+            menu_closed: stored(None),
             ribbon: signal(state),
             ribbon_key: stored(None),
             hooks: stored(None),
@@ -417,6 +446,7 @@ impl Grid {
         let task = self.spawn_task(async move {
             let () = answer.await;
             grid.menu_open.set(false);
+            grid.menu_closed.replace(Some(Instant::now()));
             closed();
         });
         self.menu.replace(Some(task));
@@ -461,6 +491,48 @@ impl Grid {
         self.menu_open.set(false);
     }
 
+    /// Whether a key or press now is the menu's: it is open, or that very
+    /// key closed it (the window behind can hear it just after).
+    pub fn menu_took_key(self) -> bool {
+        self.menu_is_open()
+            || self
+                .menu_closed
+                .with(|t| t.is_some_and(|t| t.elapsed() < MENU_KEY))
+    }
+
+    /// Opens a menu at `dx`, `dy` (points) from the top left corner of
+    /// `control`, the one `e` pressed: by the pointer or by a key, which
+    /// has no place of its own.
+    pub fn show_menu_by(
+        self,
+        control: &ElementRef,
+        e: &PressEvent,
+        (dx, dy): (f32, f32),
+        items: Vec<MenuItem>,
+    ) {
+        let open = move |x: f32, y: f32| {
+            let at = Point {
+                x: Points(x + dx),
+                y: Points(y + dy),
+            };
+            self.show_menu_at(items, Some(at), || {});
+        };
+        if e.clicks > 0 {
+            open(
+                e.page_position.x.0 - e.position.x.0,
+                e.page_position.y.0 - e.position.y.0,
+            );
+            return;
+        }
+        let place = control.measure();
+        let task = self.spawn_task(async move {
+            if let Some(m) = place.await {
+                open(m.page.x.0, m.page.y.0);
+            }
+        });
+        self.menu_opening.replace(Some(task));
+    }
+
     pub fn menu_is_open(self) -> bool {
         self.menu_open.get_untracked()
     }
@@ -488,7 +560,12 @@ impl Grid {
 
     /// Gives the keyboard to the editor if a cell is edited, else to the
     /// canvas.
+    ///
+    /// A window of ours that is open keeps the keyboard.
     pub fn refocus(self) {
+        if self.dialog.with_untracked(Option::is_some) {
+            return;
+        }
         let in_bar = self.model.with(|m| match &m.editor {
             Some(e) if !m.hide_editor => Some(e.in_formula_bar()),
             _ => None,
@@ -868,8 +945,9 @@ impl Grid {
                 let answer = alert_dialog()
                     .title(title)
                     .description(body)
-                    .action("expand", "Expand the selection")
+                    // The last one is what Enter does: Excel's default.
                     .action("only", "Continue with the current selection")
+                    .action("expand", "Expand the selection")
                     .cancel("cancel", "Cancel")
                     .close_on_escape(true)
                     .show()

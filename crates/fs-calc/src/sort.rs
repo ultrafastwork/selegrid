@@ -442,9 +442,7 @@ impl IronCalcEngine {
                     };
                     let style = self.style_at(sheet, r, col);
                     let first = *looks.entry(style).or_insert_with(|| {
-                        let look = self.styles.look(style);
-                        let has = if font { look.font_color } else { look.fill };
-                        has == want
+                        self.styles.look(style).color_of(font) == want.filter(|&c| !font || c != 0)
                     });
                     SortValue::plain(NUMBER, u64::from(!first))
                 })

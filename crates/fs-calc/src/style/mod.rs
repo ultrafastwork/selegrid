@@ -509,6 +509,18 @@ pub struct CellLook {
     pub hidden: bool,
 }
 
+impl CellLook {
+    /// The color sorting and filtering by color go by: the fill, or
+    /// (`font`) the text, where black is automatic.
+    pub fn color_of(&self, font: bool) -> Option<u32> {
+        if font {
+            self.font_color.filter(|&rgb| rgb != 0)
+        } else {
+            self.fill
+        }
+    }
+}
+
 impl StyleBook {
     /// The number format code with `id`.
     pub fn code(&self, id: u32) -> String {

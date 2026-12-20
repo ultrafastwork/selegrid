@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::data::{DataAction, Dialog, SortSpec, data_rows};
 use crate::editing::Input;
 use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
-use crate::grid::Grid;
+use crate::grid::{Grid, bind_ok, open_selected};
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
 
@@ -34,21 +34,28 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
     })
 }
 
-/// A window with `title`, its `body`, and OK and Cancel.
+/// A window with `title`, its `body`, and OK and Cancel. `focus_ok`: OK
+/// has the keyboard at first (a window whose body takes it passes `false`).
 pub fn window(
     grid: Grid,
     title: &'static str,
     width: f32,
+    focus_ok: bool,
     ok: impl Fn() + Clone + 'static,
     body: impl IntoElement,
 ) -> impl IntoElement {
-    let enter = ok.clone();
-    crate::grid::bind("enter", move || {
-        if !grid.menu_is_open() {
-            enter();
+    bind_ok(grid, ok.clone());
+    let ok_button = element_ref();
+    let focusing = stored(None::<Spawned<()>>);
+    if focus_ok {
+        focusing.replace(Some(request_animation_frame(move |_| ok_button.focus())));
+    }
+    let cancel = move || {
+        if !grid.menu_took_key() {
+            grid.close_dialog();
         }
-    });
-    modal().on_cancel(move || grid.close_dialog()).child(
+    };
+    modal().on_cancel(cancel).child(
         view()
             .absolute()
             .inset(px(0.0))
@@ -74,7 +81,7 @@ pub fn window(
                             .flex_row()
                             .justify_end()
                             .gap_2()
-                            .child(button("OK", ok))
+                            .child(button("OK", ok).element_ref(&ok_button))
                             .child(button("Cancel", move || grid.close_dialog())),
                     ),
             ),
@@ -167,15 +174,11 @@ pub fn choice(
     shown: impl IntoReactive<SharedString>,
     items: impl Fn() -> Vec<MenuItem> + 'static,
 ) -> View {
+    let at = element_ref();
     framed()
         .w(px(width))
-        .on_press(move |e: &PressEvent| {
-            let at = Point {
-                x: Points(e.page_position.x.0 - e.position.x.0),
-                y: Points(e.page_position.y.0 - e.position.y.0 + 28.0),
-            };
-            grid.show_menu_at(items(), Some(at), || {});
-        })
+        .element_ref(&at)
+        .on_press(move |e: &PressEvent| grid.show_menu_by(&at, e, (0.0, 28.0), items()))
         .child(
             view()
                 .flex_1()
@@ -210,6 +213,7 @@ pub fn field(width: f32) -> nsh_core::element::Input {
 /// Excel's Custom AutoFilter window: one or two comparisons.
 fn custom_filter_window(grid: Grid, start: CustomFilter) -> impl IntoElement {
     let (kind, header) = (start.kind, start.header.clone());
+    let first = start.lines[0].1.clone();
     let spec = signal(start);
     let ok = move || {
         let spec = spec.get_untracked();
@@ -242,7 +246,7 @@ fn custom_filter_window(grid: Grid, start: CustomFilter) -> impl IntoElement {
             .gap_2()
             .child(choice(grid, 200.0, relation, items))
             .child(if i == 0 {
-                value.auto_focus(true)
+                open_selected(value, &first)
             } else {
                 value
             })
@@ -271,11 +275,12 @@ fn custom_filter_window(grid: Grid, start: CustomFilter) -> impl IntoElement {
         .child(line(1))
         .child(text("Use ? to represent any single character").text_xs())
         .child(text("Use * to represent any series of characters").text_xs());
-    window(grid, "Custom AutoFilter", 480.0, ok, body)
+    window(grid, "Custom AutoFilter", 480.0, false, ok, body)
 }
 
 /// Excel's Top 10 AutoFilter window.
 fn top_filter_window(grid: Grid, start: TopFilter) -> impl IntoElement {
+    let count = start.count.clone();
     let spec = signal(start);
     let ok = move || {
         let spec = spec.get_untracked();
@@ -311,18 +316,18 @@ fn top_filter_window(grid: Grid, start: TopFilter) -> impl IntoElement {
         .gap_2()
         .child(text("Show").text_sm())
         .child(pick(["Bottom", "Top"], |s| s.top, |s, on| s.top = on))
-        .child(
+        .child(open_selected(
             field(70.0)
-                .auto_focus(true)
                 .value(move || spec.with(|s| s.count.clone()))
                 .on_change(move |t: &str| spec.update(|s| s.count = t.to_owned())),
-        )
+            &count,
+        ))
         .child(pick(
             ["Items", "Percent"],
             |s| s.percent,
             |s, on| s.percent = on,
         ));
-    window(grid, "Top 10 AutoFilter", 380.0, ok, body)
+    window(grid, "Top 10 AutoFilter", 380.0, false, ok, body)
 }
 
 /// Excel's Sort window: levels of column, what to sort on, and order.
@@ -409,7 +414,7 @@ fn sort_window(grid: Grid, start: SortSpec) -> impl IntoElement {
             move || spec.with(|s| s.match_case),
             move || spec.update(|s| s.match_case = !s.match_case),
         ));
-    window(grid, "Sort", 680.0, ok, body)
+    window(grid, "Sort", 680.0, true, ok, body)
 }
 
 fn sort_level(
