@@ -6,6 +6,7 @@ use nsh_core::canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, Line
 use nsh_core::geometry::{point, size};
 use nsh_core::prelude::*;
 
+use crate::colors::{self, luminance};
 pub use crate::model::CELL_FONT;
 
 /// The length of a marching ant (and of the gap after it), in points.
@@ -14,26 +15,23 @@ pub const ANT_DASH: f32 = 4.0;
 /// The color of `role` in light and dark appearance.
 fn adaptive(role: Role) -> AdaptiveColor {
     match role {
-        Role::Background => AdaptiveColor::rgb(0xffffff, DARK_CELLS),
-        Role::Gridline => AdaptiveColor::rgb(0xe1e1e1, 0x3a3a3a),
-        Role::CellText => AdaptiveColor::rgb(0x000000, 0xe8e8e8),
-        Role::Header => AdaptiveColor::rgb(0xf5f5f5, 0x2b2b2b),
-        Role::HeaderSelected => AdaptiveColor::rgb(0xd9ecdf, 0x2f4a3a),
-        Role::HeaderFull => AdaptiveColor::rgb(0xa9d8bc, 0x3d6a51),
-        Role::HeaderLine => AdaptiveColor::rgb(0xd4d4d4, 0x454545),
-        Role::HeaderText => AdaptiveColor::rgb(0x444444, 0xbdbdbd),
-        Role::HeaderTextSelected => AdaptiveColor::rgb(0x0e5c2f, 0xa8e4bf),
-        Role::HeaderTextFiltered => AdaptiveColor::rgb(0x1f5fbf, 0x82b4ff),
-        Role::Button => AdaptiveColor::rgb(0xf6f6f6, 0x333333),
-        Role::ButtonFrame => AdaptiveColor::rgb(0xababab, 0x6a6a6a),
-        Role::ButtonMark => AdaptiveColor::rgb(0x444444, 0xd0d0d0),
-        Role::PictureFrame => AdaptiveColor::rgb(0x8a8a8a, 0xa8a8a8),
-        Role::HeaderAccent | Role::SelectionBorder | Role::ResizeGuide => {
-            AdaptiveColor::rgb(0x217346, 0x5dbb82)
-        }
+        Role::Background => colors::CELLS.into(),
+        Role::Gridline => colors::GRIDLINE.into(),
+        Role::CellText => colors::TEXT.into(),
+        Role::Header => colors::HEADER.into(),
+        Role::HeaderSelected => colors::HEADER_SELECTED.into(),
+        Role::HeaderFull => colors::HEADER_FULL.into(),
+        Role::HeaderLine => colors::HEADER_LINE.into(),
+        Role::HeaderText | Role::ButtonMark => colors::TEXT_MUTED.into(),
+        Role::HeaderTextSelected => colors::HEADER_SELECTED_TEXT.into(),
+        Role::HeaderTextFiltered => colors::HEADER_FILTERED_TEXT.into(),
+        Role::Button => colors::BUTTON.into(),
+        Role::ButtonFrame => colors::BUTTON_FRAME.into(),
+        Role::PictureFrame => colors::PICTURE_FRAME.into(),
+        Role::HeaderAccent | Role::SelectionBorder | Role::ResizeGuide => colors::GREEN.into(),
         Role::SelectionTint => AdaptiveColor::rgb(0x000000, 0xffffff).opacity(0.12),
-        Role::FrozenLine => AdaptiveColor::rgb(0x9b9b9b, 0x6a6a6a),
-        Role::PageBreak => AdaptiveColor::rgb(0x5a5a5a, 0xb0b0b0),
+        Role::FrozenLine => colors::FROZEN_LINE.into(),
+        Role::PageBreak => colors::PAGE_BREAK.into(),
         Role::Reference(i) => {
             let (light, dark) = REFERENCE_COLORS[usize::from(i) % REFERENCE_COLORS.len()];
             AdaptiveColor::rgb(light, dark)
@@ -52,31 +50,19 @@ fn adaptive(role: Role) -> AdaptiveColor {
 fn turned(rgb: u32) -> u32 {
     let part = |shift: u32| {
         let c = (rgb >> shift) & 0xff;
-        (0xe8 - (0xe8 - 0x1f) * c / 0xff) << shift
+        let (ink, paper) = (
+            (colors::TEXT.dark >> shift) & 0xff,
+            (colors::CELLS.dark >> shift) & 0xff,
+        );
+        (ink - (ink - paper) * c / 0xff) << shift
     };
     part(16) | part(8) | part(0)
-}
-
-/// The cells' background in dark appearance.
-const DARK_CELLS: u32 = 0x1f_1f_1f;
-
-/// How bright a color looks, 0 to 1 (WCAG's relative luminance).
-fn luminance(rgb: u32) -> f64 {
-    let part = |shift: u32| {
-        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
 }
 
 /// `rgb` mixed with as little white as makes it readable on dark cells
 /// (a contrast of 4.5, WCAG's for text).
 fn readable_on_dark(rgb: u32) -> u32 {
-    let enough = 4.5 * (luminance(DARK_CELLS) + 0.05) - 0.05;
+    let enough = 4.5 * (luminance(colors::CELLS.dark) + 0.05) - 0.05;
     let mixed = |sixteenths: u32| {
         let part = |shift: u32| {
             let c = (rgb >> shift) & 0xff;
@@ -598,7 +584,7 @@ mod tests {
 
     #[test]
     fn dark_font_colors_are_lightened_only_as_far_as_needed() {
-        let contrast = |rgb| (luminance(rgb) + 0.05) / (luminance(DARK_CELLS) + 0.05);
+        let contrast = |rgb| (luminance(rgb) + 0.05) / (luminance(colors::CELLS.dark) + 0.05);
         // The dark grays and blues of a list made for white paper.
         for rgb in [0x1f_29_37, 0x00_00_00, 0x001f_3864, 0xc0_00_00, 0x00_00_ff] {
             assert!(contrast(rgb) < 4.5, "{rgb:06x}");

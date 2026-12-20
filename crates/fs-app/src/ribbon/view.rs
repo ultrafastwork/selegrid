@@ -6,9 +6,12 @@ use nsh_base::{theme, title_bar, tooltip};
 use nsh_core::element::{ImageSrc, input, overlay, svg};
 use nsh_core::prelude::*;
 
+use crate::colors;
 use crate::ribbon::icons::{self, Icon};
 use crate::ribbon::keys::Level;
-use crate::ribbon::layout::{ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, Slot, control_width};
+use crate::ribbon::layout::{
+    ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, PANEL_GAP, Slot, control_width,
+};
 use crate::ribbon::spec::{
     Cmd, Control, FILE_KEYS, Kind, Menu, OVERFLOW_KEYS, Prompt, QUICK, TabId,
 };
@@ -25,22 +28,25 @@ const NAMES_HEIGHT: f32 = 15.0;
 /// Where the row of buttons ends in the window: menus open here.
 pub const ROW_BOTTOM: f32 = TITLE_HEIGHT + TABS_HEIGHT + ROW_HEIGHT - 2.0;
 
+/// An icon's side: Fluent's drawings are made for 20 pixels.
+const ICON: f32 = 20.0;
+
 /// Text in the ribbon.
 const TEXT: f32 = 12.0;
 
 /// The app's green, for the active tab.
 fn green() -> AdaptiveColor {
-    AdaptiveColor::rgb(0x107C41, 0x4CC38A)
+    colors::GREEN.into()
 }
 
 /// Behind a button under the pointer.
 pub fn hover() -> AdaptiveColor {
-    AdaptiveColor::rgb(0xE6E6E6, 0x3A3A3A)
+    colors::HOVER.into()
 }
 
 /// Behind a button that is on.
 fn pressed() -> AdaptiveColor {
-    AdaptiveColor::rgb(0xCFE6D9, 0x2F5542)
+    colors::PRESSED.into()
 }
 
 pub fn source(icon: Icon) -> ImageSrc {
@@ -59,12 +65,12 @@ pub fn badge(keys: impl Into<SharedString>) -> View {
         .items_center()
         .justify_center()
         .rounded(px(3.0))
-        .bg(AdaptiveColor::rgb(0x333333, 0xF0F0F0))
+        .bg(AdaptiveColor::from(colors::BADGE))
         .child(
             text(keys.into())
                 .text_size(px(11.0))
                 .whitespace_nowrap()
-                .text_color(AdaptiveColor::rgb(0xFFFFFF, 0x1A1A1A)),
+                .text_color(AdaptiveColor::from(colors::BADGE_TEXT)),
         )
 }
 
@@ -145,12 +151,12 @@ fn control_icon(ribbon: Ribbon, control: &'static Control) -> impl IntoElement {
             Some(Menu::Borders) => ImageSrc::svg_markup(&icons::borders(ribbon.borders.get())),
             _ => source(icon),
         },
-        16.0,
+        ICON,
     )
 }
 
 fn chevron() -> impl IntoElement {
-    sized(ImageSrc::svg_markup(&icons::chevron()), 8.0)
+    sized(ImageSrc::svg_markup(&icons::chevron()), 10.0)
 }
 
 /// A control with its icon, label and ▾, `width` wide.
@@ -319,7 +325,7 @@ pub fn title_row(ribbon: Ribbon) -> impl IntoElement {
     for q in &QUICK {
         let enabled = move || ribbon.state(q.enabled);
         quick = quick.child(
-            plain(q.icon, 16.0)
+            plain(q.icon, ICON)
                 .label(q.label)
                 .opacity(move || if enabled() { 1.0_f32 } else { 0.35 })
                 .tooltip(hint(q.label, q.shortcut, ""))
@@ -334,7 +340,7 @@ pub fn title_row(ribbon: Ribbon) -> impl IntoElement {
     let name = computed(move || ribbon.grid.read(|m| m.title()));
     title_bar()
         .h(px(TITLE_HEIGHT))
-        .bg(move || theme().muted)
+        .bg(AdaptiveColor::from(colors::CHROME))
         .child(quick)
         .child(
             view()
@@ -399,7 +405,7 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
         .items_center()
         .h(px(TABS_HEIGHT))
         .px(px(6.0))
-        .bg(move || theme().muted)
+        .bg(AdaptiveColor::from(colors::CHROME))
         .child(
             tab_button(ribbon, "File", FILE_KEYS, || false)
                 .on_press(move || ribbon.open_file_page(false)),
@@ -433,14 +439,14 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
             .child(
                 when(
                     move || ribbon.collapsed.get(),
-                    move || plain(Icon::Expand, 14.0),
+                    move || plain(Icon::Expand, ICON),
                 )
-                .otherwise(move || plain(Icon::Collapse, 14.0)),
+                .otherwise(move || plain(Icon::Collapse, ICON)),
             ),
     )
 }
 
-/// A group's frame: its name under the buttons, its separator at the right.
+/// A group's panel, with its name under the buttons.
 fn group_frame(slot: GroupSlot, name: &'static str) -> View {
     view()
         .absolute()
@@ -452,6 +458,16 @@ fn group_frame(slot: GroupSlot, name: &'static str) -> View {
         .justify_end()
         .child(
             view()
+                .absolute()
+                .left(px(PANEL_GAP / 2.0))
+                .right(px(PANEL_GAP / 2.0))
+                .top(px(1.0))
+                .bottom(px(1.0))
+                .rounded(px(6.0))
+                .bg(AdaptiveColor::from(colors::PANEL)),
+        )
+        .child(
+            view()
                 .flex_row()
                 .h(px(NAMES_HEIGHT))
                 .justify_center()
@@ -461,15 +477,6 @@ fn group_frame(slot: GroupSlot, name: &'static str) -> View {
                         .whitespace_nowrap()
                         .text_color(move || theme().muted_foreground),
                 ),
-        )
-        .child(
-            view()
-                .absolute()
-                .right(px(0.0))
-                .top(px(5.0))
-                .bottom(px(4.0))
-                .w(px(1.0))
-                .bg(move || theme().border),
         )
 }
 
@@ -499,7 +506,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
                     .hover(|s| s.bg(hover()))
                     .tooltip(hint(group.name, "", ""))
                     .on_press(move || ribbon.open_group(g))
-                    .child(sized(source(group.icon), 16.0))
+                    .child(sized(source(group.icon), ICON))
                     .child(chevron())
                     .child(tip(ribbon, level, group.keys))
                     .into_element(),
@@ -538,7 +545,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
                 .hover(|s| s.bg(hover()))
                 .tooltip(hint("More commands", "", ""))
                 .on_press(move || ribbon.open_overflow())
-                .child(sized(source(Icon::More), 16.0))
+                .child(sized(source(Icon::More), ICON))
                 .child(tip(ribbon, level, OVERFLOW_KEYS))
                 .into_element(),
         );
@@ -551,7 +558,7 @@ fn body(ribbon: Ribbon) -> View {
     view()
         .relative()
         .h(px(ROW_HEIGHT + NAMES_HEIGHT + 1.0))
-        .bg(move || theme().background)
+        .bg(AdaptiveColor::from(colors::CHROME))
         .border_b(px(1.0))
         .border_color(move || theme().border)
         .child(dynamic(move || {

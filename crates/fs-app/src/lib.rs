@@ -22,6 +22,7 @@ pub mod chart_edit;
 pub mod chart_windows;
 pub mod charts;
 pub mod clipboard;
+pub mod colors;
 pub mod data;
 pub mod dialogs;
 pub mod document;

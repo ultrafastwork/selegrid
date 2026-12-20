@@ -9,8 +9,10 @@ use crate::ribbon::spec::{Control, Group, Kind};
 /// A button's side, and the width its ▾ adds.
 pub const BUTTON: f32 = 24.0;
 pub const ARROW: f32 = 11.0;
-/// Space at each side of a group; its separator is at the right end.
-pub const GROUP_PAD: f32 = 4.0;
+/// Space between a group's panel and the next one's.
+pub const PANEL_GAP: f32 = 4.0;
+/// Space at each side of a group: half a gap, then inside its panel.
+pub const GROUP_PAD: f32 = 6.0;
 /// A folded group's button.
 const FOLDED: f32 = BUTTON + ARROW;
 /// Space before the first group and after the last.
@@ -154,7 +156,7 @@ fn place(groups: &[Group], reduced: &Reduced) -> (Layout, f32) {
         }
         // Its name fits under it (10 px text, a little narrower than 12).
         let name = text_width(group.name) * 0.86 + GROUP_PAD;
-        x = (x + GROUP_PAD).max(start + name) + 1.0;
+        x = (x + GROUP_PAD).max(start + name + PANEL_GAP);
         layout.groups.push(GroupSlot {
             group: g,
             x: start,

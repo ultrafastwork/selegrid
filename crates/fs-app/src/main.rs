@@ -57,7 +57,9 @@ fn main() -> std::process::ExitCode {
     }
 
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<fs_app::App>()),
+        platform::AppSource::Rust(
+            platform::Root::of::<fs_app::App>().tokens(fs_app::colors::tokens()),
+        ),
         platform::AppOptions {
             title: "FastSpreadsheet".to_owned(),
             app_id: "dev.fastspreadsheet.app".to_owned(),
