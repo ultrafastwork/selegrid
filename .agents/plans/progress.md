@@ -668,7 +668,6 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | Filter 1,000,000 rows / the list of a column of 1,000,000 different values | 0.2–1.5 s / 2.1–2.4 s on the worker, UI thread ≤ 24 ms |
 | 2026-12-20 | Conditional formats over 1,000,000 × 10: top 10 / duplicates / scale / bar, first time | 41 / 71 / 42 / 42 ms |
 | 2026-12-20 | M8 typing with 10,000 dependents (target < 100 ms) | median 2.3 ms (2.1–3.5) |
-
 | 2026-12-20 | M8, after the four checks: scroll 1,000,000 × 10 at 1200 × 800, plain (3 runs) / with rules (4 runs): frame gap mean | 16.7 / 16.7–17.1 ms in every phase; jumping 25,000 rows per frame with rules paused once for 65 ms in 2 of the 4 runs |
 | 2026-12-20 | Ctrl+Up over 50,000 hidden rows / Down one row in a filtered 1,000,000-row sheet | 9 ms / 22 µs |
 
