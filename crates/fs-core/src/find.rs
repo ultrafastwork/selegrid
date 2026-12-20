@@ -323,6 +323,12 @@ pub enum Searched {
     All(Option<(Box<dyn Command>, usize)>),
     /// What a filter's button offers.
     Filter(Result<fs_calc::FilterList, String>),
+    /// What a cell's list offers.
+    List(Vec<fs_calc::ListItem>),
+    /// Whether a cell's validation accepts what was typed.
+    Accepts(bool),
+    /// What is wrong with a validation to make.
+    Rule(Option<fs_calc::ValidProblem>),
 }
 
 impl PartialEq for Searched {
@@ -331,6 +337,9 @@ impl PartialEq for Searched {
         match (self, other) {
             (Searched::Next(a), Searched::Next(b)) => a == b,
             (Searched::Filter(a), Searched::Filter(b)) => a == b,
+            (Searched::List(a), Searched::List(b)) => a == b,
+            (Searched::Accepts(a), Searched::Accepts(b)) => a == b,
+            (Searched::Rule(a), Searched::Rule(b)) => a == b,
             (Searched::All(a), Searched::All(b)) => {
                 a.as_ref().map(|x| x.1) == b.as_ref().map(|x| x.1)
             }
@@ -339,8 +348,9 @@ impl PartialEq for Searched {
     }
 }
 
-/// A search to run on the worker, reading the engine there.
-pub type Search = Box<dyn FnOnce(&dyn Engine) -> Searched + Send>;
+/// A search to run on the worker, reading the engine there (it may try
+/// something in it and take it back).
+pub type Search = Box<dyn FnOnce(&mut dyn Engine) -> Searched + Send>;
 /// Excel's message after Replace All.
 pub fn replaced_message(count: usize) -> String {
     if count == 1 {

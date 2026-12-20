@@ -667,19 +667,32 @@ pub trait Engine: Send {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
-    /// Whether the cell's validation accepts `input`. Where only a
-    /// recalculation can tell, one is made if `recalculate`; else typed
-    /// formulas pass, and the rule reads other formulas' values from
-    /// before the edit.
+    /// Whether the cell's validation accepts `input`. The workbook is
+    /// recalculated twice when [`Engine::input_calculates`].
     fn accepts_input(
         &mut self,
         _sheet: u32,
         _row: u32,
         _col: u32,
         _input: &str,
-        _recalculate: bool,
     ) -> Result<bool, CalcError> {
         Ok(true)
+    }
+
+    /// Whether only a calculation can tell if the cell accepts `input`.
+    fn input_calculates(&self, _sheet: u32, _row: u32, _col: u32, _input: &str) -> bool {
+        false
+    }
+
+    /// Whether the cell's list has to be worked out by a calculation.
+    fn list_calculates(&self, _sheet: u32, _row: u32, _col: u32) -> bool {
+        false
+    }
+
+    /// What is wrong with a validation someone asks for, if anything; it
+    /// calculates its formulas.
+    fn validation_problem(&mut self, _sheet: u32, _rule: &Validation) -> Option<ValidProblem> {
+        None
     }
 
     /// Whether what the cell holds fits its validation.
@@ -760,7 +773,7 @@ const DEFAULT_ROW_PT: f64 = 15.0;
 const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
 pub use valid::{AlertStyle, RuleSet, ValidCopy, ValidKind, Validation, Validations};
-pub use valid_eval::ListItem;
+pub use valid_eval::{ListItem, ValidProblem};
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
 pub use xlsx::{Body, Package, SaveSnapshot};
 
@@ -1706,9 +1719,20 @@ impl Engine for IronCalcEngine {
         row: u32,
         col: u32,
         input: &str,
-        recalculate: bool,
     ) -> Result<bool, CalcError> {
-        self.input_is_valid((sheet, row, col), input, recalculate)
+        self.input_is_valid((sheet, row, col), input)
+    }
+
+    fn input_calculates(&self, sheet: u32, row: u32, col: u32, input: &str) -> bool {
+        self.input_takes_calculating((sheet, row, col), input)
+    }
+
+    fn list_calculates(&self, sheet: u32, row: u32, col: u32) -> bool {
+        self.items_take_calculating(sheet, row, col)
+    }
+
+    fn validation_problem(&mut self, sheet: u32, rule: &Validation) -> Option<ValidProblem> {
+        self.rule_problem(sheet, rule)
     }
 
     fn is_valid(&mut self, sheet: u32, row: u32, col: u32) -> bool {

@@ -167,7 +167,7 @@ impl RecalcJob {
             })
         });
         let searched = self.search.take().map(|search| {
-            let engine = self.engine.as_ref();
+            let engine = self.engine.as_mut();
             catch_unwind(AssertUnwindSafe(|| search(engine))).map_err(|payload| {
                 format!(
                     "the search failed: {}",

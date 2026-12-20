@@ -396,6 +396,14 @@ pub struct GridModel {
     pub(crate) totals: Option<crate::totals::Totals>,
     /// A filter's list for the view to open.
     pub filter_menu: Option<FilterChoice>,
+    /// A cell's list for the view to open.
+    pub valid_list: Option<crate::valid::ListChoice>,
+    /// How the entry being checked, or asked about, goes on.
+    pub(crate) entry: Option<crate::editing::Commit>,
+    /// The worker just went to check one.
+    pub(crate) entry_out: bool,
+    /// The validation the engine is looking at for the window.
+    pub(crate) checked_rule: Option<Box<(crate::valid::ValidDraft, fs_calc::Validation)>>,
     /// The file behind the workbook.
     pub doc: Document,
     /// The export the engine is out doing, if any.
@@ -486,6 +494,10 @@ impl GridModel {
             dialog: None,
             totals: None,
             filter_menu: None,
+            valid_list: None,
+            entry: None,
+            entry_out: false,
+            checked_rule: None,
             doc: Document::new_book(),
             exporting: None,
             file_task: None,
@@ -572,6 +584,7 @@ impl GridModel {
                 right: r.right,
             }),
             buttons: self.filter_buttons(),
+            list_button: self.list_button(),
             filtered: self.filtered_span(),
         }
     }
@@ -884,6 +897,10 @@ impl GridModel {
         self.message = None;
         if self.on_fill_handle(x, y) {
             self.press_fill_handle(clicks, mods);
+            return;
+        }
+        if self.list_button().is_some_and(|r| r.contains(x, y)) {
+            self.open_list();
             return;
         }
         if let Some(col) = self.filter_button_hit(x, y) {

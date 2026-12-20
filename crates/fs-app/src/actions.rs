@@ -12,6 +12,7 @@ use fs_calc::style::{FormatChange, HAlign, Underline, VAlign};
 use fs_core::command::{Batch, Command, SetCells, SetColumnWidths, SetFrozenPanes, SetRowHeights};
 use fs_core::fill::FillDirection;
 use fs_core::format::{FormatCells, Formatting, codes};
+use fs_core::rules::SetValidations;
 use fs_core::{CellEditor, CellRange, CellRef, MAX_COLS, MAX_ROWS};
 use fs_render::units::{
     DEFAULT_COLUMN_WIDTH_CHARS, DEFAULT_ROW_HEIGHT_PT, MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT,
@@ -464,7 +465,7 @@ impl GridModel {
 
     // ----- Cells -------------------------------------------------------------
 
-    /// Clear All: contents and formats, one undo.
+    /// Clear All: contents, formats and validation, one undo.
     fn clear_all(&mut self) {
         let ranges = self.selection.ranges().to_vec();
         let mut cells = BTreeSet::new();
@@ -495,6 +496,14 @@ impl GridModel {
             ranges,
             Formatting::Change(FormatChange::Clear),
         )));
+        let (valids, areas) = (self.sheet_validations(), self.selected_areas());
+        if !valids.touching(&areas).is_empty() {
+            commands.push(Box::new(SetValidations::new(
+                self.sheet,
+                "Clear All",
+                valids.without(&areas),
+            )));
+        }
         self.run(Box::new(Batch::new("Clear All", commands)));
     }
 

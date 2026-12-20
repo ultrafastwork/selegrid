@@ -26,11 +26,14 @@ use nsh_core::keymap::{Keystroke, OverFocused, When};
 use nsh_core::prelude::*;
 
 use crate::actions::{RibbonKey, RibbonState};
-use crate::editing::{Alert, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of};
+use crate::editing::{
+    Alert, Ask, CALCULATING_HINT, EditKey, Input, LINE_HEIGHT, chars_of, utf16_of,
+};
 use crate::formatting::{FormatAction, shortcut_code};
 use crate::model::{GridKey, GridModel, Mods, PointerShape};
 use crate::paint::{ANT_DASH, Palette, painter};
 use crate::sheets::{ContextKind, LineAction, SheetAction};
+use crate::valid::ValidAction;
 use fs_calc::Axis;
 use fs_calc::style::{FormatChange, Underline};
 use fs_core::format::BorderPreset;
@@ -115,6 +118,10 @@ pub struct Grid {
     pub dialog: Signal<Option<Dialog>>,
     /// The open list of a filter's button, if any.
     pub filter_menu: Signal<Option<FilterChoice>>,
+    /// The open list of a cell.
+    pub valid_list: Signal<Option<crate::valid::ListChoice>>,
+    /// The message beside the active cell.
+    pub prompt: Signal<Option<crate::valid::Prompt>>,
     /// Adds up a big selection for the status bar, slice by slice.
     totals: Stored<Option<Spawned<()>>>,
     /// The canvas takes every key (key tips or the File page show).
@@ -190,9 +197,9 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
     let plain = !m.ctrl && !m.alt;
     match e.key.as_ref() {
         "ArrowUp" => nav(NavKey::Arrow(Direction::Up)),
-        // Alt+Down opens the list of the active cell's filter button.
+        // Alt+Down opens the active cell's list, or its filter button's.
         "ArrowDown" if m.alt && !m.ctrl && !m.shift => {
-            Some(Input::Data(DataAction::Filter(FilterAction::Open(None))))
+            Some(Input::Data(DataAction::Valid(ValidAction::OpenList)))
         }
         "ArrowDown" => nav(NavKey::Arrow(Direction::Down)),
         "ArrowLeft" => nav(NavKey::Arrow(Direction::Left)),
@@ -417,6 +424,8 @@ impl Grid {
             hooks: stored(None),
             dialog: signal(None),
             filter_menu: signal(None),
+            valid_list: signal(None),
+            prompt: signal(None),
             totals: stored(None),
             all_keys: signal(false),
             owner: Owner::current(),
@@ -462,6 +471,19 @@ impl Grid {
     pub fn close_filter(self) {
         self.filter_menu.set(None);
         self.refocus();
+    }
+
+    /// Closes the open list of a cell.
+    pub fn close_list(self) {
+        self.valid_list.set(None);
+        self.refocus();
+    }
+
+    /// The same, then sends `input` in the next frame: the grid must not
+    /// hear the key that closed the list.
+    pub fn close_list_then(self, input: Input) {
+        self.valid_list.set(None);
+        self.send_next_frame(input);
     }
 
     /// Adds up the selection for the status bar: a slice now, the rest in
@@ -707,6 +729,7 @@ impl Grid {
             item("Formulas", PasteKind::Formulas, false, false),
             item("Values", PasteKind::Values, false, false),
             item("Formatting", PasteKind::Formats, false, false),
+            item("Validation", PasteKind::Validation, false, false),
             MenuItem::separator(),
             item("Transpose", PasteKind::All, true, false),
             item("Values, Transposed", PasteKind::Values, true, false),
@@ -831,6 +854,18 @@ impl Grid {
         if let Some(list) = self.model.with(|m| m.filter_menu.take()) {
             self.filter_menu.set(Some(list));
         }
+        if let Some(list) = self.model.with(|m| m.valid_list.take()) {
+            self.valid_list.set(Some(list));
+        }
+        // While the engine is out nobody knows; the message stays.
+        let prompt = self
+            .model
+            .with(|m| (!m.workbook.is_calculating()).then(|| m.prompt()));
+        if let Some(prompt) = prompt
+            && self.prompt.with_untracked(|p| *p != prompt)
+        {
+            self.prompt.set(prompt);
+        }
         self.count_totals();
         self.march_ants();
         self.refresh_ribbon();
@@ -907,6 +942,10 @@ impl Grid {
     async fn alert_loop(self) {
         while let Some(alert) = self.model.with(|m| m.alerts.pop_front()) {
             let (title, body) = alert.text();
+            if let Alert::Ask(ask) = alert {
+                self.ask(*ask).await;
+                continue;
+            }
             let mut dialog = alert_dialog().title(title).action("ok", "OK");
             if let Alert::MergeLosesValues(kind) = alert {
                 let answer = dialog
@@ -988,6 +1027,34 @@ impl Grid {
         self.refocus();
     }
 
+    /// Asks a question and sends what its answer does.
+    async fn ask(self, ask: Ask) {
+        let mut dialog = alert_dialog().title(ask.title).description(ask.text);
+        for (name, _) in &ask.answers {
+            dialog = dialog.action(*name, *name);
+        }
+        let (other, otherwise) = ask.otherwise;
+        let answer = dialog
+            .cancel(other, other)
+            .close_on_escape(true)
+            .show()
+            .await;
+        let chosen = match answer {
+            Ok(r) => ask
+                .answers
+                .into_iter()
+                .find(|(name, _)| r.action.as_deref() == Some(*name))
+                .map(|(_, input)| input),
+            Err(err) => {
+                log::error!("could not ask: {err}");
+                None
+            }
+        };
+        if let Some(input) = chosen.or(otherwise) {
+            self.send(input);
+        }
+    }
+
     /// Starts the drag auto-scroll if the pointer is past an edge and it
     /// isn't running yet.
     fn start_auto_scroll(self) {
@@ -1013,9 +1080,16 @@ impl Grid {
     /// frame: a window it opens must not hear the key that closed this one.
     pub fn close_dialog_then(self, input: Input) {
         self.close_dialog();
-        let frame = self
-            .owner
-            .run(|| request_animation_frame(move |_: Instant| self.send(input)));
+        self.send_next_frame(input);
+    }
+
+    fn send_next_frame(self, input: Input) {
+        let frame = self.owner.run(|| {
+            request_animation_frame(move |_: Instant| {
+                self.refocus();
+                self.send(input);
+            })
+        });
         self.after_dialog.replace(Some(frame));
     }
 
@@ -1073,6 +1147,7 @@ impl Grid {
         on_key_char(KeyOptions::default(), move |text| {
             if grid.dialog.with_untracked(|d| d.is_some())
                 || grid.filter_menu.with_untracked(|d| d.is_some())
+                || grid.valid_list.with_untracked(|d| d.is_some())
                 || grid.hooks().is_some_and(|h| (h.character)())
             {
                 return;
@@ -1089,7 +1164,9 @@ impl Grid {
             .overflow_hidden()
             .child(grid.canvas())
             .child(grid.cell_editor())
+            .child(crate::valid_windows::cell_prompt(grid))
             .child(crate::filter_menu::filter_menu(grid))
+            .child(crate::valid_windows::cell_list(grid))
             .child(when(editing, move || grid.edit_keys()))
     }
 

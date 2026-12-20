@@ -17,6 +17,7 @@ use fs_core::fill::{
 };
 use fs_core::filter::{fill_visible, hides_rows_of, visible_parts};
 use fs_core::format::{FormatCells, Formatting, copy_formats};
+use fs_core::rules::SetValidations;
 use fs_core::{CellRange, CellRef, Workbook};
 
 use crate::editing::Alert;
@@ -32,6 +33,8 @@ pub enum PasteKind {
     Values,
     /// Formats only.
     Formats,
+    /// Data validation only.
+    Validation,
 }
 
 /// A paste: what, and how.
@@ -48,7 +51,7 @@ impl PasteSpecial {
             what: match self.what {
                 PasteKind::Formulas => PasteWhat::Formulas,
                 PasteKind::Values => PasteWhat::Values,
-                PasteKind::All | PasteKind::Formats => PasteWhat::All,
+                PasteKind::All | PasteKind::Formats | PasteKind::Validation => PasteWhat::All,
             },
             transpose: self.transpose,
             skip_blanks: self.skip_blanks,
@@ -317,6 +320,21 @@ impl GridModel {
         let Some(target) = self.paste_target(rows, cols) else {
             return;
         };
+        if special.what == PasteKind::Validation {
+            let new = self.sheet_validations().pasted(
+                &area(&target),
+                (target.top, target.left),
+                &copy.block.valids(special.transpose),
+            );
+            if let Some(new) = new {
+                self.run(Box::new(SetValidations::new(
+                    self.sheet,
+                    "Paste Special",
+                    new,
+                )));
+            }
+            return;
+        }
         if special.what != PasteKind::Values
             && special.what != PasteKind::Formulas
             && !special.skip_blanks
@@ -368,6 +386,10 @@ impl GridModel {
     pub fn paste_foreign(&mut self, block: &Arc<ForeignBlock>, special: PasteSpecial) {
         if block.is_empty() {
             self.message = Some("There's nothing on the clipboard to paste.".to_owned());
+            return;
+        }
+        if special.what == PasteKind::Validation {
+            self.message = Some("Only cells copied here have validation to paste.".to_owned());
             return;
         }
         let (mut rows, mut cols) = (block.rows.max(1), block.cols.max(1));

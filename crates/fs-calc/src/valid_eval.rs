@@ -33,6 +33,15 @@ pub struct ListItem {
     pub input: String,
 }
 
+/// What keeps a rule from working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidProblem {
+    /// Its first (`false`) or second formula comes to an error now.
+    Error { second: bool },
+    /// Its list is neither one row nor one column.
+    NotALine,
+}
+
 /// Where a list is read from.
 struct Source {
     sheet: u32,
@@ -94,15 +103,15 @@ impl IronCalcEngine {
         of(Some(id)).or_else(|| of(None))
     }
 
-    /// The cells a list is read from; its `formula` (without `=`) as a cell
-    /// of `sheet` reads it.
-    fn list_source(&mut self, sheet: u32, formula: &str) -> Option<Source> {
+    /// The cells a list is read from when its `formula` is a reference or a
+    /// name for one; else the formula to work out, on `sheet`.
+    fn plain_source(&self, sheet: u32, formula: &str) -> Result<Source, (String, bool)> {
         let mut text = formula.trim().to_owned();
         let mut named = false;
         // A name may stand for another one.
         for _ in 0..8 {
             if let Some((sheet, area)) = self.reference(sheet, &text) {
-                return Some(Source { sheet, area, named });
+                return Ok(Source { sheet, area, named });
             }
             match self.name_formula(sheet, &text) {
                 Some(formula) => {
@@ -112,8 +121,19 @@ impl IronCalcEngine {
                 None => break,
             }
         }
-        let (sheet, area) = self.worked_out(sheet, &text)?;
-        Some(Source { sheet, area, named })
+        Err((text, named))
+    }
+
+    /// The cells a list is read from; its `formula` (without `=`) as a cell
+    /// of `sheet` reads it.
+    fn list_source(&mut self, sheet: u32, formula: &str) -> Option<Source> {
+        match self.plain_source(sheet, formula) {
+            Ok(source) => Some(source),
+            Err((text, named)) => {
+                let (sheet, area) = self.worked_out(sheet, &text)?;
+                Some(Source { sheet, area, named })
+            }
+        }
     }
 
     /// The cells a formula comes to (`OFFSET(…)`, `INDIRECT(…)`). The
@@ -344,37 +364,53 @@ impl IronCalcEngine {
         self.validations_of(sheet)?.at(row, col).cloned()
     }
 
-    /// Whether the cell's validation accepts `input`. When only a
-    /// recalculation can tell (a formula was typed, or the rule reads other
-    /// formulas), one is made if `recalculate`; else a formula passes and
-    /// the rule reads the values from before.
+    /// The rule that judges `input` typed in the cell, if one does.
+    fn judge(&self, (sheet, row, col): (u32, u32, u32), input: &str) -> Option<Validation> {
+        let rule = self.valid_rule(sheet, row, col)?;
+        let judges = rule.kind != ValidKind::Any
+            && rule.show_error
+            && !(input.is_empty() && rule.allow_blank);
+        judges.then_some(rule)
+    }
+
+    /// Whether only a calculation can tell if the cell accepts `input`.
+    pub(crate) fn input_takes_calculating(&self, cell: (u32, u32, u32), input: &str) -> bool {
+        let Some(rule) = self.judge(cell, input) else {
+            return false;
+        };
+        let (sheet, at) = (cell.0, (cell.1, cell.2));
+        let (a, b) = rule.formulas_at(at);
+        let reads = |f: &String| self.reads_formulas(sheet, f, at);
+        input.starts_with('=')
+            || match rule.kind {
+                ValidKind::Custom => true,
+                ValidKind::List => {
+                    rule.typed_items().is_none()
+                        && (reads(&a) || self.plain_source(sheet, &a).is_err())
+                }
+                _ => [&a, &b].into_iter().any(|f| {
+                    !f.is_empty()
+                        && (reads(f) || self.operand(sheet, &pinned(f)) == Operand::Formula)
+                }),
+            }
+    }
+
+    /// Whether the cell's validation accepts `input`.
     pub(crate) fn input_is_valid(
         &mut self,
         (sheet, row, col): (u32, u32, u32),
         input: &str,
-        recalculate: bool,
     ) -> Result<bool, CalcError> {
-        let Some(rule) = self.valid_rule(sheet, row, col) else {
+        let Some(rule) = self.judge((sheet, row, col), input) else {
             return Ok(true);
         };
-        if rule.kind == ValidKind::Any || !rule.show_error {
-            return Ok(true);
-        }
-        if input.is_empty() && rule.allow_blank {
-            return Ok(true);
-        }
-        let formula = input.starts_with('=');
-        if formula && !recalculate {
-            return Ok(true);
-        }
         let (a, b) = rule.formulas_at((row, col));
-        let typed_list = rule.typed_items().is_some();
-        let calculate = recalculate
-            && (formula
-                || (!typed_list
-                    && [&a, &b]
-                        .iter()
-                        .any(|f| self.reads_formulas(sheet, f, (row, col)))));
+        // A typed formula, or one the rule reads, has another value then.
+        let calculate = input.starts_with('=')
+            || (rule.typed_items().is_none()
+                && [&a, &b]
+                    .iter()
+                    .any(|f| self.reads_formulas(sheet, f, (row, col))));
         let before = self.snapshot(sheet, row, col)?;
         self.set_input(sheet, row, col, input)?;
         if calculate {
@@ -386,6 +422,45 @@ impl IronCalcEngine {
             self.recalculate();
         }
         Ok(fits)
+    }
+
+    /// What is wrong with a rule someone asks for, if anything.
+    pub(crate) fn rule_problem(&mut self, sheet: u32, rule: &Validation) -> Option<ValidProblem> {
+        let at = rule.first_cell();
+        let wrong = |second| Some(ValidProblem::Error { second });
+        match rule.kind {
+            ValidKind::Any => None,
+            ValidKind::List if rule.typed_items().is_some() => None,
+            ValidKind::List => match self.list_source(sheet, &rule.a) {
+                None => wrong(false),
+                Some(Source { area, .. }) => {
+                    let line = area.top == area.bottom || area.left == area.right;
+                    (!line).then_some(ValidProblem::NotALine)
+                }
+            },
+            _ => {
+                for (f, second) in [(&rule.a, false), (&rule.b, true)] {
+                    if !f.is_empty()
+                        && self.operand(sheet, f) == Operand::Formula
+                        && self.ask(sheet, &format!("ISERROR({f})"), at, &[at]) == [true]
+                    {
+                        return wrong(second);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the cell's list has to be worked out by a calculation.
+    pub(crate) fn items_take_calculating(&self, sheet: u32, row: u32, col: u32) -> bool {
+        self.valid_rule(sheet, row, col).is_some_and(|r| {
+            r.kind == ValidKind::List
+                && r.typed_items().is_none()
+                && self
+                    .plain_source(sheet, &r.formulas_at((row, col)).0)
+                    .is_err()
+        })
     }
 
     /// What the cell's list offers; empty without one.
@@ -440,8 +515,9 @@ impl IronCalcEngine {
             Operand::Num(n) => {
                 // A date or percentage is entered as it is shown, when that
                 // is all there is to it, to bring its format along.
-                let same =
-                    typed_number(&shown).is_some_and(|t| (t - n).abs() <= f64::EPSILON * n.abs());
+                let same = !shown.contains(':')
+                    && typed_number(&shown)
+                        .is_some_and(|t| (t - n).abs() <= f64::EPSILON * n.abs());
                 if same { shown.clone() } else { n.to_string() }
             }
             Operand::Text(t) => {
@@ -519,7 +595,7 @@ mod tests {
         inputs
             .iter()
             .copied()
-            .filter(|i| ok(e.input_is_valid((0, 1, 1), i, true)))
+            .filter(|i| ok(e.input_is_valid((0, 1, 1), i)))
             .collect()
     }
 
@@ -657,6 +733,57 @@ mod tests {
             ["40", "=20*2"]
         );
         assert_eq!(e.display_value(0, 1, 2).as_deref(), Ok("60"));
+    }
+
+    #[test]
+    fn what_takes_calculating_and_what_is_wrong() {
+        let mut e = book();
+        ok(e.set_input(0, 9, 9, "=F4"));
+        e.recalculate();
+        let kinds = [
+            (ValidKind::Whole, "5", false, None),
+            (ValidKind::Whole, "$F$4", false, None),
+            (ValidKind::Whole, "$I$9", true, None),
+            (ValidKind::Whole, "F4*2", true, None),
+            (
+                ValidKind::Whole,
+                "1/0",
+                true,
+                Some(ValidProblem::Error { second: false }),
+            ),
+            (ValidKind::List, "\"a,b\"", false, None),
+            (ValidKind::List, "$G$1:$G$5", false, None),
+            (ValidKind::List, "Named", false, None),
+            (ValidKind::List, "Off", true, None),
+            (
+                ValidKind::List,
+                "$F$1:$G$5",
+                false,
+                Some(ValidProblem::NotALine),
+            ),
+            (
+                ValidKind::List,
+                "NOPE",
+                true,
+                Some(ValidProblem::Error { second: false }),
+            ),
+            (ValidKind::Custom, "A1>2", true, None),
+            (
+                ValidKind::Custom,
+                "A1>NOPE",
+                true,
+                Some(ValidProblem::Error { second: false }),
+            ),
+        ];
+        for (kind, a, calculates, problem) in kinds {
+            let r = rule(kind, CellOp::Greater, a, "");
+            assert_eq!(e.rule_problem(0, &r), problem, "{a}");
+            e.put_validations(0, Some(Arc::new(Validations::default().with(r))));
+            assert_eq!(e.input_takes_calculating((0, 1, 1), "5"), calculates, "{a}");
+            assert!(e.input_takes_calculating((0, 1, 1), "=F4"), "{a}");
+            assert!(!e.input_takes_calculating((0, 1, 1), ""), "{a}");
+            assert!(!e.input_takes_calculating((0, 1, 2), "=F4"), "no rule");
+        }
     }
 
     #[test]

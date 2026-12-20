@@ -706,7 +706,8 @@ impl FilterUndo {
 }
 
 /// The number `text` stands for as a person types one: `1,200`, `$5`,
-/// `12%`, or a date (`3/15/2024`, `2024-03-15`, `15-Mar-24`, `Mar 15, 2024`).
+/// `12%`, a date (`3/15/2024`, `2024-03-15`, `15-Mar-24`, `Mar 15, 2024`), a
+/// time (`9:30`, `9:30:15 PM`) or both.
 pub fn typed_number(text: &str) -> Option<f64> {
     let text = text.trim();
     let (body, negative) = match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
@@ -725,7 +726,41 @@ pub fn typed_number(text: &str) -> Option<f64> {
     {
         return Some(if negative { -n * scale } else { n * scale });
     }
-    typed_date(text).map(|d| d as f64)
+    if let Some(time) = typed_time(text) {
+        return Some(time);
+    }
+    if let Some(date) = typed_date(text) {
+        return Some(date as f64);
+    }
+    text.match_indices(' ')
+        .find_map(|(at, _)| Some(typed_date(&text[..at])? as f64 + typed_time(text[at..].trim())?))
+}
+
+/// A time as a share of the day.
+fn typed_time(text: &str) -> Option<f64> {
+    let lower = text.to_lowercase();
+    let (body, half) = match (lower.strip_suffix("am"), lower.strip_suffix("pm")) {
+        (Some(body), _) => (body.trim_end(), Some(0.0)),
+        (_, Some(body)) => (body.trim_end(), Some(12.0)),
+        _ => (lower.as_str(), None),
+    };
+    let parts = body
+        .split(':')
+        .map(|p| p.parse::<u32>().ok().map(f64::from))
+        .collect::<Option<Vec<f64>>>()?;
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [h] if half.is_some() => (*h, 0.0, 0.0),
+        [h, m] => (*h, *m, 0.0),
+        [h, m, s] => (*h, *m, *s),
+        _ => return None,
+    };
+    let hours = match half {
+        Some(half) if (1.0..=12.0).contains(&hours) => hours % 12.0 + half,
+        None if hours < 24.0 => hours,
+        _ => return None,
+    };
+    (minutes < 60.0 && seconds < 60.0)
+        .then_some((hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0)
 }
 
 fn typed_date(text: &str) -> Option<i64> {

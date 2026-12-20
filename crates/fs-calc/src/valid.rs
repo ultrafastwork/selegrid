@@ -297,6 +297,14 @@ impl Validation {
         *self == other
     }
 
+    /// Gives it other formulas (as in `a` and `b`).
+    pub fn set_formulas(&mut self, a: String, b: String) {
+        if a != self.a {
+            self.quoted = None;
+        }
+        (self.a, self.b) = (a, b);
+    }
+
     /// The items of a list typed in the window; `None` when the list is
     /// read from cells.
     pub fn typed_items(&self) -> Option<Vec<String>> {
@@ -543,7 +551,8 @@ impl Validations {
     /// `rule` on its cells, in place of what they had.
     pub fn with(&self, rule: Validation) -> Validations {
         let mut new = self.without(&rule.areas);
-        new.add(rule);
+        let areas = joined(rule.areas.clone());
+        new.add(rule.on_areas(areas));
         new
     }
 

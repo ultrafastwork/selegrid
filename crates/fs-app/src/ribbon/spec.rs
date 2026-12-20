@@ -20,6 +20,7 @@ use crate::ribbon::functions::Category;
 use crate::ribbon::icons::Icon;
 use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
 use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
+use crate::valid::ValidAction;
 use fs_calc::cond::BarStyle;
 use fs_calc::{CondKind, SheetColor};
 
@@ -323,6 +324,7 @@ impl Menu {
                     item("Formulas", 'F', PasteKind::Formulas, false, false),
                     item("Values", 'V', PasteKind::Values, false, false),
                     item("Formatting", 'R', PasteKind::Formats, false, false),
+                    item("Validation", 'N', PasteKind::Validation, false, false),
                     Entry::separator(),
                     item("Transpose", 'T', PasteKind::All, true, false),
                     item("Values, Transposed", 'A', PasteKind::Values, true, false),
@@ -1405,7 +1407,24 @@ static FORMULAS: &[Group] = &[
     },
 ];
 
-static DATA: &[Group] = &[Group {
+static DATA: &[Group] = &[SORT_FILTER, DATA_TOOLS];
+
+const DATA_TOOLS: Group = Group {
+    name: "Data Tools",
+    icon: Icon::Validation,
+    keys: "ZT",
+    folds: 0,
+    controls: &[Control::new(
+        "Data Validation",
+        "VV",
+        Icon::Validation,
+        Kind::Button(|| data(DataAction::Valid(ValidAction::Open))),
+    )
+    .labelled()
+    .hint("Choose what can be typed in the selected cells, or give them a list to pick from.")],
+};
+
+const SORT_FILTER: Group = Group {
     name: "Sort & Filter",
     icon: Icon::SortFilter,
     keys: "ZS",
@@ -1461,7 +1480,7 @@ static DATA: &[Group] = &[Group {
         .shortcut("Ctrl+Alt+L")
         .hint("Filter again after cells changed."),
     ],
-}];
+};
 
 static VIEW: &[Group] = &[Group {
     name: "Window",
@@ -1641,6 +1660,7 @@ mod tests {
             ("AT", "Filter"),
             ("AC", "Clear"),
             ("AY", "Reapply"),
+            ("AVV", "Data Validation"),
             ("WFF", "Freeze Panes"),
             ("WFR", "Freeze Top Row"),
             ("WFC", "Freeze First Column"),

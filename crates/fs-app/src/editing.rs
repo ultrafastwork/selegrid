@@ -196,8 +196,19 @@ pub enum EditKey {
     ToggleMode,
 }
 
+/// A question and what each answer does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub title: String,
+    pub text: String,
+    /// The answers' names; the last one is what Enter gives.
+    pub answers: Vec<(&'static str, Input)>,
+    /// The one Escape gives too.
+    pub otherwise: (&'static str, Option<Input>),
+}
+
 /// A message for the view to show in a dialog, as Excel does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Alert {
     /// A formula that doesn't parse; editing goes on.
     FormulaProblem,
@@ -228,6 +239,8 @@ pub enum Alert {
         expanded: CellRange,
         descending: Option<bool>,
     },
+    /// Data validation's questions.
+    Ask(Box<Ask>),
 }
 
 impl Alert {
@@ -265,6 +278,8 @@ impl Alert {
                 ),
             ),
             Alert::Refused(why) | Alert::Info(why) => ("FastSpreadsheet", why.clone()),
+            // The view shows its own title.
+            Alert::Ask(ask) => ("", ask.text.clone()),
             Alert::SortExpand { .. } => (
                 "Sort Warning",
                 "FastSpreadsheet found data next to your selection. Since you have not selected \
@@ -277,7 +292,7 @@ impl Alert {
 
 /// How a commit moves on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Commit {
+pub(crate) enum Commit {
     /// Enter, Tab and their Shift forms.
     Advance(Advance),
     /// An arrow in Enter mode: commits and moves (Shift: extends).
@@ -329,6 +344,22 @@ impl GridModel {
     }
 
     fn dispatch(&mut self, input: Input) {
+        // A commit it makes may have to be checked on the worker first; then
+        // it is taken in again after that. Keys that commit aren't: how they
+        // go on is kept with the entry.
+        let again = match &input {
+            Input::EditKey(_) | Input::Key(..) => None,
+            _ => self.editor.is_some().then(|| input.clone()),
+        };
+        self.take_in(input);
+        if std::mem::take(&mut self.entry_out)
+            && let Some(input) = again
+        {
+            self.queue.push_front(input);
+        }
+    }
+
+    fn take_in(&mut self, input: Input) {
         match input {
             Input::Resize(w, h) => self.resize(w, h),
             Input::Wheel { dx, dy, x, y } => {
@@ -714,7 +745,19 @@ impl GridModel {
             self.hide_editor = false;
             return false;
         }
-        self.editor = None;
+        if !self.takes_entry(cell, &input, how) {
+            return false;
+        }
+        self.enter(how);
+        true
+    }
+
+    /// Enters the edit, which was checked, and moves on.
+    pub(crate) fn enter(&mut self, how: Commit) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        let (input, cell) = (editor.input(), editor.cell());
         self.hide_editor = false;
         if how == Commit::Fill {
             self.fill(cell, &input);
@@ -754,7 +797,6 @@ impl GridModel {
             self.selection.active()
         };
         self.reveal(target);
-        true
     }
 
     /// After typing into `cell`: text with line breaks (Alt+Enter) turns

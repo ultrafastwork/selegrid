@@ -16,6 +16,7 @@ use crate::grid::{Grid, bind_ok, open_selected};
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
 use crate::rule_windows::{rule_window, rules_window};
+use crate::valid_windows::validation_window;
 
 /// The most columns the Sort window's menus list.
 const MENU_COLUMNS: usize = 200;
@@ -31,6 +32,7 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
                 Dialog::TopFilter(spec) => top_filter_window(grid, spec).into_element(),
                 Dialog::Rule(draft) => rule_window(grid, *draft).into_element(),
                 Dialog::Rules(list) => rules_window(grid, *list).into_element(),
+                Dialog::Valid(draft) => validation_window(grid, *draft).into_element(),
             })
             .into_iter()
             .collect::<Vec<_>>()

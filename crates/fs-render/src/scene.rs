@@ -413,6 +413,8 @@ pub struct SelectionView {
     pub fill_preview: Option<Block>,
     /// The filter's buttons.
     pub buttons: Vec<FilterButton>,
+    /// The button of the active cell's list, where it is in the view.
+    pub list_button: Option<Rect>,
     /// The rows a working filter judges (first, last): their numbers are
     /// blue.
     pub filtered: Option<(u32, u32)>,
@@ -575,6 +577,13 @@ pub fn build(
         draw_pane(&mut items, pane, cells, selection, layout, &merges);
     }
 
+    if let Some(r) = selection.list_button {
+        draw_button_face(&mut items, r);
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for (i, half) in ARROW.into_iter().enumerate() {
+            draw_mark(&mut items, x, y - 1.0 + i as f64, half);
+        }
+    }
     draw_headers(&mut items, &vp, &rows, &cols, selection, layout);
 
     // Frozen-pane lines.
@@ -887,6 +896,30 @@ fn draw_pane(
     }
 }
 
+/// A button's arrow down: half the width of each 1-point line of it.
+const ARROW: [f64; 4] = [3.5, 2.5, 1.5, 0.5];
+
+fn draw_button_face(items: &mut Vec<Item>, r: Rect) {
+    items.push(Item::Fill {
+        rect: r,
+        role: Role::Button,
+    });
+    items.push(Item::Outline {
+        rect: r,
+        role: Role::ButtonFrame,
+        width: 1.0,
+    });
+}
+
+/// A 1-point line of a button's mark, `half` wide on both sides of `x`:
+/// triangles and funnels are made of them.
+fn draw_mark(items: &mut Vec<Item>, x: f64, y: f64, half: f64) {
+    items.push(Item::Fill {
+        rect: Rect::new(x - half, y, 2.0 * half, 1.0),
+        role: Role::ButtonMark,
+    });
+}
+
 /// The filter buttons in this pane.
 fn draw_buttons(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionView) {
     for b in &selection.buttons {
@@ -898,23 +931,9 @@ fn draw_buttons(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionVie
         if r.w < 6.0 || r.h < 6.0 {
             continue;
         }
-        items.push(Item::Fill {
-            rect: r,
-            role: Role::Button,
-        });
-        items.push(Item::Outline {
-            rect: r,
-            role: Role::ButtonFrame,
-            width: 1.0,
-        });
+        draw_button_face(items, r);
         let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        // Triangles and funnels out of rows of 1-point lines.
-        let mut bar = |x: f64, y: f64, half: f64| {
-            items.push(Item::Fill {
-                rect: Rect::new(x - half, y, 2.0 * half, 1.0),
-                role: Role::ButtonMark,
-            });
-        };
+        let mut bar = |x: f64, y: f64, half: f64| draw_mark(items, x, y, half);
         if b.active {
             let x = if b.sorted.is_some() { cx + 2.0 } else { cx };
             for (i, half) in [4.5, 3.5, 2.5, 1.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
@@ -922,7 +941,7 @@ fn draw_buttons(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionVie
             }
         } else {
             let x = if b.sorted.is_some() { cx + 2.0 } else { cx };
-            for (i, half) in [3.5, 2.5, 1.5, 0.5].into_iter().enumerate() {
+            for (i, half) in ARROW.into_iter().enumerate() {
                 bar(x, cy - 1.0 + i as f64, half);
             }
         }

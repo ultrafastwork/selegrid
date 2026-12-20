@@ -11,6 +11,7 @@ use crate::editing::Alert;
 use crate::filters::{CustomFilter, FilterAction, TopFilter};
 use crate::model::GridModel;
 use crate::rules::{RuleAction, RuleDraft, RuleList};
+use crate::valid::{ValidAction, ValidDraft};
 
 /// Excel's message for several selected blocks.
 pub(crate) const ONE_RANGE: &str = "This action won't work on multiple selections.";
@@ -33,6 +34,8 @@ pub enum DataAction {
     Filter(FilterAction),
     /// Conditional formatting's commands.
     Rules(RuleAction),
+    /// Data validation's commands.
+    Valid(ValidAction),
 }
 
 /// What the Sort window holds.
@@ -76,11 +79,17 @@ pub enum Dialog {
     Rule(Box<RuleDraft>),
     /// The conditional formatting rules manager.
     Rules(Box<RuleList>),
+    /// Data validation.
+    Valid(Box<ValidDraft>),
 }
 
 impl GridModel {
     pub(crate) fn data_action(&mut self, action: DataAction) {
         self.message = None;
+        if let DataAction::Valid(ValidAction::Answer(answer)) = action {
+            // It is about the edit that goes on.
+            return self.answer_entry(answer);
+        }
         if self.editor.is_some() && !self.commit_for_save() {
             return;
         }
@@ -91,6 +100,7 @@ impl GridModel {
             DataAction::ApplySort(spec) => self.apply_sort(spec),
             DataAction::Filter(action) => self.filter_action(action),
             DataAction::Rules(action) => self.rule_action(action),
+            DataAction::Valid(action) => self.valid_action(action),
         }
     }
 

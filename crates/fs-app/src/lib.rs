@@ -40,6 +40,8 @@ pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
 pub mod totals;
+pub mod valid;
+pub mod valid_windows;
 
 use files::Files;
 use fs_core::Workbook;

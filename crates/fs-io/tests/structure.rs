@@ -550,14 +550,8 @@ fn validations_round_trip() {
         let items = opened.engine.list_items(0, 5, 2);
         let shown: Vec<String> = items.into_iter().map(|i| i.shown).collect();
         assert_eq!(shown, ["item0", "item1", "item2", "item3"]);
-        assert_eq!(
-            opened.engine.accepts_input(0, 5, 1, "blue", true),
-            Ok(false)
-        );
-        assert_eq!(
-            opened.engine.accepts_input(0, 5, 2, "ITEM3", true),
-            Ok(true)
-        );
+        assert_eq!(opened.engine.accepts_input(0, 5, 1, "blue"), Ok(false));
+        assert_eq!(opened.engine.accepts_input(0, 5, 2, "ITEM3"), Ok(true));
     };
     check(&mut opened);
     save(&mut opened, &saved);

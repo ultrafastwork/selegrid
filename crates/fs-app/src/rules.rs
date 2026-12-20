@@ -643,7 +643,7 @@ impl GridModel {
     }
 
     /// The selected blocks.
-    fn selected_areas(&self) -> Vec<CellArea> {
+    pub(crate) fn selected_areas(&self) -> Vec<CellArea> {
         let area = |r: &CellRange| CellArea {
             top: r.top,
             left: r.left,

@@ -61,6 +61,7 @@ pub enum Icon {
     Filter,
     ClearFilter,
     Reapply,
+    Validation,
     Find,
     Function,
     Financial,
@@ -378,6 +379,9 @@ pub fn markup(icon: Icon) -> String {
         Icon::Filter => accent(ORANGE, "M2 2.6H14L9.6 7.6V12.4L6.4 14V7.6Z"),
         Icon::ClearFilter => {
             line("M1.6 2.6H12L8.2 7V11L5.4 12.4V7Z") + &accent(RED, "M10.4 9.8L14.4 13.8M14.4 9.8L10.4 13.8")
+        }
+        Icon::Validation => {
+            line("M2 2.2H11V5.4H2ZM2 7.6H8M2 7.6V10.8H7") + &accent(GREEN, "M8.4 11.4L10.6 13.6L14.4 8.6")
         }
         Icon::Reapply => {
             line("M1.6 2.6H11L7.6 6.6V11L5 12.4V6.6Z")

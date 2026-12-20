@@ -593,7 +593,7 @@ impl GridModel {
 
     fn read_engine_within(&mut self, size: u64, search: Search, within: Option<CellRange>) {
         if size <= SEARCH_HERE {
-            let found = search(self.workbook.engine());
+            let found = search(self.workbook.engine_mut());
             self.searched(found, within);
             return;
         }
@@ -624,6 +624,9 @@ impl GridModel {
     fn searched(&mut self, found: Searched, within: Option<CellRange>) {
         match found {
             Searched::Filter(list) => self.filter_listed(list),
+            Searched::List(items) => self.list_read(items),
+            Searched::Accepts(accepts) => self.entry_checked(accepts),
+            Searched::Rule(problem) => self.rule_checked(problem),
             Searched::Next(found) => {
                 self.find_next(&FindOptions::default(), within, false, Some(found));
             }
