@@ -1398,6 +1398,9 @@ impl IronCalcEngine {
         undo.filter = self.shift_filter(sheet, &shift)?;
         self.shift_rules(&names, sheet, &shift);
         self.shift_drawings(sheet, &shift);
+        if let Some(page) = self.pages.get(&sheet_id).and_then(|p| p.shifted(&shift)) {
+            self.pages.insert(sheet_id, Arc::new(page));
+        }
         Ok(undo)
     }
 
@@ -2204,6 +2207,7 @@ impl IronCalcEngine {
         self.conds.remove(&sheet_id);
         self.valids.remove(&sheet_id);
         self.drawings.remove(&sheet_id);
+        self.pages.remove(&sheet_id);
         self.change_rule_formulas(&|f| remove_sheet_in_formula(f, &name));
         self.changes.push(SheetChange::Removed { sheet_id, name });
         Ok(SheetUndo {

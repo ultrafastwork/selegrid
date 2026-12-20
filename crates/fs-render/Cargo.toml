@@ -10,3 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+fontdb = "0.24.0"
+krilla = "0.8.2"
+skrifa = "0.42.1"

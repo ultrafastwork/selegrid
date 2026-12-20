@@ -618,3 +618,96 @@ fn zoom_and_views_are_kept_saved_twice() {
     assert!(sheet.contains("rightToLeft=\"1\""), "{sheet}");
     package.check_consistent();
 }
+
+/// How each sheet prints comes back the same, saved twice, and what the app
+/// changes is written over it.
+#[test]
+fn page_setup_is_kept_saved_twice() {
+    use fs_calc::{CellArea, Margins, PageSetup, PrintErrors};
+    let mut wb = Workbook::new();
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.set_name("Two words"));
+        ok(ws.write(0, 0, 1));
+        ws.set_zoom(85);
+        ws.set_paper_size(9);
+        ws.set_landscape();
+        ws.set_margins(0.5, 0.6, 0.7, 0.8, 0.2, 0.25);
+        ws.set_print_fit_to_pages(1, 0);
+        ws.set_print_center_horizontally(true);
+        ws.set_print_gridlines(true);
+        ws.set_header("&L&\"Arial,Bold\"&A&RPage &P of &N");
+        ws.set_footer("&C&D <&F>");
+        ok(ws.set_print_area(0, 0, 40, 7));
+        ok(ws.set_repeat_rows(0, 1));
+        ok(ws.set_repeat_columns(0, 0));
+        ok(ws.set_page_breaks(&[10, 20]));
+    }
+    {
+        let ws = wb.add_worksheet();
+        ws.set_print_scale(75);
+        ws.set_print_headings(true);
+        ws.set_print_black_and_white(true);
+        ws.set_page_order(false);
+        ws.set_print_first_page_number(4);
+        ok(ws.set_vertical_page_breaks(&[3]));
+    }
+    wb.add_worksheet();
+    let paths = [
+        temp("pages-1.xlsx"),
+        temp("pages-2.xlsx"),
+        temp("pages-3.xlsx"),
+        temp("pages-4.xlsx"),
+    ];
+    ok(std::fs::write(&paths[0], ok(wb.save_to_buffer())));
+    let setups =
+        |o: &fs_io::Opened| -> Vec<PageSetup> { (0..3).map(|s| o.engine.page_setup(s)).collect() };
+
+    let mut opened = open(&paths[0]);
+    let before = setups(&opened);
+    let first = &before[0];
+    assert!(first.landscape && first.fit && first.center_across && first.gridlines);
+    assert_eq!((first.paper, first.fit_wide, first.fit_tall), (9, 1, 0));
+    assert_eq!((first.margins.left, first.margins.bottom), (0.5, 0.8));
+    assert_eq!(first.row_breaks, [11, 21]);
+    assert_eq!(first.area.len(), 1);
+    assert_eq!(
+        (first.title_rows, first.title_cols),
+        (Some((1, 2)), Some((1, 1)))
+    );
+    assert_eq!(first.head_foot.footer, "&C&D <&F>");
+    let second = &before[1];
+    assert!(second.headings && second.black_and_white && second.across_first);
+    assert_eq!((second.scale, second.first_page), (75, Some(4)));
+    assert_eq!(second.col_breaks, [4]);
+    save(&mut opened, &paths[1], FileFormat::Xlsx);
+    let mut opened = open(&paths[1]);
+    assert_eq!(setups(&opened), before);
+
+    let mut page = first.clone();
+    page.paper = 8;
+    page.landscape = false;
+    page.fit = false;
+    page.scale = 60;
+    page.margins = Margins::NARROW;
+    page.errors = PrintErrors::ALL[1];
+    page.area = vec![CellArea {
+        top: 2,
+        left: 2,
+        bottom: 9,
+        right: 4,
+    }];
+    page.title_rows = None;
+    page.title_cols = None;
+    page.row_breaks = vec![6];
+    ok(opened.engine.set_page_setup(0, &page));
+    save(&mut opened, &paths[2], FileFormat::Xlsx);
+    let mut opened = open(&paths[2]);
+    assert_eq!(opened.engine.page_setup(0), page);
+    assert_eq!(setups(&opened)[1..], before[1..]);
+    assert_eq!(opened.engine.file_view(0).zoom, 85);
+    save(&mut opened, &paths[3], FileFormat::Xlsx);
+    let opened = open(&paths[3]);
+    assert_eq!(opened.engine.page_setup(0), page);
+    Package::read(&paths[3]).check_consistent();
+}

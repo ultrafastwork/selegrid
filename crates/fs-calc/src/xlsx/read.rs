@@ -20,6 +20,7 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 
 use crate::cond::{COND_EXT, CondFormats};
 use crate::filter::AutoFilter;
+use crate::page::{PAGE_ELEMENTS, PageSetup};
 use crate::valid::{VALID_EXT, Validations};
 
 use super::assemble::{SheetBuild, SheetFormulas, StringTable};
@@ -52,6 +53,7 @@ pub struct SheetRules {
     /// The default row height (points) and column width (characters), if
     /// the file says them, and the digits it has instead of the latter.
     pub defaults: (Option<f64>, Option<f64>, f64),
+    pub page: Option<PageSetup>,
     /// Its `<sheetView>` (the first: the workbook's first window).
     pub view: Option<tree::Elem>,
 }
@@ -69,11 +71,14 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
     let root = tree::root_of(&split.head)?;
     let defaults = default_sizes(&split.head)?;
     let view = tree::find(&split.head, &root, "sheetView")?;
+    let properties = tree::find(&split.head, &root, "sheetPr")?;
+    let properties = properties.as_ref().and_then(|p| p.child("pageSetUpPr"));
     let part = if split.tail.is_empty() {
         &mut split.head
     } else {
         &mut split.tail
     };
+    let page = PageSetup::from_xml(tree::take(part, &root, &PAGE_ELEMENTS)?, properties);
     let mut found = tree::take(part, &root, &OWN_RULES)?;
     // The other entries of xtLst mean nothing to IronCalc; `fs-io` keeps
     // them from the file.
@@ -99,6 +104,7 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
         conds: CondFormats::from_xml(&found, newer.as_ref()),
         valids,
         defaults,
+        page,
         view,
     })
 }
@@ -245,6 +251,16 @@ fn skeleton<R: Read + Seek>(
         out.raw_copy_file(file).map_err(zip_err)?;
     }
     Ok(out.finish().map_err(zip_err)?.into_inner())
+}
+
+/// Gives a workbook IronCalc read the names it cut short.
+pub(crate) fn restore_names<R: Read + Seek>(
+    workbook: &mut Workbook,
+    file: R,
+) -> Result<(), String> {
+    let mut zip = ZipArchive::new(file).map_err(zip_err)?;
+    let xml = read_part(&mut zip, "xl/workbook.xml")?.unwrap_or_default();
+    super::names::restore_lists(workbook, &xml)
 }
 
 fn import(skeleton: &[u8], name: &str) -> Result<Workbook, String> {
@@ -416,6 +432,8 @@ pub fn read<R: Read + Seek>(
         .collect();
     let mut workbook = import(&skeleton(&mut zip, &sheets)?, name)?;
     drop(sheets);
+    let part = read_part(&mut zip, "xl/workbook.xml")?.unwrap_or_default();
+    super::names::restore_lists(&mut workbook, &part)?;
     if workbook.worksheets.len() != builds.len() {
         return Err("the workbook's sheets couldn't be matched to its parts".to_owned());
     }

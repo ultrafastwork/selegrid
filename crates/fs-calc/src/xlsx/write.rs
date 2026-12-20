@@ -35,6 +35,7 @@ use crate::chart::{Cells, Points};
 use crate::cond::CondFormats;
 use crate::drawing::{DEFAULT_SIZES, Drawings, Sizes};
 use crate::filter::AutoFilter;
+use crate::page::PageSetup;
 use crate::valid::{RuleSet, Validations};
 use crate::view::{SheetView, Views};
 
@@ -708,6 +709,11 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         .map(|w| !defaults.contains_key(&w.sheet_id))
         .collect();
     let charts = chart_values(&workbook, &styles, &rules);
+    let pages: Vec<Option<Arc<PageSetup>>> = workbook
+        .worksheets
+        .iter()
+        .map(|w| rules.pages.get(&w.sheet_id).cloned())
+        .collect();
     let rules: Vec<_> = workbook
         .worksheets
         .iter()
@@ -722,6 +728,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         .map(|w| filters.get(&w.sheet_id).cloned())
         .collect();
     name_filters(&mut workbook, &filters);
+    let name_lists = super::names::lists(&workbook);
     let strings = std::mem::take(&mut workbook.shared_strings);
     // IronCalc doesn't write tab colors.
     let tab_colors: Vec<Option<String>> = workbook
@@ -899,14 +906,16 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             let filter = filters.get(index).and_then(Option::as_ref);
             let tab = tab_colors.get(index).cloned().flatten();
             let filtered = filter.is_some_and(|f| f.is_active());
-            if tab.is_some() || filtered {
+            let page = pages.get(index).and_then(Option::as_ref);
+            let fit = page.and_then(|p| p.properties_xml());
+            if tab.is_some() || filtered || fit.is_some() {
                 let open = head
                     .find("<worksheet")
                     .and_then(|w| head[w..].find('>').map(|g| w + g + 1))
                     .ok_or_else(|| format!("{name} has no worksheet tag"))?;
                 let mode = if filtered { " filterMode=\"1\"" } else { "" };
-                let tab = tab.unwrap_or_default();
-                head.insert_str(open, &format!("<sheetPr{mode}>{tab}</sheetPr>"));
+                let (tab, fit) = (tab.unwrap_or_default(), fit.unwrap_or_default());
+                head.insert_str(open, &format!("<sheetPr{mode}>{tab}{fit}</sheetPr>"));
             }
             if own_sheets.get(index).copied().unwrap_or(false) {
                 let at = ["<cols>", "<sheetData>"].iter().find_map(|t| head.find(t));
@@ -915,6 +924,9 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             let mut tail = text[at + "<sheetData>".len()..].to_owned();
             if let Some((conds, valids)) = rules.get(index) {
                 put_rules(&mut tail, conds.as_deref(), valids.as_deref())?;
+            }
+            if let Some(page) = page {
+                put_page(&mut tail, page)?;
             }
             if let Some(filter) = filter {
                 // Right after the cells in the schema's order (what `fs-io`
@@ -946,6 +958,7 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 }),
             ));
         } else if name == "xl/workbook.xml" {
+            super::names::put_lists(&mut bytes, &name_lists)?;
             let mut text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
             // Excel hides the names it gives filters' ranges.
             let named = format!("<definedName name=\"{FILTER_NAME}\"");
@@ -1022,6 +1035,23 @@ fn put_rules(
             .ok_or("the engine wrote no end of the sheet")?;
         tail.insert_str(end, &format!("<extLst>{newer}</extLst>"));
     }
+    Ok(())
+}
+
+/// Puts a sheet's page setup into what follows its cells: after the links,
+/// or the last of the rules.
+fn put_page(tail: &mut String, page: &PageSetup) -> Result<(), String> {
+    let at = [
+        "</hyperlinks>",
+        "</dataValidations>",
+        "</conditionalFormatting>",
+        "</mergeCells>",
+        "</sheetData>",
+    ]
+    .iter()
+    .find_map(|end| tail.rfind(end).map(|at| at + end.len()))
+    .ok_or("the engine wrote no end of the cells")?;
+    tail.insert_str(at, &page.to_xml());
     Ok(())
 }
 

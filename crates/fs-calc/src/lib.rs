@@ -22,6 +22,7 @@ pub mod drawing;
 pub mod filter;
 pub mod foreign;
 mod formats;
+pub mod page;
 mod rules;
 pub mod sort;
 pub mod structure;
@@ -41,6 +42,7 @@ pub use cond_eval::{BarLook, CondLook};
 pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
 pub use formats::{Shown, is_date_format, now_text};
+pub use page::{HeaderFooter, Margins, PageSetup, PageUndo, Paper, PrintErrors};
 pub use sort::{SortKey, SortOn, SortUndo};
 use style::{CellLook, FormatChange, StyleBook};
 
@@ -676,6 +678,20 @@ pub trait Engine: Send {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
+    // ----- Page setup (M11, `page.rs`) -------------------------------------
+
+    /// How the sheet is printed.
+    fn page_setup(&self, _sheet: u32) -> PageSetup {
+        PageSetup::default()
+    }
+
+    /// Prints the sheet another way; what puts the old one back.
+    fn set_page_setup(&mut self, _sheet: u32, _page: &PageSetup) -> Result<PageUndo, CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    fn unset_page_setup(&mut self, _undo: PageUndo) {}
+
     // ----- Data validation (M8, `valid.rs`) --------------------------------
 
     /// What the sheet's cells accept.
@@ -1109,6 +1125,8 @@ pub struct IronCalcEngine {
     conds: HashMap<u32, Arc<CondFormats>>,
     /// By sheet id: what its cells accept (`valid.rs`).
     valids: HashMap<u32, Arc<Validations>>,
+    /// By sheet id: how it is printed (`page.rs`).
+    pages: HashMap<u32, Arc<PageSetup>>,
     cond_cache: RefCell<HashMap<u32, cond_eval::CondCache>>,
     /// IronCalc worked out every formula itself since the model was made.
     evaluated: bool,
@@ -1131,6 +1149,7 @@ impl IronCalcEngine {
             filters: HashMap::new(),
             conds: HashMap::new(),
             valids: HashMap::new(),
+            pages: HashMap::new(),
             cond_cache: RefCell::default(),
             evaluated: false,
         };
@@ -1152,6 +1171,9 @@ impl IronCalcEngine {
             }
             if let Some(v) = rules.valids {
                 self.valids.insert(ws.sheet_id, Arc::new(v));
+            }
+            if let Some(p) = rules.page {
+                self.pages.insert(ws.sheet_id, Arc::new(p));
             }
             if let Some(view) = rules.view {
                 // IronCalc reads them of sheets with one view only.
@@ -1256,6 +1278,7 @@ impl IronCalcEngine {
                     }
                     other => other.to_string(),
                 })?;
+            xlsx::restore_names(&mut workbook, io::Cursor::new(bytes))?;
             let rules = xlsx::rules_of(io::Cursor::new(bytes))?;
             drop_filter_names(&mut workbook, &rules);
             ironcalc::base::Model::from_workbook(workbook, "en").map(|m| (m, rules))
@@ -1825,6 +1848,20 @@ impl Engine for IronCalcEngine {
 
     fn put_rules(&mut self, rules: &RuleSet) {
         self.put_rule_set(rules.clone());
+    }
+
+    fn page_setup(&self, sheet: u32) -> PageSetup {
+        self.page_setup_of(sheet)
+    }
+
+    fn set_page_setup(&mut self, sheet: u32, page: &PageSetup) -> Result<PageUndo, CalcError> {
+        let undo = self.page_undo(sheet)?;
+        self.put_page_setup(sheet, page)?;
+        Ok(undo)
+    }
+
+    fn unset_page_setup(&mut self, undo: PageUndo) {
+        self.take_back_page(undo);
     }
 
     fn validations(&self, sheet: u32) -> Option<Arc<Validations>> {

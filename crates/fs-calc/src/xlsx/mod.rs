@@ -4,6 +4,7 @@
 
 mod assemble;
 mod cells;
+mod names;
 mod read;
 pub(crate) mod tree;
 mod write;
@@ -12,7 +13,7 @@ pub mod zip;
 
 pub use assemble::{SharedGroup, SheetFormulas};
 pub(crate) use read::SheetRules;
-pub(crate) use read::rules_of;
 pub use read::{ReadWorkbook, read};
+pub(crate) use read::{restore_names, rules_of};
 pub(crate) use write::FILTER_NAME;
 pub use write::{Body, OWN_ROW_HEIGHT, Package, SaveSnapshot, write};

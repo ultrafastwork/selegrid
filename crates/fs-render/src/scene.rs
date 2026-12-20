@@ -599,14 +599,14 @@ pub fn width_upper_bound(text: &str) -> f64 {
 }
 
 /// One pane: the rows and columns it shows and its area.
-struct Pane<'a> {
-    rows: &'a [Line],
-    cols: &'a [Line],
-    area: Rect,
-    clip: bool,
+pub(crate) struct Pane<'a> {
+    pub rows: &'a [Line],
+    pub cols: &'a [Line],
+    pub area: Rect,
+    pub clip: bool,
     /// [`Viewport::hair`] and [`Viewport::unit`].
-    hair: f64,
-    unit: f64,
+    pub hair: f64,
+    pub unit: f64,
 }
 
 /// Builds what the view shows. `viewport.header_width` is replaced by what
@@ -739,7 +739,7 @@ fn line_pos(lines: &[Line], axis: &Axis, index: u32) -> f64 {
     }
 }
 
-fn draw_pane(
+pub(crate) fn draw_pane(
     items: &mut Vec<Item>,
     pane: &Pane<'_>,
     cells: &mut dyn CellSource,

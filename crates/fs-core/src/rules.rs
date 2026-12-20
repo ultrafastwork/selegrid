@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use fs_calc::{CalcError, CondFormats, RuleSet, Validations};
+use fs_calc::{CalcError, CondFormats, PageSetup, PageUndo, RuleSet, Validations};
 
 use crate::command::Command;
 use crate::workbook::Workbook;
@@ -93,6 +93,45 @@ impl Command for SetValidations {
     }
 }
 
+/// Gives a sheet another page setup (the Page Layout tab, the Page Setup
+/// window).
+#[derive(Debug)]
+pub struct SetPageSetup {
+    sheet: u32,
+    label: &'static str,
+    page: PageSetup,
+    undo: Option<PageUndo>,
+}
+
+impl SetPageSetup {
+    pub fn new(sheet: u32, label: &'static str, page: PageSetup) -> Self {
+        Self {
+            sheet,
+            label,
+            page,
+            undo: None,
+        }
+    }
+}
+
+impl Command for SetPageSetup {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        self.undo = Some(wb.engine_mut().set_page_setup(self.sheet, &self.page)?);
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        if let Some(undo) = self.undo.take() {
+            wb.engine_mut().unset_page_setup(undo);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +171,26 @@ mod tests {
                 format!("{} {}", areas.join(" "), r.kind().title())
             })
             .collect()
+    }
+
+    #[test]
+    fn a_page_setup_is_undone_and_redone() {
+        let mut wb = Workbook::new_empty().unwrap_or_else(|e| panic!("{e}"));
+        let before = wb.engine().page_setup(0);
+        let mut page = before.clone();
+        page.landscape = true;
+        page.area = vec![area("B2:D9")];
+        page.title_rows = Some((1, 2));
+        page.row_breaks = vec![5];
+        let mut history = History::new();
+        let set = SetPageSetup::new(0, "Page Setup", page.clone());
+        assert_eq!(history.run(&mut wb, Box::new(set)), Ok(()));
+        for _ in 0..2 {
+            assert_eq!(wb.engine().page_setup(0), page);
+            assert!(history.undo(&mut wb).is_ok());
+            assert_eq!(wb.engine().page_setup(0), before);
+            assert!(history.redo(&mut wb).is_ok());
+        }
     }
 
     #[test]

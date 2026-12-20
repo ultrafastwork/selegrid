@@ -1084,6 +1084,7 @@ impl IronCalcEngine {
             conds: self.conds.clone(),
             valids: self.valids.clone(),
             drawings: self.drawings.clone(),
+            pages: self.pages.clone(),
         }
     }
 
@@ -1091,6 +1092,7 @@ impl IronCalcEngine {
         self.put_all_conds(rules.conds);
         self.valids = rules.valids;
         self.drawings = rules.drawings;
+        self.pages = rules.pages;
     }
 
     pub(crate) fn validations_of(&self, sheet: u32) -> Option<Arc<Validations>> {

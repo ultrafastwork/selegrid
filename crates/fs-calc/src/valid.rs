@@ -10,6 +10,7 @@ use crate::clip::shifted_text;
 use crate::cond::{CellOp, CondFormats, X14, XM, joined};
 use crate::drawing::Drawings;
 use crate::formula_references;
+use crate::page::PageSetup;
 use crate::rules::{RuleList, Ruled, overlap, parse_sqref, repeated, sqref_text};
 use crate::xlsx::tree::Elem;
 use crate::xlsx::xml::decode_xlsx_escapes;
@@ -187,13 +188,14 @@ pub struct ValidCopy {
     pub transpose: bool,
 }
 
-/// Every sheet's conditional formats, validations and drawings, to put back
+/// Every sheet's conditional formats, validations, drawings and page setup, to put back
 /// when undoing.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RuleSet {
     pub(crate) conds: HashMap<u32, Arc<CondFormats>>,
     pub(crate) valids: HashMap<u32, Arc<Validations>>,
     pub(crate) drawings: HashMap<u32, Drawings>,
+    pub(crate) pages: HashMap<u32, Arc<PageSetup>>,
 }
 
 /// `text` for an attribute that holds line breaks (Excel's `_x000a_`).

@@ -85,7 +85,7 @@ const SHEET_ORDER: [&str; 39] = [
 ];
 
 /// The sheet children the engine writes itself.
-const WRITTEN_BY_ENGINE: [&str; 10] = [
+const WRITTEN_BY_ENGINE: [&str; 16] = [
     "dimension",
     "sheetViews",
     "cols",
@@ -95,6 +95,12 @@ const WRITTEN_BY_ENGINE: [&str; 10] = [
     "conditionalFormatting",
     "dataValidations",
     "hyperlinks",
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
     "extLst",
 ];
 
@@ -132,6 +138,8 @@ fn drawing_order() -> usize {
 struct KeptSheet {
     /// The folder of the original sheet part.
     source_dir: String,
+    /// The new id of the printer's own settings, which `<pageSetup>` names.
+    printer: Option<String>,
     /// (place in [`SHEET_ORDER`], XML) with relationship ids renamed.
     fragments: Vec<(usize, String)>,
     /// `<ext>` entries for the sheet's `extLst`.
@@ -758,6 +766,13 @@ impl Kept {
                     }
                 }
                 continue;
+            }
+            if name == "pageSetup" {
+                let attrs = xml::top(span)?.root_attrs;
+                sheet.printer = r_prefixes
+                    .iter()
+                    .find_map(|p| xml::attr(&attrs, &format!("{p}:id")))
+                    .and_then(|id| renamed.get(id).cloned());
             }
             if WRITTEN_BY_ENGINE.contains(&name) {
                 continue;
@@ -1532,6 +1547,12 @@ impl Kept {
             );
             let mut kept = kept.clone();
             tab_color_into(&mut sheet_xml, &mut kept);
+            if let Some(id) = &kept.printer
+                && kept.rels.iter().any(|r| r.id == *id)
+            {
+                let tag = format!("<pageSetup xmlns:r=\"{REL_NS}\" r:id=\"{id}\" ");
+                sheet_xml = sheet_xml.replacen("<pageSetup ", &tag, 1);
+            }
             let kept = &kept;
             let spliced = splice(&sheet_xml, kept)?;
             let at = spliced
@@ -1729,7 +1750,8 @@ fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
     let without = shift::rewrite(
         fragment,
         &mut |names, _| {
-            if names.len() > 1 && names.last().is_some_and(|n| n == "tabColor") {
+            let ours = |n: &String| n == "tabColor" || n == "pageSetUpPr";
+            if names.len() > 1 && names.last().is_some_and(ours) {
                 shift::TagAct::Drop
             } else {
                 shift::TagAct::Keep
@@ -1742,7 +1764,8 @@ fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
     };
     set_filter_mode(&mut text, filtered);
     if let Some(tab) = tab {
-        // `tabColor` comes first in `<sheetPr>`.
+        // `tabColor` comes first in `<sheetPr>`, `pageSetUpPr` last.
+        let (tab, page) = tab.split_at(tab.find("<pageSetUpPr").unwrap_or(tab.len()));
         let Some(gt) = text.find('>') else {
             return;
         };
@@ -1751,9 +1774,12 @@ fn tab_color_into(sheet_xml: &mut String, kept: &mut KeptSheet) {
                 .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
                 .map_or(gt, |i| i + 1);
             let name = text[1..name_end].to_owned();
-            text = format!("{}>{tab}</{name}>", &text[..gt - 1]);
+            text = format!("{}>{tab}{page}</{name}>", &text[..gt - 1]);
         } else {
-            text.insert_str(gt + 1, &tab);
+            if let Some(end) = text.rfind("</") {
+                text.insert_str(end, page);
+            }
+            text.insert_str(gt + 1, tab);
         }
     }
     kept.fragments[at].1 = text;
