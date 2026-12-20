@@ -64,6 +64,9 @@ As built in M3:
   on another worker: the parts are streamed into a temporary file next to the target, the kept parts copied raw
   from the held original, then the temporary file is held and renamed over the target, and that file is held
   from then on. In the app, writes take turns in the order they were asked for (`grid.rs`).
+- The engine's change log counts from the opening, so it must be applied to the parts **as they were opened**. `Source`
+  therefore keeps, in memory, the original bytes of the parts a save wrote changed or left out (`Held::originals`);
+  the rest are the same in the new file.
 - **Keeping what IronCalc drops** (`fs-io/src/keep.rs`, our own instead of `umya-spreadsheet`): IronCalc writes per
   sheet only `dimension`, `sheetViews`, `cols`, `sheetData`, `mergeCells`, `conditionalFormatting`, `hyperlinks` and
   its CF `extLst` entry. At open, every other top-level sheet element is copied as text (relationship ids renamed to
@@ -189,7 +192,7 @@ As built in M1:
   tables move too. Formula texts kept from the file move by their text, so saving keeps Excel's own spelling. When
   names or tables changed, and for sheet changes (add, rename, move, delete), the model is parsed again
   (`rebuild`, through IronCalc's `from_workbook`).
-- **The change log**: each structure change appends a `SheetChange` (lines of a sheet, a rename, a move, a removal)
+- **The change log**: each structure change appends a `SheetChange` (lines of a sheet, a rename, a move, a removal, a sort)
   to the engine. Saving gives the log to `fs-io` (`shift.rs`), which applies it in order to what the file keeps
   outside the engine (drawings' anchors, chart ranges, data validation, AutoFilter, tables, notes, page breaks...).
   Undo removes its entry. Sheet ids are never reused, so kept parts can't land on a new sheet.
@@ -222,6 +225,8 @@ As built in M1:
   (`reorder_rows`), so a formula's relative text moves with it, as in Excel; only references that name a sheet, ranges
   that would leave the sheet and formulas IronCalc can't read get a new text. `fs-core/src/sort.rs` decides what a sort
   takes (region, header, Excel's question) and holds the undoable `Sort` command, made on the worker for big ranges.
+  On a sheet with drawings the log gets where each row went (`SheetChange::Sorted`), and saving moves what lies inside one
+  row and the sorted columns (`shift::sorted_drawing`), whatever its "move with cells" says, as in Excel.
 - **AutoFilter**: the engine owns each sheet's `AutoFilter` (read from and written to the file by `fs-calc/src/filter.rs`)
   and decides which rows are hidden; a hidden row inside a working filter counts as filtered, as in Excel. Edits ask
   `fs_core::filter::visible_parts` for the blocks that show. A filter can leave 50,000 of them, so anything done per block

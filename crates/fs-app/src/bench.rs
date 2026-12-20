@@ -163,7 +163,18 @@ fn finish(grid: &Grid, bench: &ScrollBench, header: &str, results: Stored<Result
                 draws.items.iter().sum::<usize>() / draws.items.len()
             };
             let _ = writeln!(out, "phase: {name}");
+            // Which frames came late, if any: a pause at the start of a
+            // phase isn't one in the middle of scrolling.
+            let late: Vec<String> = gaps
+                .iter()
+                .enumerate()
+                .filter(|(_, gap)| **gap > Duration::from_millis(25))
+                .map(|(at, gap)| format!("#{at} {:.0}", gap.as_secs_f64() * 1e3))
+                .collect();
             let _ = writeln!(out, "  frame gap ms  {}", stats(gaps));
+            if !late.is_empty() {
+                let _ = writeln!(out, "  late frames   {}", late.join(", "));
+            }
             let _ = writeln!(
                 out,
                 "  grid ms       {} ({} drawings, {items} items each)",

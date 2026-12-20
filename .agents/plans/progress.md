@@ -3,8 +3,8 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M8 — Data tools is done (2026-12-20); waiting for the owner. The lines that need a person are unticked in
-`onscreen-checks.md`.
+M8 — Data tools is done (2026-12-20), its four remaining on-screen checks too; waiting for the owner. The next one is
+M9 (images).
 
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
@@ -52,6 +52,20 @@ M8 — Data tools is done (2026-12-20); waiting for the owner. The lines that ne
   a click outside a question answered Cancel and threw the typed entry away (also in the older questions: save, delete
   sheet); Enter in a message box pressed OK; a long list didn't scroll to its chosen item; Paste Special > Formats with
   Transpose didn't turn the formats.
+
+## The four checks after M8 (Claude, 2026-12-20)
+All four pass now (`onscreen-checks.md`). **Fixed**:
+- **Saving twice moved things twice (since M6)**: after a save the kept parts were read from the new file, where the
+  changes were already in them, and the next save applied them again: pictures, charts, notes and tables went too far
+  after inserting or deleting rows, columns, and saving twice. A deleted sheet brought back after a save had lost
+  its pictures. A file saved twice that way by an earlier build may have them off: compare with a backup.
+- **Pictures stayed behind when rows were sorted**, so a saved list paired them with other products. They go with their
+  row now, when they lie inside it and the sorted columns, as in Excel: all 1,844 of the picture workbook are where Excel
+  puts them (`excel-structure.ps1` compares places after a sort).
+- **Typing in a filtered list went into hidden rows** (Enter, Tab, arrows), Ctrl+arrow stopped at hidden cells and Page
+  Up/Down counted them.
+- **A click made while a long sort ran** never got its release: the selection followed the mouse and typing filled it.
+- **Text order**: dashes (–, —) are ignored as the hyphen is, and signs (€, •, ½, ™...) sort in the installed Excel's order.
 
 ## M7 — Ribbon and menus (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
@@ -391,6 +405,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M8) After deleting a sheet with pictures and saving, its pictures stay in memory until the file is closed, so that Undo
+  can bring them back.
 - (M8) Icon sets are kept in the file but not drawn or made here. A rule whose limit is a formula for a scale or bar isn't
   drawn either.
 - (M8) Filter by Color and Sort by Color look at the cells' own colors, not those a conditional format gives.
@@ -430,8 +446,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   formula).
 - (M6) Pictures anchored "move but don't size" (`oneCellAnchor`) grow with inserted rows like `twoCellAnchor` ones.
 - (M6) A column inserted inside a table gets a `ColumnN` name that may differ from the one Excel picks.
-- (M6) Dragging a tab moves it on release; there's no drop marker while dragging. Ctrl+arrow and Ctrl+End don't skip
-  hidden lines (plain arrows do).
+- (M6) Dragging a tab moves it on release; there's no drop marker while dragging. Ctrl+End doesn't skip
+  hidden lines (the other keys do).
 - (M6) A structure edit on a sheet of over 50,000 cells, a new sheet in a big workbook and searches over 100,000 cells
   run on the worker: the window keeps drawing but input waits for them (about 1 s for a row in a 1,000,000-row sheet,
   3 to 4 s on an 11.3M-cell sheet with a formula in every row, 3.7 s for the worst Find). The size check uses an estimate of the cells.
@@ -653,6 +669,9 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | Conditional formats over 1,000,000 × 10: top 10 / duplicates / scale / bar, first time | 41 / 71 / 42 / 42 ms |
 | 2026-12-20 | M8 typing with 10,000 dependents (target < 100 ms) | median 2.3 ms (2.1–3.5) |
 
+| 2026-12-20 | M8, after the four checks: scroll 1,000,000 × 10 at 1200 × 800, plain (3 runs) / with rules (4 runs): frame gap mean | 16.7 / 16.7–17.1 ms in every phase; jumping 25,000 rows per frame with rules paused once for 65 ms in 2 of the 4 runs |
+| 2026-12-20 | Ctrl+Up over 50,000 hidden rows / Down one row in a filtered 1,000,000-row sheet | 9 ms / 22 µs |
+
 ## Decisions made without the owner
 
 - (M8) A check that has to calculate runs on the worker when calculating takes 30 ms or more; input waits, and if the entry is
@@ -782,7 +801,7 @@ corners) are the owner's when convenient.
 
 ## Next step
 1. Wait for the owner after M8.
-2. Apply the owner's notes from the on-screen checks (M8 section first, then the older unticked lines).
+2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
 4. M9 (images) from `.agents/plans/roadmap.md`.

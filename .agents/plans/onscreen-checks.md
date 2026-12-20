@@ -335,9 +335,12 @@ Checked on screen by Claude (computer use, 2026-12-20, dev-release build, dark a
 ## M8 — Data tools
 
 Checked on screen by Claude (computer use, 2026-12-20, dev-release build): sort and filter in dark mode, conditional
-formatting and validation in both modes (listed in `progress.md`). Left for a person:
+formatting and validation in both modes (listed in `progress.md`). The four lines first left for a person were checked
+by Claude afterwards, at the owner's request; what they found is in `progress.md` ("The four checks after M8").
 
-- [ ] Filter a sheet of yours you know well and compare the list, the rows and the status bar's count with Excel.
-- [ ] Light mode: the filter buttons, the list and the Sort window are easy to read.
-- [ ] Sort or filter your biggest sheet: the window goes on drawing, and what you type meanwhile comes in afterwards.
-- [ ] Scroll a sheet with color scales or data bars: it looks as smooth as one without.
+- [x] Filter a sheet of yours you know well and compare the list, the rows and the status bar's count with Excel.
+  (Copies of Workbook A.xlsx, `Detail`, and Workbook C, `Summary`: same lists, rows, counts and sums.)
+- [x] Light mode: the filter buttons, the list and the Sort window are easy to read.
+- [x] Sort or filter your biggest sheet: the window goes on drawing, and what you type meanwhile comes in afterwards.
+  (A made file of 11.3 million cells. The picture workbook was opened on screen and its sort compared with Excel by script.)
+- [x] Scroll a sheet with color scales or data bars: it looks as smooth as one without. (Measured: 60 fps both ways.)
