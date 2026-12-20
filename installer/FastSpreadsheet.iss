@@ -58,7 +58,10 @@ Root: HKA; Subkey: "Software\Classes\{#ProgXlsx}\shell\open\command"; ValueType:
 Root: HKA; Subkey: "Software\Classes\{#ProgCsv}"; ValueType: string; ValueData: "CSV File"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#ProgCsv}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\{#ProgCsv}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
-; Offered under "Open with", beside what is there.
+; Offered under "Open with", beside what is there. (Uninstalling goes from the
+; last line to the first, so a key comes before what is in it.)
+Root: HKA; Subkey: "Software\Classes\.xlsx"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.csv"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\.xlsx\OpenWithProgids"; ValueType: string; ValueName: "{#ProgXlsx}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\.csv\OpenWithProgids"; ValueType: string; ValueName: "{#ProgCsv}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 ; The name and file types Windows shows for the program itself.
@@ -67,11 +70,11 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; Val
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".csv"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
 ; Listed under Settings > Apps > Default apps, for people who want to choose it.
+Root: HKA; Subkey: "Software\{#AppName}"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast spreadsheet editor for Excel workbooks and CSV files."
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xlsx"; ValueData: "{#ProgXlsx}"
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".csv"; ValueData: "{#ProgCsv}"
-Root: HKA; Subkey: "Software\{#AppName}"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\{#AppName}\Capabilities"; Flags: uninsdeletevalue
 
 [Code]
