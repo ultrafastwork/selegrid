@@ -33,6 +33,7 @@ use ironcalc::base::types::{
 
 use crate::cond::CondFormats;
 use crate::filter::AutoFilter;
+use crate::valid::{RuleSet, Validations};
 
 use super::assemble::SheetFormulas;
 use super::xml::escape_into;
@@ -59,8 +60,8 @@ pub struct SaveSnapshot {
     pub(crate) changes: Vec<crate::structure::SheetChange>,
     /// By sheet id: the AutoFilters.
     pub(crate) filters: HashMap<u32, Arc<AutoFilter>>,
-    /// By sheet id: the conditional formats.
-    pub(crate) conds: HashMap<u32, Arc<CondFormats>>,
+    /// The conditional formats and validations.
+    pub(crate) rules: RuleSet,
 }
 
 impl std::fmt::Debug for SaveSnapshot {
@@ -79,7 +80,7 @@ impl SaveSnapshot {
         styles: crate::style::StyleBook,
         changes: Vec<crate::structure::SheetChange>,
         filters: HashMap<u32, Arc<AutoFilter>>,
-        conds: HashMap<u32, Arc<CondFormats>>,
+        rules: RuleSet,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -93,7 +94,7 @@ impl SaveSnapshot {
             styles,
             changes,
             filters,
-            conds,
+            rules,
         }
     }
 }
@@ -609,12 +610,15 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         styles,
         changes,
         filters,
-        conds,
+        rules,
     } = snapshot;
-    let conds: Vec<Option<Arc<CondFormats>>> = workbook
+    let rules: Vec<_> = workbook
         .worksheets
         .iter()
-        .map(|w| conds.get(&w.sheet_id).cloned())
+        .map(|w| {
+            let id = &w.sheet_id;
+            (rules.conds.get(id).cloned(), rules.valids.get(id).cloned())
+        })
         .collect();
     let filters: Vec<Option<Arc<AutoFilter>>> = workbook
         .worksheets
@@ -804,8 +808,8 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 head.insert_str(open, &format!("<sheetPr{mode}>{tab}</sheetPr>"));
             }
             let mut tail = text[at + "<sheetData>".len()..].to_owned();
-            if let Some(conds) = conds.get(index).and_then(Option::as_ref) {
-                put_rules(&mut tail, conds)?;
+            if let Some((conds, valids)) = rules.get(index) {
+                put_rules(&mut tail, conds.as_deref(), valids.as_deref())?;
             }
             if let Some(filter) = filter {
                 // Right after the cells in the schema's order (what `fs-io`
@@ -879,8 +883,21 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
 
 /// Puts a sheet's rules into what follows its cells: after the merged
 /// cells, the newer ones at the end.
-fn put_rules(tail: &mut String, conds: &CondFormats) -> Result<(), String> {
-    let (rules, newer) = conds.to_xml();
+fn put_rules(
+    tail: &mut String,
+    conds: Option<&CondFormats>,
+    valids: Option<&Validations>,
+) -> Result<(), String> {
+    let (mut rules, mut newer) = conds.map(CondFormats::to_xml).unwrap_or_default();
+    if let Some((valids, newer_valids)) = valids.map(Validations::to_xml) {
+        rules.push_str(&valids);
+        if let Some(n) = newer_valids {
+            newer.get_or_insert_default().push_str(&n);
+        }
+    }
+    if rules.is_empty() && newer.is_none() {
+        return Ok(());
+    }
     let at = ["</mergeCells>", "</sheetData>"]
         .iter()
         .find_map(|end| tail.find(end).map(|at| at + end.len()))

@@ -1,9 +1,10 @@
-//! Rules of a sheet's cells (M8): the undoable command that changes its
-//! conditional formats. What rules mean is the engine's (`fs_calc::cond`).
+//! Rules of a sheet's cells (M8): the undoable commands that change its
+//! conditional formats and its data validation. What rules mean is the
+//! engine's (`fs_calc::cond`, `fs_calc::valid`).
 
 use std::sync::Arc;
 
-use fs_calc::{CalcError, CondFormats, CondSet};
+use fs_calc::{CalcError, CondFormats, RuleSet, Validations};
 
 use crate::command::Command;
 use crate::workbook::Workbook;
@@ -15,7 +16,7 @@ pub struct SetCondFormats {
     sheet: u32,
     label: &'static str,
     conds: Arc<CondFormats>,
-    before: Option<CondSet>,
+    before: Option<RuleSet>,
 }
 
 impl SetCondFormats {
@@ -35,7 +36,7 @@ impl Command for SetCondFormats {
     }
 
     fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
-        let before = wb.engine().all_cond_formats();
+        let before = wb.engine().all_rules();
         wb.engine_mut()
             .set_cond_formats(self.sheet, Some(self.conds.clone()))?;
         self.before = Some(before);
@@ -44,7 +45,49 @@ impl Command for SetCondFormats {
 
     fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
         if let Some(before) = self.before.take() {
-            wb.engine_mut().put_cond_formats(&before);
+            wb.engine_mut().put_rules(&before);
+        }
+        Ok(())
+    }
+}
+
+/// Gives a sheet other validations (the Data Validation window, Clear All,
+/// Paste Special > Validation).
+#[derive(Debug)]
+pub struct SetValidations {
+    sheet: u32,
+    label: &'static str,
+    valids: Arc<Validations>,
+    before: Option<RuleSet>,
+}
+
+impl SetValidations {
+    pub fn new(sheet: u32, label: &'static str, valids: Validations) -> Self {
+        Self {
+            sheet,
+            label,
+            valids: Arc::new(valids),
+            before: None,
+        }
+    }
+}
+
+impl Command for SetValidations {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+
+    fn apply(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        let before = wb.engine().all_rules();
+        wb.engine_mut()
+            .set_validations(self.sheet, Some(self.valids.clone()))?;
+        self.before = Some(before);
+        Ok(())
+    }
+
+    fn revert(&mut self, wb: &mut Workbook) -> Result<(), CalcError> {
+        if let Some(before) = self.before.take() {
+            wb.engine_mut().put_rules(&before);
         }
         Ok(())
     }
@@ -69,16 +112,17 @@ mod tests {
         crate::clipboard::area(&range(a1))
     }
 
+    fn name(a: &CellArea) -> String {
+        let at = |row, col| crate::CellRef { row, col }.to_string();
+        let (first, last) = (at(a.top, a.left), at(a.bottom, a.right));
+        if first == last {
+            first
+        } else {
+            format!("{first}:{last}")
+        }
+    }
+
     fn see(wb: &Workbook, sheet: u32) -> Vec<String> {
-        let name = |a: &CellArea| {
-            let at = |row, col| crate::CellRef { row, col }.to_string();
-            let (first, last) = (at(a.top, a.left), at(a.bottom, a.right));
-            if first == last {
-                first
-            } else {
-                format!("{first}:{last}")
-            }
-        };
         wb.engine()
             .cond_formats(sheet)
             .iter()
@@ -162,5 +206,71 @@ mod tests {
         }
         assert_eq!(history.undo(&mut wb), Ok(true));
         assert!(see(&wb, 0).is_empty());
+    }
+
+    #[test]
+    fn validations_follow_the_cells_but_not_their_formats() {
+        use fs_calc::PasteWhat;
+        let mut wb = Workbook::new_empty().unwrap_or_else(|e| panic!("{e}"));
+        let mut rule = fs_calc::Validation::default();
+        rule.kind = fs_calc::ValidKind::Custom;
+        rule.a = "A1>B1".to_owned();
+        let valids = Validations::default().with(rule.at_areas(vec![area("A1:A3")]));
+        let seen = |wb: &Workbook| -> Vec<(String, String)> {
+            let valids = wb.engine().validations(0).unwrap_or_default();
+            let cells = |r: &fs_calc::Validation| {
+                let each: Vec<String> = r.areas().iter().map(name).collect();
+                each.join(" ")
+            };
+            valids
+                .rules
+                .iter()
+                .map(|r| (cells(r), r.a.clone()))
+                .collect()
+        };
+        let mut history = History::new();
+        let set = SetValidations::new(0, "Data Validation", valids);
+        assert_eq!(history.run(&mut wb, Box::new(set)), Ok(()));
+        let start = seen(&wb);
+        assert_eq!(start.len(), 1);
+        let copied = wb
+            .engine()
+            .copy_block(0, area("A1"), false)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let copied = Arc::new(copied);
+        let paste = |what| {
+            let options = PasteOptions {
+                what,
+                ..PasteOptions::default()
+            };
+            Box::new(PasteCells::new(0, copied.clone(), range("D5"), options))
+        };
+        let painted = copy_formats(&wb, 0, &range("A1")).unwrap_or_else(|| panic!("no formats"));
+        let clear = Formatting::Change(FormatChange::Clear);
+        type Step<'a> = (Box<dyn Command>, &'a [(&'a str, &'a str)]);
+        let steps: Vec<Step<'_>> = vec![
+            (paste(PasteWhat::All), &[("A1:A3 D5", "A1>B1")]),
+            (paste(PasteWhat::Values), &[("A1:A3", "A1>B1")]),
+            (
+                Box::new(FormatCells::new(0, vec![range("F1")], painted)),
+                &[("A1:A3", "A1>B1")],
+            ),
+            (
+                Box::new(FormatCells::new(0, vec![range("A1:A3")], clear)),
+                &[("A1:A3", "A1>B1")],
+            ),
+            (
+                Box::new(MoveCells::new(0, range("A3"), (3, 7))),
+                &[("G3", "G3>B3"), ("A1:A2", "A1>B1")],
+            ),
+        ];
+        for (command, after) in steps {
+            assert_eq!(history.run(&mut wb, command), Ok(()));
+            let now = seen(&wb);
+            let now: Vec<(&str, &str)> = now.iter().map(|(a, f)| (&**a, &**f)).collect();
+            assert_eq!(now, after);
+            assert_eq!(history.undo(&mut wb), Ok(true));
+            assert_eq!(seen(&wb), start);
+        }
     }
 }

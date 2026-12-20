@@ -134,7 +134,7 @@ fn main() {
             styles,
             Vec::new(),
             std::collections::HashMap::new(),
-            std::collections::HashMap::new(),
+            fs_calc::RuleSet::default(),
         );
         let snap_s = t.elapsed().as_secs_f64();
         let t = Instant::now();

@@ -5,13 +5,10 @@
 //! kinds this program can't edit yet (icon sets) are written back as they
 //! were. Which cells a rule formats is worked out in `cond_eval.rs`.
 
-use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::CellArea;
-use crate::rules::{Ruled, parse_sqref, repeated, sqref_text};
-use crate::structure::LineShift;
+use crate::rules::{RuleList, Ruled, parse_sqref, repeated, sqref_text};
 use crate::style::{Color, Dxf, parse};
 use crate::xlsx::tree::Elem;
 
@@ -952,6 +949,18 @@ impl CondRule {
     }
 }
 
+impl RuleList for CondFormats {
+    type Rule = CondRule;
+
+    fn rules(&self) -> &Vec<CondRule> {
+        &self.rules
+    }
+
+    fn rules_mut(&mut self) -> &mut Vec<CondRule> {
+        &mut self.rules
+    }
+}
+
 impl CondFormats {
     /// Reads the sheet's `<conditionalFormatting>` elements and the `<ext>`
     /// with the newer ones; `None` without any.
@@ -1094,33 +1103,11 @@ impl CondFormats {
         (out, Some(ext.to_xml()))
     }
 
-    pub(crate) fn shifted(&self, here: &str, target: &str, shift: &LineShift) -> CondFormats {
-        CondFormats {
-            rules: self
-                .rules
-                .iter()
-                .filter_map(|r| r.shifted(here, target, shift))
-                .collect(),
-        }
-    }
-
     /// The rules without the cells of `areas` (Clear Rules from Selected
     /// Cells, clearing formats, pasting over).
     pub fn without(&self, areas: &[CellArea]) -> CondFormats {
-        CondFormats {
-            rules: self
-                .rules
-                .iter()
-                .filter_map(|r| areas.iter().try_fold(r.clone(), |r, a| r.without(a)))
-                .collect(),
-        }
+        self.cut_out(areas)
     }
-
-    /// The rules on the cells of `area` only.
-    pub(crate) fn within(&self, area: &CellArea) -> Vec<CondRule> {
-        self.rules.iter().filter_map(|r| r.within(area)).collect()
-    }
-
     /// Whether a rule covers a cell of `area`.
     pub fn touches(&self, area: &CellArea) -> bool {
         self.rules
@@ -1215,12 +1202,10 @@ pub struct CondCopy {
     pub transpose: bool,
 }
 
-/// The conditional formats of every sheet, to put back when undoing.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct CondSet(pub(crate) HashMap<u32, Arc<CondFormats>>);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LineShift;
     use crate::xlsx::tree;
 
     fn elems(xml: &str, names: &[&str]) -> Vec<Elem> {

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use fs_calc::style::{Edge, FormatChange, LineStyle};
-use fs_calc::{CalcError, CellArea, CellSnapshot, CondCopy, CondSet};
+use fs_calc::{CalcError, CellArea, CellSnapshot, CondCopy, RuleSet};
 
 use crate::command::Command;
 use crate::selection::CellRange;
@@ -215,8 +215,8 @@ struct Undo {
     cells: Vec<(u32, u32, u32, bool)>,
     rows: Vec<(u32, Option<u32>)>,
     cols: Vec<(u32, u32, Option<u32>)>,
-    /// The conditional formats, when it changes them.
-    conds: Option<CondSet>,
+    /// Every sheet's rules, when it changes the conditional formats.
+    rules: Option<RuleSet>,
 }
 
 /// Formats the selected cells (Home tab buttons, shortcuts, the painter,
@@ -277,7 +277,7 @@ impl FormatCells {
             _ => None,
         };
         if clears || copied.is_some() {
-            undo.conds = Some(wb.engine().all_cond_formats());
+            undo.rules = Some(wb.engine().all_rules());
         }
         for range in &ranges {
             let cells = area(range);
@@ -307,8 +307,8 @@ impl FormatCells {
 
     fn put_back(&self, wb: &mut Workbook) -> Result<(), CalcError> {
         let engine = wb.engine_mut();
-        if let Some(conds) = &self.undo.conds {
-            engine.put_cond_formats(conds);
+        if let Some(rules) = &self.undo.rules {
+            engine.put_rules(rules);
         }
         for &(row, col, old, existed) in self.undo.cells.iter().rev() {
             if existed {

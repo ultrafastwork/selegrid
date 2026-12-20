@@ -17,8 +17,9 @@ use ironcalc::base::expressions::types::{Area, CellReferenceIndex, CellReference
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue, SpillValue, Worksheet};
 
 use crate::cond::{CondCopy, CondRule};
-use crate::rules::Ruled;
+use crate::rules::{RuleList, Ruled};
 use crate::style::CellLook;
+use crate::valid::{ValidCopy, Validation};
 use crate::{
     CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, coords, formula_references, to_u32,
 };
@@ -38,6 +39,8 @@ pub struct Block {
     merges: Vec<CellArea>,
     /// The conditional formats of its cells.
     conds: Vec<CondRule>,
+    /// Their validations.
+    valids: Vec<Validation>,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +304,15 @@ impl Block {
         CondCopy {
             area: self.area,
             rules: self.conds.clone(),
+            transpose,
+        }
+    }
+
+    /// The validations of its cells, to paste with them.
+    pub fn valids(&self, transpose: bool) -> ValidCopy {
+        ValidCopy {
+            area: self.area,
+            rules: self.valids.clone(),
             transpose,
         }
     }
@@ -860,6 +872,10 @@ impl IronCalcEngine {
             Some(c) if !for_undo => c.within(&area),
             _ => Vec::new(),
         };
+        let valids = match self.validations_of(sheet) {
+            Some(v) if !for_undo => v.within(&area),
+            _ => Vec::new(),
+        };
         Ok(Block {
             sheet,
             area,
@@ -867,6 +883,7 @@ impl IronCalcEngine {
             formulas,
             merges,
             conds,
+            valids,
         })
     }
 
@@ -905,6 +922,10 @@ impl IronCalcEngine {
         let conds = self
             .cond_formats_of(sheet)
             .map(|c| packed(&c.rules, &area, &parts))
+            .unwrap_or_default();
+        let valids = self
+            .validations_of(sheet)
+            .map(|v| packed(&v.rules, &area, &parts))
             .unwrap_or_default();
         let mut cells = Vec::new();
         let mut merges = Vec::new();
@@ -954,6 +975,7 @@ impl IronCalcEngine {
             formulas: HashMap::new(),
             merges,
             conds,
+            valids,
         })
     }
 
@@ -1206,6 +1228,7 @@ impl IronCalcEngine {
         if options.what == PasteWhat::All && !options.skip_blanks {
             let copy = block.conds(options.transpose);
             self.paste_cond_copy(sheet, &area, anchor, &copy, options.fill);
+            self.paste_valid_copy(sheet, &area, anchor, &block.valids(options.transpose));
         }
         self.put_texts(sheet, texts)
     }

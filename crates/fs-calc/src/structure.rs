@@ -29,8 +29,8 @@ use ironcalc::base::types::{
 };
 
 use crate::clip::{Block, Coord, RcRef, column_letters, column_number, rc_refs};
-use crate::cond::CondFormats;
 use crate::filter::FilterUndo;
+use crate::valid::RuleSet;
 use crate::xlsx::SheetFormulas;
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_COLS, MAX_ROWS, formula_references};
 
@@ -796,8 +796,8 @@ pub struct LinesUndo {
     rows_gone: Vec<Row>,
     cols: Vec<Col>,
     merged: Vec<MergedCell>,
-    /// Every sheet's conditional formats (others read this sheet too).
-    conds: HashMap<u32, Arc<CondFormats>>,
+    /// Every sheet's rules (others read this sheet too).
+    rules: RuleSet,
     links: HashMap<(i32, i32), Link>,
     comments: Vec<Comment>,
     names: Vec<DefinedName>,
@@ -822,7 +822,7 @@ pub struct SheetUndo {
     /// Formula cells of other sheets made `#REF!` (sheet index before the
     /// removal, row, column, cell, edited).
     rewritten: Vec<(u32, i32, i32, Cell, bool)>,
-    conds: HashMap<u32, Arc<CondFormats>>,
+    rules: RuleSet,
 }
 
 pub(crate) const ARRAY_PART: &str = "You can't change part of an array.";
@@ -1169,7 +1169,7 @@ impl IronCalcEngine {
             rows_gone: Vec::new(),
             cols: ws.cols.clone(),
             merged: ws.merged_cells.clone(),
-            conds: self.conds.clone(),
+            rules: self.rule_set(),
             links: ws.links.clone(),
             comments: ws.comments.clone(),
             names: self.model.workbook.defined_names.clone(),
@@ -1212,7 +1212,7 @@ impl IronCalcEngine {
             self.index_lines();
         }
         undo.filter = self.shift_filter(sheet, &shift)?;
-        self.shift_conds(&names, sheet, &shift);
+        self.shift_rules(&names, sheet, &shift);
         Ok(undo)
     }
 
@@ -1258,7 +1258,7 @@ impl IronCalcEngine {
             rows_gone,
             cols,
             merged,
-            conds,
+            rules,
             links,
             comments,
             names,
@@ -1292,7 +1292,7 @@ impl IronCalcEngine {
         ws.comments = comments;
         self.model.workbook.defined_names = names;
         self.model.workbook.tables = tables;
-        self.put_all_conds(conds);
+        self.put_rule_set(rules);
         if let Some(block) = &deleted {
             // The lines just opened up: there is nothing to clear.
             self.put_back(block)?;
@@ -1960,12 +1960,13 @@ impl IronCalcEngine {
             self.set_edited(now, row, col, true);
             rewritten.push((here, row, col, old, edited));
         }
-        let conds = self.conds.clone();
+        let rules = self.rule_set();
         self.conds.remove(&sheet_id);
-        self.change_cond_formulas(&|f| remove_sheet_in_formula(f, &name));
+        self.valids.remove(&sheet_id);
+        self.change_rule_formulas(&|f| remove_sheet_in_formula(f, &name));
         self.changes.push(SheetChange::Removed { sheet_id, name });
         Ok(SheetUndo {
-            conds,
+            rules,
             index,
             worksheet: Box::new(worksheet),
             texts,
@@ -1986,9 +1987,9 @@ impl IronCalcEngine {
             names,
             tables,
             rewritten,
-            conds,
+            rules,
         } = undo;
-        self.put_all_conds(conds);
+        self.put_rule_set(rules);
         let sheet_id = worksheet.sheet_id;
         self.model.workbook.defined_names = names;
         self.model.workbook.tables = tables;
@@ -2050,7 +2051,7 @@ impl IronCalcEngine {
                 }
             }
         }
-        self.change_cond_formulas(&|f| rename_in_formula(f, &old, new));
+        self.change_rule_formulas(&|f| rename_in_formula(f, &old, new));
         let ws = self.model.workbook.worksheet_mut(index)?;
         ws.name = new.to_owned();
         let sheet_id = ws.sheet_id;

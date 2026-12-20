@@ -453,6 +453,127 @@ fn conditional_formats_round_trip() {
     assert!(xml.contains("<dataValidation "), "{xml}");
 }
 
+/// Validations of every kind, also those that read another sheet, follow
+/// inserted rows, sheets renamed, copies and edits, and stay in the file.
+#[test]
+fn validations_round_trip() {
+    use fs_calc::{AlertStyle, CellArea, PasteOptions, ValidKind};
+    use rust_xlsxwriter::{DataValidationErrorStyle, DataValidationRule, Formula};
+    let mut wb = Workbook::new();
+    let sheet = wb.add_worksheet();
+    ok(sheet.write(0, 5, "x"));
+    let list = DataValidation::new().allow_list_strings(&["red", "green"]);
+    let list = ok(ok(ok(list).set_input_title("Pick")).set_input_message("One of\nthese"));
+    ok(sheet.add_data_validation(0, 0, 8, 0, &list));
+    let other = DataValidation::new().allow_list_formula(Formula::new("=Lists!$A$1:$A$4"));
+    ok(sheet.add_data_validation(0, 1, 8, 1, &other));
+    let whole = DataValidation::new()
+        .allow_whole_number(DataValidationRule::Between(1, 10))
+        .set_error_style(DataValidationErrorStyle::Warning)
+        .ignore_blank(false);
+    let whole = ok(ok(whole.set_error_title("No")).set_error_message("1 to 10"));
+    ok(sheet.add_data_validation(0, 2, 8, 2, &whole));
+    let custom = DataValidation::new().allow_custom(Formula::new("=D1>C1"));
+    ok(sheet.add_data_validation(0, 3, 8, 3, &custom));
+    let lists = wb.add_worksheet();
+    ok(lists.set_name("Lists"));
+    for row in 0..4u32 {
+        ok(lists.write(row, 0, format!("item{row}")));
+    }
+    let path = out_dir().join("valid.xlsx");
+    ok(std::fs::write(&path, ok(wb.save_to_buffer())));
+
+    let mut opened = open(&path);
+    assert!(opened.kept.lost.is_empty(), "{:?}", opened.kept.lost);
+    let rules = |opened: &Opened| {
+        opened
+            .engine
+            .validations(0)
+            .map(|v| v.rules.clone())
+            .unwrap_or_default()
+    };
+    let read = rules(&opened);
+    assert_eq!(read.len(), 4);
+    let by = |col: u32| {
+        let rule = read.iter().find(|r| r.areas()[0].left == col);
+        rule.cloned().unwrap_or_else(|| panic!("column {col}"))
+    };
+    assert_eq!(by(1).prompt, "One of\nthese");
+    assert_eq!(
+        (by(2).kind, by(2).a.as_str()),
+        (ValidKind::List, "Lists!$A$1:$A$4")
+    );
+    assert_eq!(
+        (by(3).alert, by(3).allow_blank),
+        (AlertStyle::Warning, false)
+    );
+    // Saved as it was.
+    let saved = out_dir().join("valid.saved.xlsx");
+    save(&mut opened, &saved);
+    let same = open(&saved);
+    let sorted = |mut v: Vec<fs_calc::Validation>| {
+        v.sort_by_key(|r| r.areas()[0].left);
+        v.into_iter()
+            .map(|r| format!("{r:?}").replace("newer: true", "newer: false"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sorted(rules(&same)), sorted(read.clone()));
+
+    // Rows inserted in both sheets, the list's sheet renamed, D1 copied.
+    ok(opened
+        .engine
+        .shift_lines(0, LineShift::insert(Axis::Rows, 3, 2)));
+    ok(opened
+        .engine
+        .shift_lines(1, LineShift::insert(Axis::Rows, 1, 1)));
+    ok(opened.engine.rename_sheet(1, "My lists"));
+    let cell = |row: u32, col: u32| CellArea {
+        top: row,
+        left: col,
+        bottom: row,
+        right: col,
+    };
+    let block = ok(opened.engine.copy_block(0, cell(1, 4), false));
+    ok(opened
+        .engine
+        .paste_block(0, cell(20, 5), 20, 5, &block, PasteOptions::default()));
+    let check = |opened: &mut Opened| {
+        let now = opened.engine.validations(0).unwrap_or_default();
+        let at = |row, col| {
+            now.at(row, col)
+                .cloned()
+                .unwrap_or_else(|| panic!("R{row}C{col}"))
+        };
+        assert_eq!(at(11, 1).areas()[0].bottom, 11);
+        assert_eq!(at(5, 2).a, "'My lists'!$A$2:$A$5");
+        assert_eq!(at(20, 5).formulas_at((20, 5)).0, "E20>D20");
+        let items = opened.engine.list_items(0, 5, 2);
+        let shown: Vec<String> = items.into_iter().map(|i| i.shown).collect();
+        assert_eq!(shown, ["item0", "item1", "item2", "item3"]);
+        assert_eq!(
+            opened.engine.accepts_input(0, 5, 1, "blue", true),
+            Ok(false)
+        );
+        assert_eq!(
+            opened.engine.accepts_input(0, 5, 2, "ITEM3", true),
+            Ok(true)
+        );
+    };
+    check(&mut opened);
+    save(&mut opened, &saved);
+    let mut package = Package::read(&saved);
+    let xml = package.text("xl/worksheets/sheet1.xml");
+    assert_eq!(xml.matches("<dataValidations").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<x14:dataValidations").count(), 1, "{xml}");
+    assert!(xml.ends_with("</extLst></worksheet>"), "{xml}");
+    check(&mut open(&saved));
+    // All gone: the file says nothing of them.
+    ok(opened.engine.set_validations(0, None));
+    save(&mut opened, &saved);
+    let xml = Package::read(&saved).text("xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("ataValidation"), "{xml}");
+}
+
 #[test]
 fn moved_formulas_keep_their_text() {
     let mut wb = Workbook::new();

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use fs_calc::style::FormatChange;
 use fs_calc::{
-    Block, CalcError, CellArea, CellSnapshot, CondCopy, CondSet, ForeignBlock, ForeignInput,
-    PasteOptions, PasteWhat, r1c1_to_a1, r1c1_to_a1_transposed,
+    Block, CalcError, CellArea, CellSnapshot, CondCopy, ForeignBlock, ForeignInput, PasteOptions,
+    PasteWhat, RuleSet, r1c1_to_a1, r1c1_to_a1_transposed,
 };
 
 use crate::command::Command;
@@ -127,8 +127,8 @@ struct Before {
     blocks: Vec<Block>,
     /// Merged areas inside them.
     merges: Vec<CellArea>,
-    /// Every sheet's conditional formats.
-    conds: CondSet,
+    /// Every sheet's conditional formats and validations.
+    rules: RuleSet,
 }
 
 impl Before {
@@ -146,7 +146,7 @@ impl Before {
         Ok(Before {
             blocks,
             merges,
-            conds: wb.engine().all_cond_formats(),
+            rules: wb.engine().all_rules(),
         })
     }
 
@@ -160,7 +160,7 @@ impl Before {
         for m in &self.merges {
             wb.engine_mut().merge(sheet, *m)?;
         }
-        wb.engine_mut().put_cond_formats(&self.conds);
+        wb.engine_mut().put_rules(&self.rules);
         wb.mark_dirty();
         Ok(())
     }
@@ -598,8 +598,7 @@ impl MoveCells {
             by(target.top, self.from.top),
             by(target.left, self.from.left),
         );
-        wb.engine_mut()
-            .move_cond_formats(sheet, self.from, to_sheet, by)?;
+        wb.engine_mut().move_rules(sheet, self.from, to_sheet, by)?;
         for (s, r, c, _, text) in &kept {
             wb.set_input(*s, *r, *c, text)?;
         }

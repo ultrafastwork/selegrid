@@ -3,7 +3,7 @@
 //!
 //! The engine logs each change ([`SheetChange`]); saving applies the whole
 //! log, in order, to the elements and parts kept from the original file:
-//! data validation, protected ranges, ignored errors, AutoFilter and page
+//! protected ranges, ignored errors, AutoFilter and page
 //! breaks of a sheet, its pictures' anchors, notes, threaded comments and
 //! tables, and the ranges of every chart. An element whose cells are all
 //! deleted goes, as in Excel.

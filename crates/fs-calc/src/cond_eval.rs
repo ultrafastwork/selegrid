@@ -27,10 +27,11 @@ use crate::cond::{
     AxisPlace, BarStyle, CellOp, CondCopy, CondFormats, CondKind, CondRule, Point, TextOp,
 };
 use crate::filter::{Period, period, today, typed_number, wildcard};
-use crate::rules::{Ruled, cut_text};
+use crate::rules::{Ruled, change_all, move_all, shift_all};
 use crate::sort::compare_texts;
 use crate::structure::LineShift;
 use crate::style::{Dxf, LineStyle, Underline, numfmt};
+use crate::valid::{RuleSet, ValidCopy, Validations};
 use crate::{CellArea, IronCalcEngine, column_letters, formula_references, to_u32};
 
 /// What conditional formats change of a cell's look; `None`: nothing.
@@ -91,7 +92,7 @@ pub(crate) enum Operand {
 }
 
 impl Operand {
-    fn of(v: &Val<'_>) -> Operand {
+    pub(crate) fn of(v: &Val<'_>) -> Operand {
         match v {
             Val::Blank => Operand::Blank,
             Val::Num(n) => Operand::Num(*n),
@@ -422,7 +423,7 @@ impl IronCalcEngine {
     }
 
     /// The text `v` shows as in General, as `SEARCH` and `LEFT` read it.
-    fn text_of(v: &Val<'_>) -> Option<String> {
+    pub(crate) fn text_of(v: &Val<'_>) -> Option<String> {
         Some(match v {
             Val::Blank => String::new(),
             Val::Num(n) => numfmt::general(*n).text,
@@ -434,7 +435,7 @@ impl IronCalcEngine {
     }
 
     /// Every filled cell of `areas`.
-    fn each_val(&self, sheet: u32, areas: &[CellArea], mut f: impl FnMut(&Val<'_>)) {
+    pub(crate) fn each_val(&self, sheet: u32, areas: &[CellArea], mut f: impl FnMut(&Val<'_>)) {
         let Ok(ws) = self.model.workbook.worksheet(sheet) else {
             return;
         };
@@ -829,7 +830,7 @@ impl IronCalcEngine {
 
     /// Whether the workbook has formulas whose values the engine hasn't
     /// worked out itself (it was just opened).
-    fn unproven(&self) -> bool {
+    pub(crate) fn unproven(&self) -> bool {
         !self.evaluated
             && self
                 .model
@@ -980,7 +981,7 @@ impl IronCalcEngine {
     }
 
     /// Every sheet's rules as they were (an undo).
-    pub(crate) fn put_all_conds(&mut self, conds: HashMap<u32, Arc<CondFormats>>) {
+    fn put_all_conds(&mut self, conds: HashMap<u32, Arc<CondFormats>>) {
         for (id, cache) in self.cond_cache.get_mut() {
             let same = match (self.conds.get(id), conds.get(id)) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1016,102 +1017,107 @@ impl IronCalcEngine {
         }
     }
 
-    /// The rules of every sheet after `shift` on sheet `sheet`.
-    pub(crate) fn shift_conds(&mut self, names: &[String], sheet: u32, shift: &LineShift) {
-        let Some(target) = names.get(sheet as usize) else {
-            return;
-        };
-        for (ws, here) in self.model.workbook.worksheets.iter().zip(names) {
-            if let Some(conds) = self.conds.get_mut(&ws.sheet_id) {
-                *conds = Arc::new(conds.shifted(here, target, shift));
-            }
-        }
-        self.conds.retain(|_, c| !c.rules.is_empty());
+    /// Forgets what was worked out of every sheet's rules.
+    fn forget_all_conds(&mut self) {
         for cache in self.cond_cache.get_mut().values_mut() {
             cache.forget();
         }
     }
 
+    /// Every sheet's id and name.
+    fn ids_and_names(&self) -> Vec<(u32, String)> {
+        let sheets = &self.model.workbook.worksheets;
+        sheets
+            .iter()
+            .map(|w| (w.sheet_id, w.name.clone()))
+            .collect()
+    }
+
+    /// The rules (conditional formats and validations) of every sheet,
+    /// named `names` before, after `shift` on sheet `sheet`.
+    pub(crate) fn shift_rules(&mut self, names: &[String], sheet: u32, shift: &LineShift) {
+        let Some(target) = names.get(sheet as usize) else {
+            return;
+        };
+        let ids = self.model.workbook.worksheets.iter().map(|w| w.sheet_id);
+        let sheets: Vec<(u32, String)> = ids.zip(names.iter().cloned()).collect();
+        shift_all(&mut self.conds, &sheets, target, shift);
+        shift_all(&mut self.valids, &sheets, target, shift);
+        self.forget_all_conds();
+    }
+
     /// Replaces every rule's formulas by what `f` makes of them.
-    pub(crate) fn change_cond_formulas(&mut self, f: &dyn Fn(&str) -> String) {
-        for conds in self.conds.values_mut() {
-            for rule in &mut Arc::make_mut(conds).rules {
-                rule.map_formulas(&mut |text| f(text));
-            }
-        }
-        for cache in self.cond_cache.get_mut().values_mut() {
-            cache.forget();
-        }
+    pub(crate) fn change_rule_formulas(&mut self, f: &dyn Fn(&str) -> String) {
+        change_all(&mut self.conds, f);
+        change_all(&mut self.valids, f);
+        self.forget_all_conds();
     }
 
     /// Cut cells take their rules along: those of `from` on sheet `sheet`
     /// go to the same cells `by` rows and columns further on `to_sheet`,
     /// over the rules there.
-    pub(crate) fn move_conds(
+    pub(crate) fn move_rules_of(
         &mut self,
         sheet: u32,
         from: &CellArea,
         to_sheet: u32,
         by: (i64, i64),
     ) {
-        let names = self.sheet_names_list();
-        let name = |i: u32| names.get(i as usize).cloned().unwrap_or_default();
-        let (here, there) = (name(sheet), name(to_sheet));
-        let of = |e: &Self, sheet| {
-            e.sheet_key(sheet)
-                .and_then(|id| e.conds.get(&id).cloned())
-                .map(|c| (*c).clone())
-                .unwrap_or_default()
+        let sheets = self.ids_and_names();
+        let name = |i: u32| sheets.get(i as usize).map(|(_, n)| n.as_str());
+        let (Some(here), Some(there)) = (name(sheet), name(to_sheet)) else {
+            return;
         };
-        let go = |p: u32, by: i64| u32::try_from(i64::from(p) + by).unwrap_or(1);
-        let moved_area = |a: &CellArea| CellArea {
-            top: go(a.top, by.0),
-            left: go(a.left, by.1),
-            bottom: go(a.bottom, by.0),
-            right: go(a.right, by.1),
-        };
-        let source = of(self, sheet);
-        let mut moving = source.within(from);
-        for rule in &mut moving {
-            rule.map_formulas(&mut |f| cut_text(f, (&here, &there), (&here, &there), from, by));
-            let areas = rule.areas().iter().map(moved_area).collect();
-            rule.put_areas(areas);
-        }
-        let follow = |conds: &mut CondFormats, on: &str| {
-            for rule in &mut conds.rules {
-                rule.map_formulas(&mut |f| cut_text(f, (on, on), (&here, &there), from, by));
-            }
-        };
-        // The other sheets' rules follow too.
-        let others: Vec<(u32, String)> = (self.model.workbook.worksheets.iter())
-            .map(|w| (w.sheet_id, w.name.clone()))
-            .filter(|(_, n)| *n != here && *n != there)
-            .collect();
-        for (id, name) in others {
-            if let Some(conds) = self.conds.get_mut(&id) {
-                let mut moved = (**conds).clone();
-                follow(&mut moved, &name);
-                if moved != **conds {
-                    *conds = Arc::new(moved);
-                    self.forget_conds(id);
-                }
-            }
-        }
-        let mut left = source.without(&[*from]);
-        follow(&mut left, &here);
-        let mut target = if sheet == to_sheet {
-            left
-        } else {
-            self.put_conds(sheet, Some(Arc::new(left)));
-            let mut target = of(self, to_sheet);
-            follow(&mut target, &there);
-            target
-        };
-        target = target.without(&[moved_area(from)]);
-        target.rules.splice(0..0, moving);
-        self.put_conds(to_sheet, Some(Arc::new(target)));
+        move_all(&mut self.conds, &sheets, (here, there), from, by);
+        move_all(&mut self.valids, &sheets, (here, there), from, by);
+        self.forget_all_conds();
     }
 
+    /// Every sheet's rules, to put back when undoing.
+    pub(crate) fn rule_set(&self) -> RuleSet {
+        RuleSet {
+            conds: self.conds.clone(),
+            valids: self.valids.clone(),
+        }
+    }
+
+    pub(crate) fn put_rule_set(&mut self, rules: RuleSet) {
+        self.put_all_conds(rules.conds);
+        self.valids = rules.valids;
+    }
+
+    pub(crate) fn validations_of(&self, sheet: u32) -> Option<Arc<Validations>> {
+        self.valids.get(&self.sheet_key(sheet)?).cloned()
+    }
+
+    /// Gives the sheet other validations (`None`: none).
+    pub(crate) fn put_validations(&mut self, sheet: u32, valids: Option<Arc<Validations>>) {
+        let Some(id) = self.sheet_key(sheet) else {
+            return;
+        };
+        match valids.filter(|v| !v.rules.is_empty()) {
+            Some(valids) => self.valids.insert(id, valids),
+            None => self.valids.remove(&id),
+        };
+    }
+
+    /// Pastes the validations copied with some cells over `target`,
+    /// repeated from `from`.
+    pub(crate) fn paste_valid_copy(
+        &mut self,
+        sheet: u32,
+        target: &CellArea,
+        from: (u32, u32),
+        copy: &ValidCopy,
+    ) {
+        let there = self.validations_of(sheet);
+        if there.is_none() && copy.rules.is_empty() {
+            return;
+        }
+        if let Some(new) = there.unwrap_or_default().pasted(target, from, copy) {
+            self.put_validations(sheet, Some(Arc::new(new)));
+        }
+    }
     /// Runs the sheet's rule formulas for the cells of `rows` × `cols`
     /// ((first, last) each) that they weren't run for, until `until`.
     /// Whether all of them were.
@@ -1652,7 +1658,7 @@ mod tests {
             )],
         );
         let cut = parse_sqref("A3")[0];
-        ok(e.move_cond_formats(0, cut, 0, (0, 5)));
+        ok(e.move_rules(0, cut, 0, (0, 5)));
         let conds = e.cond_formats(0);
         let all: Vec<String> = conds
             .iter()

@@ -20,6 +20,7 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 
 use crate::cond::{COND_EXT, CondFormats};
 use crate::filter::AutoFilter;
+use crate::valid::{VALID_EXT, Validations};
 
 use super::assemble::{SheetBuild, SheetFormulas, StringTable};
 use super::cells::{Block, SheetContext, read_block, read_shared_strings};
@@ -47,10 +48,16 @@ pub struct ReadWorkbook {
 pub struct SheetRules {
     pub filter: Option<AutoFilter>,
     pub conds: Option<CondFormats>,
+    pub valids: Option<Validations>,
 }
 
 /// The sheet elements the engine reads and writes itself ([`take_rules`]).
-const OWN_RULES: [&str; 3] = ["autoFilter", "conditionalFormatting", "extLst"];
+const OWN_RULES: [&str; 4] = [
+    "autoFilter",
+    "conditionalFormatting",
+    "dataValidations",
+    "extLst",
+];
 
 /// Takes the rules this crate owns out of a sheet's XML around its rows.
 fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
@@ -72,6 +79,9 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
             .cloned()
     };
     let newer = ext(COND_EXT);
+    let newer_valids = ext(VALID_EXT);
+    let valids = found.iter().find(|e| e.local() == "dataValidations");
+    let valids = Validations::from_xml(valids, newer_valids.as_ref());
     let filter = found
         .iter()
         .filter(|e| e.local() == "autoFilter")
@@ -80,6 +90,7 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
     Ok(SheetRules {
         filter,
         conds: CondFormats::from_xml(&found, newer.as_ref()),
+        valids,
     })
 }
 

@@ -4,6 +4,9 @@
 //! clearing change the cells; the formulas then change so that each cell
 //! still gets the formula it had.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::clip::{column_number, shift_reference_text, shifted_text};
 use crate::filter::area_text;
 use crate::structure::{Axis, LineShift, rewrite_references, shift_formula_text};
@@ -136,6 +139,121 @@ pub(crate) trait Ruled: Clone {
         rule.map_formulas(&mut |f| shift_formula_text(f, here, target, shift));
         Some(rule)
     }
+}
+
+/// A sheet's rules of one sort.
+pub(crate) trait RuleList: Clone + PartialEq + Default {
+    type Rule: Ruled;
+
+    fn rules(&self) -> &Vec<Self::Rule>;
+    fn rules_mut(&mut self) -> &mut Vec<Self::Rule>;
+
+    fn with_rules(&self, rules: Vec<Self::Rule>) -> Self {
+        let mut new = self.clone();
+        *new.rules_mut() = rules;
+        new
+    }
+
+    /// The rules without the cells of `areas`.
+    fn cut_out(&self, areas: &[CellArea]) -> Self {
+        let left = |r: &Self::Rule| areas.iter().try_fold(r.clone(), |r, a| r.without(a));
+        self.with_rules(self.rules().iter().filter_map(left).collect())
+    }
+
+    /// The rules on the cells of `area` only.
+    fn within(&self, area: &CellArea) -> Vec<Self::Rule> {
+        self.rules().iter().filter_map(|r| r.within(area)).collect()
+    }
+
+    /// The rules of sheet `here` after `shift` on sheet `target`.
+    fn shifted(&self, here: &str, target: &str, shift: &LineShift) -> Self {
+        let moved = |r: &Self::Rule| r.shifted(here, target, shift);
+        self.with_rules(self.rules().iter().filter_map(moved).collect())
+    }
+}
+
+/// Rules by sheet id.
+pub(crate) type BySheet<L> = HashMap<u32, Arc<L>>;
+
+/// The rules of every sheet (`sheets`: id and name) after `shift` on sheet
+/// `target`.
+pub(crate) fn shift_all<L: RuleList>(
+    all: &mut BySheet<L>,
+    sheets: &[(u32, String)],
+    target: &str,
+    shift: &LineShift,
+) {
+    for (id, here) in sheets {
+        if let Some(list) = all.get_mut(id) {
+            *list = Arc::new(list.shifted(here, target, shift));
+        }
+    }
+    all.retain(|_, l| !l.rules().is_empty());
+}
+
+/// Replaces every rule's formulas by what `f` makes of them.
+pub(crate) fn change_all<L: RuleList>(all: &mut BySheet<L>, f: &dyn Fn(&str) -> String) {
+    for list in all.values_mut() {
+        for rule in Arc::make_mut(list).rules_mut() {
+            rule.map_formulas(&mut |text| f(text));
+        }
+    }
+}
+
+/// Cut cells take their rules along: those of `from` on sheet `here` go to
+/// the same cells `by` rows and columns further on sheet `there`, over the
+/// rules there; every formula reading the cells follows.
+pub(crate) fn move_all<L: RuleList>(
+    all: &mut BySheet<L>,
+    sheets: &[(u32, String)],
+    (here, there): (&str, &str),
+    from: &CellArea,
+    by: (i64, i64),
+) {
+    let id_of = |name: &str| sheets.iter().find(|(_, n)| n == name).map(|(id, _)| *id);
+    let (Some(here_id), Some(there_id)) = (id_of(here), id_of(there)) else {
+        return;
+    };
+    if all.is_empty() {
+        return;
+    }
+    let go = |p: u32, by: i64| u32::try_from(i64::from(p) + by).unwrap_or(1);
+    let moved_area = |a: &CellArea| CellArea {
+        top: go(a.top, by.0),
+        left: go(a.left, by.1),
+        bottom: go(a.bottom, by.0),
+        right: go(a.right, by.1),
+    };
+    let mut moving = all
+        .get(&here_id)
+        .map(|l| l.within(from))
+        .unwrap_or_default();
+    for rule in &mut moving {
+        rule.map_formulas(&mut |f| cut_text(f, (here, there), (here, there), from, by));
+        let areas = rule.areas().iter().map(moved_area).collect();
+        rule.put_areas(areas);
+    }
+    for (id, name) in sheets {
+        let Some(list) = all.get_mut(id) else {
+            continue;
+        };
+        let mut new = if *id == here_id {
+            list.cut_out(&[*from])
+        } else {
+            (**list).clone()
+        };
+        for rule in new.rules_mut() {
+            rule.map_formulas(&mut |f| cut_text(f, (name, name), (here, there), from, by));
+        }
+        if new != **list {
+            *list = Arc::new(new);
+        }
+    }
+    let target = all.entry(there_id).or_default();
+    let mut new = target.cut_out(&[moved_area(from)]);
+    new.rules_mut().splice(0..0, moving);
+    *target = Arc::new(new);
+    all.retain(|_, l| !l.rules().is_empty());
 }
 
 pub(crate) fn anchor_of(areas: &[CellArea]) -> (u32, u32) {

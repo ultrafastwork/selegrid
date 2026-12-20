@@ -25,12 +25,14 @@ pub mod sort;
 pub mod structure;
 pub mod style;
 mod subtotal;
+pub mod valid;
+mod valid_eval;
 #[doc(hidden)]
 pub mod xlsx;
 
 pub use clip::column_letters;
 pub use clip::{Block, BlockData, CellValue, DataCell, PasteOptions, PasteWhat, Tally};
-pub use cond::{CondCopy, CondFormats, CondKind, CondRule, CondSet};
+pub use cond::{CondCopy, CondFormats, CondKind, CondRule};
 pub use cond_eval::{BarLook, CondLook};
 pub use filter::{AutoFilter, Criteria, FilterList, FilterUndo};
 pub use foreign::{ForeignBlock, ForeignCell, ForeignInput, r1c1_to_a1, r1c1_to_a1_transposed};
@@ -614,12 +616,13 @@ pub trait Engine: Send {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
-    /// Every sheet's, to put back when undoing.
-    fn all_cond_formats(&self) -> CondSet {
-        CondSet::default()
+    /// Every sheet's conditional formats and validations, to put back when
+    /// undoing.
+    fn all_rules(&self) -> RuleSet {
+        RuleSet::default()
     }
 
-    fn put_cond_formats(&mut self, _conds: &CondSet) {}
+    fn put_rules(&mut self, _rules: &RuleSet) {}
 
     /// The rules on `area`, to paste elsewhere.
     fn copy_cond_formats(&self, _sheet: u32, _area: CellArea) -> CondCopy {
@@ -636,8 +639,9 @@ pub trait Engine: Send {
         Err(CalcError::from(BUSY.to_owned()))
     }
 
-    /// Cut cells take their rules along, over those where they land.
-    fn move_cond_formats(
+    /// Cut cells take their rules along (validations too), over those where
+    /// they land.
+    fn move_rules(
         &mut self,
         _sheet: u32,
         _from: CellArea,
@@ -645,6 +649,47 @@ pub trait Engine: Send {
         _by: (i64, i64),
     ) -> Result<(), CalcError> {
         Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    // ----- Data validation (M8, `valid.rs`) --------------------------------
+
+    /// What the sheet's cells accept.
+    fn validations(&self, _sheet: u32) -> Option<Arc<Validations>> {
+        None
+    }
+
+    /// Gives the sheet other validations.
+    fn set_validations(
+        &mut self,
+        _sheet: u32,
+        _valids: Option<Arc<Validations>>,
+    ) -> Result<(), CalcError> {
+        Err(CalcError::from(BUSY.to_owned()))
+    }
+
+    /// Whether the cell's validation accepts `input`. Where only a
+    /// recalculation can tell, one is made if `recalculate`; else typed
+    /// formulas pass, and the rule reads other formulas' values from
+    /// before the edit.
+    fn accepts_input(
+        &mut self,
+        _sheet: u32,
+        _row: u32,
+        _col: u32,
+        _input: &str,
+        _recalculate: bool,
+    ) -> Result<bool, CalcError> {
+        Ok(true)
+    }
+
+    /// Whether what the cell holds fits its validation.
+    fn is_valid(&mut self, _sheet: u32, _row: u32, _col: u32) -> bool {
+        true
+    }
+
+    /// What the cell's list offers; empty without one.
+    fn list_items(&mut self, _sheet: u32, _row: u32, _col: u32) -> Vec<ListItem> {
+        Vec::new()
     }
 
     /// What they change of a cell's look.
@@ -714,6 +759,8 @@ const DEFAULT_ROW_PT: f64 = 15.0;
 
 const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
+pub use valid::{AlertStyle, RuleSet, ValidCopy, ValidKind, Validation, Validations};
+pub use valid_eval::ListItem;
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
 pub use xlsx::{Body, Package, SaveSnapshot};
 
@@ -957,6 +1004,8 @@ pub struct IronCalcEngine {
     /// By sheet id: the conditional formats (`cond.rs`), and what was
     /// worked out of them.
     conds: HashMap<u32, Arc<CondFormats>>,
+    /// By sheet id: what its cells accept (`valid.rs`).
+    valids: HashMap<u32, Arc<Validations>>,
     cond_cache: RefCell<HashMap<u32, cond_eval::CondCache>>,
     /// IronCalc worked out every formula itself since the model was made.
     evaluated: bool,
@@ -975,6 +1024,7 @@ impl IronCalcEngine {
             max_sheet_id: 0,
             filters: HashMap::new(),
             conds: HashMap::new(),
+            valids: HashMap::new(),
             cond_cache: RefCell::default(),
             evaluated: false,
         };
@@ -993,6 +1043,9 @@ impl IronCalcEngine {
             }
             if let Some(c) = rules.conds {
                 self.conds.insert(ws.sheet_id, Arc::new(c));
+            }
+            if let Some(v) = rules.valids {
+                self.valids.insert(ws.sheet_id, Arc::new(v));
             }
         }
     }
@@ -1625,12 +1678,45 @@ impl Engine for IronCalcEngine {
         Ok(())
     }
 
-    fn all_cond_formats(&self) -> CondSet {
-        CondSet(self.conds.clone())
+    fn all_rules(&self) -> RuleSet {
+        self.rule_set()
     }
 
-    fn put_cond_formats(&mut self, conds: &CondSet) {
-        self.put_all_conds(conds.0.clone());
+    fn put_rules(&mut self, rules: &RuleSet) {
+        self.put_rule_set(rules.clone());
+    }
+
+    fn validations(&self, sheet: u32) -> Option<Arc<Validations>> {
+        self.validations_of(sheet)
+    }
+
+    fn set_validations(
+        &mut self,
+        sheet: u32,
+        valids: Option<Arc<Validations>>,
+    ) -> Result<(), CalcError> {
+        self.model.workbook.worksheet(sheet)?;
+        self.put_validations(sheet, valids);
+        Ok(())
+    }
+
+    fn accepts_input(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        input: &str,
+        recalculate: bool,
+    ) -> Result<bool, CalcError> {
+        self.input_is_valid((sheet, row, col), input, recalculate)
+    }
+
+    fn is_valid(&mut self, sheet: u32, row: u32, col: u32) -> bool {
+        self.cell_is_valid(sheet, row, col)
+    }
+
+    fn list_items(&mut self, sheet: u32, row: u32, col: u32) -> Vec<ListItem> {
+        self.items_of(sheet, row, col)
     }
 
     fn copy_cond_formats(&self, sheet: u32, area: CellArea) -> CondCopy {
@@ -1638,7 +1724,7 @@ impl Engine for IronCalcEngine {
             area,
             rules: self
                 .cond_formats_of(sheet)
-                .map(|c| c.within(&area))
+                .map(|c| rules::RuleList::within(&*c, &area))
                 .unwrap_or_default(),
             transpose: false,
         }
@@ -1655,14 +1741,14 @@ impl Engine for IronCalcEngine {
         Ok(())
     }
 
-    fn move_cond_formats(
+    fn move_rules(
         &mut self,
         sheet: u32,
         from: CellArea,
         to_sheet: u32,
         by: (i64, i64),
     ) -> Result<(), CalcError> {
-        self.move_conds(sheet, &from, to_sheet, by);
+        self.move_rules_of(sheet, &from, to_sheet, by);
         Ok(())
     }
 
@@ -1787,7 +1873,7 @@ impl Engine for IronCalcEngine {
             self.styles.clone(),
             self.changes.clone(),
             self.filters.clone(),
-            self.conds.clone(),
+            self.rule_set(),
         ))
     }
 

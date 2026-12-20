@@ -2,7 +2,8 @@
 //! put back when it is saved.
 //!
 //! IronCalc's exporter writes each sheet's cells, sizes, frozen panes,
-//! merged cells, conditional formats and hyperlinks, and nothing else.
+//! merged cells, conditional formats, data validation and hyperlinks, and
+//! nothing else.
 //! [`Kept::read`] takes from the original file each sheet's other elements
 //! (drawings with their images and charts, comments, data validation,
 //! AutoFilter, print setup, tables, protection, tab color, sparklines, …)
@@ -75,7 +76,7 @@ const SHEET_ORDER: [&str; 39] = [
 ];
 
 /// The sheet children the engine writes itself.
-const WRITTEN_BY_ENGINE: [&str; 9] = [
+const WRITTEN_BY_ENGINE: [&str; 10] = [
     "dimension",
     "sheetViews",
     "cols",
@@ -83,12 +84,17 @@ const WRITTEN_BY_ENGINE: [&str; 9] = [
     "autoFilter",
     "mergeCells",
     "conditionalFormatting",
+    "dataValidations",
     "hyperlinks",
     "extLst",
 ];
 
-/// The `extLst` entry IronCalc writes (conditional formats, x14).
-const CONDITIONAL_FORMATS_EXT: &str = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}";
+/// The `extLst` entries the engine writes: the newer conditional formats
+/// and validations.
+const ENGINE_EXTS: [&str; 2] = [
+    "{78C0D931-6437-407d-A8EE-F0AAD7539E65}",
+    "{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}",
+];
 /// Slicer lists, which need the workbook's slicer caches (not kept).
 const SLICER_EXTS: [&str; 2] = [
     "{A8765BA9-456A-4dab-B4F3-ACF838C121DE}",
@@ -621,7 +627,8 @@ impl Kept {
                 for ext in xml::top(span)?.children {
                     let ext_text = &span[ext.start..ext.end];
                     let uri = ext_uri(ext_text);
-                    if uri == CONDITIONAL_FORMATS_EXT || SLICER_EXTS.contains(&uri.as_str()) {
+                    let ours = |e: &&str| e.eq_ignore_ascii_case(&uri);
+                    if ENGINE_EXTS.iter().any(ours) || SLICER_EXTS.contains(&uri.as_str()) {
                         continue;
                     }
                     if let Some(fragment) = self.carry(
@@ -1592,9 +1599,9 @@ mod tests {
                 (
                     SHEET_ORDER
                         .iter()
-                        .position(|n| *n == "dataValidations")
+                        .position(|n| *n == "phoneticPr")
                         .unwrap_or(0),
-                    "<dataValidations/>".to_owned(),
+                    "<phoneticPr fontId=\"1\"/>".to_owned(),
                 ),
                 (
                     SHEET_ORDER
@@ -1613,7 +1620,7 @@ mod tests {
         assert_eq!(
             got.as_deref(),
             Ok(
-                r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel" xmlns:x14ac="ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac"><sheetPr><tabColor rgb="FFFF0000"/></sheetPr><dimension ref="A1"/><sheetViews/><sheetData/><autoFilter ref="A1:B2"/><mergeCells/><dataValidations/><hyperlinks/><drawing r:id="fs1"/><extLst><ext uri="x"/></extLst></worksheet>"#
+                r#"<?xml version="1.0"?><worksheet xmlns="m" xmlns:r="rel" xmlns:x14ac="ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac"><sheetPr><tabColor rgb="FFFF0000"/></sheetPr><dimension ref="A1"/><sheetViews/><sheetData/><autoFilter ref="A1:B2"/><mergeCells/><phoneticPr fontId="1"/><hyperlinks/><drawing r:id="fs1"/><extLst><ext uri="x"/></extLst></worksheet>"#
             )
         );
     }
