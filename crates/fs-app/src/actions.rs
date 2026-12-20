@@ -14,9 +14,7 @@ use fs_core::fill::FillDirection;
 use fs_core::format::{FormatCells, Formatting, codes};
 use fs_core::rules::SetValidations;
 use fs_core::{CellEditor, CellRange, CellRef, MAX_COLS, MAX_ROWS};
-use fs_render::units::{
-    MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_points_to_chars, row_points_to_pt,
-};
+use fs_render::units::{MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, row_points_to_pt};
 
 use crate::chart_edit::ChartState;
 use crate::model::{GridModel, MAX_LINES_PER_RESIZE};
@@ -89,6 +87,12 @@ pub struct RibbonState {
     pub can_undo: bool,
     pub can_redo: bool,
     pub editing: bool,
+    /// How the sheet is shown.
+    pub gridlines: bool,
+    pub headings: bool,
+    pub zeros: bool,
+    pub formulas: bool,
+    pub zoom: u32,
     /// The selected chart, if one is that can be edited.
     pub chart: Option<ChartState>,
 }
@@ -116,6 +120,11 @@ impl Default for RibbonState {
             can_undo: false,
             can_redo: false,
             editing: false,
+            gridlines: true,
+            headings: true,
+            zeros: true,
+            formulas: false,
+            zoom: 100,
             chart: None,
         }
     }
@@ -132,6 +141,8 @@ pub struct RibbonKey {
     painting: bool,
     frozen: bool,
     editing: bool,
+    /// Gridlines, headings, zeros, formulas, and the zoom.
+    view: ([bool; 4], u32),
     /// The selected chart and its version.
     chart: Option<(u64, u64)>,
 }
@@ -193,6 +204,10 @@ impl GridModel {
             painting: self.painting(),
             frozen: self.is_frozen(),
             editing: self.editor.is_some(),
+            view: {
+                let v = self.sheet_view();
+                ([v.gridlines, v.headings, v.zeros, v.formulas], v.zoom)
+            },
             chart: self.picked_chart().map(|(id, c)| (id, c.version)),
         })
     }
@@ -226,6 +241,11 @@ impl GridModel {
             can_undo: self.history.undo_label().is_some(),
             can_redo: self.history.redo_label().is_some(),
             editing: self.editor.is_some(),
+            gridlines: self.sheet_view().gridlines,
+            headings: self.sheet_view().headings,
+            zeros: self.sheet_view().zeros,
+            formulas: self.sheet_view().formulas,
+            zoom: self.sheet_view().zoom,
             chart: self.chart_state(),
         }
     }
@@ -610,11 +630,7 @@ impl GridModel {
                 Axis::Rows => Some((l, row_points_to_pt(self.fit_height(l)))),
                 Axis::Cols => {
                     let points = self.fit_width(l)?;
-                    Some((
-                        l,
-                        column_points_to_chars(points, self.layout.digit)
-                            .min(MAX_COLUMN_WIDTH_CHARS),
-                    ))
+                    Some((l, self.layout.chars_of(points).min(MAX_COLUMN_WIDTH_CHARS)))
                 }
             })
             .collect();
@@ -629,7 +645,7 @@ impl GridModel {
         let a = self.selection.active();
         let size = match axis {
             Axis::Rows => row_points_to_pt(self.layout.rows.size(a.row)),
-            Axis::Cols => column_points_to_chars(self.layout.cols.size(a.col), self.layout.digit),
+            Axis::Cols => self.layout.chars_of(self.layout.cols.size(a.col)),
         };
         (size * 100.0).round() / 100.0
     }

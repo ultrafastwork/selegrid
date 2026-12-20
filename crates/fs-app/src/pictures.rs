@@ -284,6 +284,14 @@ fn on_sheet(was: &Rect, to: Rect, handle: Handle, keep: bool) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+impl Pictures {
+    /// Device pixels to a point of the sheet, for how large a copy of an
+    /// image is needed.
+    pub(crate) fn set_ratio(&mut self, ratio: f64) {
+        self.ratio = ratio;
+    }
+}
+
 impl GridModel {
     /// The sheet's objects, the lowest first (charts and shapes too).
     fn drawn(&self) -> Arc<Vec<Drawn>> {
@@ -325,11 +333,6 @@ impl GridModel {
         self.pictures.picked.clear();
         self.pictures.drag = None;
         self.place_pictures();
-    }
-
-    /// Device pixels to a point.
-    pub fn set_pixel_ratio(&mut self, ratio: f64) {
-        self.pictures.ratio = ratio;
     }
 
     pub fn show_pictures(&mut self, shown: bool) {
@@ -496,7 +499,12 @@ impl GridModel {
     fn handle_under(&self, (x, y): (f64, f64)) -> Option<(&Placed, Handle)> {
         // The top-most one's.
         self.picked()
-            .filter_map(|p| Some((p, handle_at(&p.rect, p.turn.degrees, x, y)?)))
+            .filter_map(|p| {
+                Some((
+                    p,
+                    handle_at(&p.rect, p.turn.degrees, x, y, self.viewport.unit)?,
+                ))
+            })
             .last()
     }
 
@@ -625,7 +633,7 @@ impl GridModel {
         };
         let (x, y) = self.pointer;
         let (sx, sy) = drag.start;
-        drag.far |= (x - sx).hypot(y - sy) >= DRAG_STARTS;
+        drag.far |= (x - sx).hypot(y - sy) >= DRAG_STARTS * self.viewport.unit;
         if drag.far {
             let at = self.layout.sheet_point(&self.fitted_viewport(), x, y);
             drag.now = match drag.what {

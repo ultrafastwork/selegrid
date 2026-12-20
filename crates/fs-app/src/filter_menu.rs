@@ -235,7 +235,10 @@ fn rule() -> View {
 
 fn open_list(grid: Grid, start: FilterChoice) -> impl IntoElement {
     let col = start.list.col;
-    let at = grid.model.with(|m| m.filter_button_at(col));
+    let at = grid.model.with(|m| {
+        let button = m.filter_button_at(col)?;
+        Some(crate::view::on_screen(&button, m.zoom()))
+    });
     let (x, y, w, h) = at.map_or((0.0, 0.0, 1.0, 1.0), |r| (r.x, r.y, r.w, r.h));
     let anchor = element_ref();
     let rows = signal(start.rows());

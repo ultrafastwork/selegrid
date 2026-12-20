@@ -22,23 +22,48 @@ pub struct SheetLayout {
     /// Pixels of the widest digit of the workbook's default font, which
     /// column widths are counted in ([`crate::units`]).
     pub digit: f64,
+    /// How many times as wide as they are the columns show: 2 while the
+    /// sheet shows its formulas, as in Excel.
+    pub stretch: f64,
 }
 
 /// A grid view on screen and how far it scrolled.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     /// The whole view, headers included, in points.
     pub width: f64,
     pub height: f64,
     /// Width of the row-number band on the left.
     pub header_width: f64,
-    /// Height of the column-letter band on top.
+    /// Height of the column-letter band on top (0: the sheet shows no
+    /// headings, the row numbers neither).
     pub header_height: f64,
     /// How far the unfrozen columns scrolled, in points (0: the first
     /// unfrozen column touches the frozen ones).
     pub scroll_x: f64,
     /// How far the unfrozen rows scrolled, in points.
     pub scroll_y: f64,
+    /// A point of the screen, in points of the sheet: 0.5 at 200% zoom.
+    /// What the pointer grabs stays as large on screen at every zoom.
+    pub unit: f64,
+    /// How thick the thinnest line is, in points of the sheet: a whole
+    /// number of the screen's pixels.
+    pub hair: f64,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            height: 0.0,
+            header_width: 0.0,
+            header_height: 0.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            unit: 1.0,
+            hair: 1.0,
+        }
+    }
 }
 
 /// A row or column on screen: `pos` is where it starts in the view.
@@ -111,6 +136,7 @@ struct AxisView<'a> {
     header: f64,
     len: f64,
     scroll: f64,
+    grip: f64,
 }
 
 impl AxisView<'_> {
@@ -197,7 +223,7 @@ impl AxisView<'_> {
     fn edge_near(&self, pos: f64) -> Option<u32> {
         let span = self.span();
         span.lines()
-            .filter(|l| (l.end() - pos).abs() <= RESIZE_GRIP)
+            .filter(|l| (l.end() - pos).abs() <= self.grip)
             .min_by(|a, b| (a.end() - pos).abs().total_cmp(&(b.end() - pos).abs()))
             .map(|l| l.index)
     }
@@ -236,7 +262,18 @@ impl SheetLayout {
             frozen_rows: 0,
             frozen_cols: 0,
             digit: crate::units::MAX_DIGIT_WIDTH,
+            stretch: 1.0,
         }
+    }
+
+    /// The width, in characters, of a column that shows `points` wide.
+    pub fn chars_of(&self, points: f64) -> f64 {
+        crate::units::column_points_to_chars(points / self.stretch, self.digit)
+    }
+
+    /// How wide a column of `chars` characters shows.
+    pub fn points_of(&self, chars: f64) -> f64 {
+        crate::units::column_chars_to_points(chars, self.digit) * self.stretch
     }
 
     fn row_view(&self, vp: &Viewport) -> AxisView<'_> {
@@ -246,6 +283,7 @@ impl SheetLayout {
             header: vp.header_height,
             len: vp.height,
             scroll: vp.scroll_y,
+            grip: RESIZE_GRIP * vp.unit,
         }
     }
 
@@ -256,6 +294,7 @@ impl SheetLayout {
             header: vp.header_width,
             len: vp.width,
             scroll: vp.scroll_x,
+            grip: RESIZE_GRIP * vp.unit,
         }
     }
 
@@ -440,6 +479,7 @@ mod tests {
             header_height: 20.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            ..Viewport::default()
         }
     }
 

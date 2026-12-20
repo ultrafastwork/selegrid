@@ -47,6 +47,8 @@ pub mod tabs;
 pub mod totals;
 pub mod valid;
 pub mod valid_windows;
+pub mod view;
+pub mod zoom_bar;
 
 use files::Files;
 use fs_core::Workbook;
@@ -316,4 +318,5 @@ fn status_bar(grid: Grid) -> impl IntoElement {
                 .text_xs()
                 .whitespace_nowrap(),
         )
+        .child(zoom_bar::zoom_bar(grid))
 }

@@ -180,7 +180,7 @@ impl GridModel {
 
     /// Whether closing would lose changes.
     pub fn is_dirty(&self) -> bool {
-        self.doc.recovered || self.history.changes() != self.doc.saved_changes
+        self.doc.recovered || self.changes() != self.doc.saved_changes
     }
 
     /// Whether the AutoRecover copy is behind the workbook, and the user
@@ -194,7 +194,7 @@ impl GridModel {
             AUTOSAVE_PAUSE
         };
         self.is_dirty()
-            && self.history.changes() != self.doc.autosaved_changes
+            && self.changes() != self.doc.autosaved_changes
             && self.editor.is_none()
             && !self.is_busy()
             && self.last_input.elapsed() >= pause
@@ -278,18 +278,18 @@ impl GridModel {
     }
 
     fn start_export(&mut self, target: WriteTarget, format: FileFormat) {
-        let exporter = fs_io::exporter(format, self.sheet);
+        let exporter = fs_io::exporter_showing(format, self.views_to_save());
         self.freeze_view();
         let Some(job) = self.workbook.start_export(Box::new(exporter)) else {
             let busy = Err("The workbook is busy; try saving again in a moment.".to_owned());
-            let changes = self.history.changes();
+            let changes = self.changes();
             self.written(&target, format, busy, changes);
             return;
         };
         self.exporting = Some(Exporting {
             target,
             format,
-            changes: self.history.changes(),
+            changes: self.changes(),
             started: Instant::now(),
         });
         self.send_job(job);
@@ -413,11 +413,12 @@ impl GridModel {
 
     /// Starts over on `workbook`, keeping the view's size and measurer.
     fn replace(&mut self, workbook: Workbook, sheet: u32) {
-        let (width, height) = (self.viewport.width, self.viewport.height);
+        let ((width, height), ratio) = (self.screen, self.ratio);
         let stats = self.stats.take();
         let alerts = std::mem::take(&mut self.alerts);
         let pictures = self.pictures.shown;
         *self = GridModel::new(workbook, sheet, self.measure);
+        self.ratio = ratio;
         self.resize(width, height);
         self.stats = stats;
         self.alerts = alerts;

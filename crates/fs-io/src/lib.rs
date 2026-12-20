@@ -23,8 +23,8 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use fs_calc::Exported;
 use fs_calc::{Engine, IronCalcEngine, panic_message};
+use fs_calc::{Exported, Views};
 
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
@@ -334,10 +334,27 @@ pub fn exporter(
     format: FileFormat,
     sheet: u32,
 ) -> impl FnOnce(&dyn Engine) -> Result<Exported, String> + Send + 'static {
+    let views = Views {
+        active: sheet,
+        ..Views::default()
+    };
+    exporter_showing(format, views)
+}
+
+/// [`exporter`], with the sheets shown as `views` says; the one in front is
+/// the one a CSV file gets.
+pub fn exporter_showing(
+    format: FileFormat,
+    views: Views,
+) -> impl FnOnce(&dyn Engine) -> Result<Exported, String> + Send + 'static {
+    let sheet = views.active;
     move |engine: &dyn Engine| match format {
         FileFormat::Xlsx => engine
             .save_snapshot()
-            .map(|snapshot| Exported::Xlsx(Box::new(snapshot)))
+            .map(|mut snapshot| {
+                snapshot.show(views);
+                Exported::Xlsx(Box::new(snapshot))
+            })
             .map_err(|e| e.to_string()),
         FileFormat::Csv(csv_format) => {
             let text = csv::write(engine, sheet, csv_format.delimiter)?;

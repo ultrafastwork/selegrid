@@ -124,6 +124,67 @@ impl Palette {
     }
 }
 
+/// Puts edges and lines on whole device pixels, so they stay sharp at
+/// every zoom and display scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Snap {
+    /// Points of the screen to a point of the sheet.
+    pub zoom: f64,
+    /// Device pixels to a point of the screen.
+    pub ratio: f64,
+}
+
+impl Snap {
+    /// How thick the thinnest line is, in points of the sheet.
+    pub fn hair(&self) -> f64 {
+        self.ratio.round().max(1.0) / self.scale()
+    }
+
+    fn scale(&self) -> f64 {
+        (self.zoom * self.ratio).max(1e-6)
+    }
+
+    fn at(&self, v: f64) -> f64 {
+        // Halves go one way whatever a sum's last digits are, or an edge
+        // and the line along it could part.
+        (v * self.scale() + 0.5 + 1e-6).floor() / self.scale()
+    }
+
+    /// A line's thickness: at least a pixel.
+    fn width(&self, w: f64) -> f64 {
+        (w * self.scale()).round().max(1.0) / self.scale()
+    }
+
+    /// The middle of a line `w` thick around `v`: its far edge is on a
+    /// pixel's, and so is the near one.
+    fn line(&self, v: f64, w: f64) -> f64 {
+        self.at(v + w / 2.0) - self.width(w) / 2.0
+    }
+
+    fn segment(&self, [x0, y0, x1, y1]: [f64; 4], w: f64) -> [f64; 4] {
+        if x0 == x1 {
+            let x = self.line(x0, w);
+            [x, self.at(y0), x, self.at(y1)]
+        } else if y0 == y1 {
+            let y = self.line(y0, w);
+            [self.at(x0), y, self.at(x1), y]
+        } else {
+            [x0, y0, x1, y1]
+        }
+    }
+
+    fn rect(&self, r: &Rect) -> Rect {
+        let (x, y) = (self.at(r.x), self.at(r.y));
+        Rect::new(x, y, self.at(r.right()) - x, self.at(r.bottom()) - y)
+    }
+
+    /// The middle of an outline `w` thick drawn inside `r`, and its width.
+    fn outline(&self, r: &Rect, w: f64) -> (Rect, f64) {
+        let (r, w) = (self.rect(r), self.width(w));
+        (Rect::new(r.x + w / 2.0, r.y + w / 2.0, r.w - w, r.h - w), w)
+    }
+}
+
 fn bounds(r: &Rect) -> Bounds<Points> {
     Bounds {
         origin: point(Points(r.x as f32), Points(r.y as f32)),
@@ -133,9 +194,10 @@ fn bounds(r: &Rect) -> Bounds<Points> {
 
 /// Records `scene` as a canvas drawing; `ants` moves the copied cells'
 /// dashes (still without it); `font` gives the CSS font of a cell font key
-/// at a size.
+/// at a size; `snap` is the zoom it is drawn at and the screen's scale.
 pub fn painter(
     scene: &Scene,
+    snap: Snap,
     palette: &Palette,
     ants: Option<&AnimatedValue>,
     font: &mut dyn FnMut(u32, f64) -> String,
@@ -143,7 +205,12 @@ pub fn painter(
     let p = Painter::new()
         .font(CELL_FONT)
         .text_baseline(CanvasTextBaseline::Bottom);
-    paint(p, &scene.items, palette, ants, font)
+    let p = if snap.zoom == 1.0 {
+        p
+    } else {
+        p.scale(snap.zoom as f32, snap.zoom as f32)
+    };
+    paint(p, &scene.items, snap, palette, ants, font)
 }
 
 /// Records the picture of a chart.
@@ -155,7 +222,11 @@ pub fn chart_painter(
     let p = Painter::new()
         .font(CELL_FONT)
         .text_baseline(CanvasTextBaseline::Bottom);
-    paint(p, items, palette, None, font)
+    let snap = Snap {
+        zoom: 1.0,
+        ratio: 1.0,
+    };
+    paint(p, items, snap, palette, None, font)
 }
 
 /// Adds the pieces of a path.
@@ -188,6 +259,7 @@ fn trace(mut p: Painter, path: &[Seg]) -> Painter {
 fn paint(
     mut p: Painter,
     items: &[Item],
+    snap: Snap,
     palette: &Palette,
     ants: Option<&AnimatedValue>,
     font: &mut dyn FnMut(u32, f64) -> String,
@@ -237,12 +309,16 @@ fn paint(
                 sy,
                 items,
             } => {
-                p = p.save().translate(*x as f32, *y as f32);
+                p = p.save().translate(snap.at(*x) as f32, snap.at(*y) as f32);
                 if (*sx, *sy) != (1.0, 1.0) {
                     p = p.scale(*sx as f32, *sy as f32);
                 }
                 p = p.font(CELL_FONT).text_align(CanvasTextAlign::Left);
-                p = paint(p, items, palette, ants, font).restore();
+                let inside = Snap {
+                    zoom: snap.zoom * sx,
+                    ratio: snap.ratio,
+                };
+                p = paint(p, items, inside, palette, ants, font).restore();
                 fill = None;
                 align = None;
                 current_font = None;
@@ -252,7 +328,8 @@ fn paint(
                     p = p.fill_style(palette.color(*role));
                     fill = Some(*role);
                 }
-                p = p.fill_rect(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+                let r = snap.rect(rect);
+                p = p.fill_rect(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
             }
             Item::Fade {
                 rect,
@@ -262,6 +339,7 @@ fn paint(
                 // Excel's bars end nearly white; fading out does the same on
                 // any background.
                 let color = palette.color(*role);
+                let rect = snap.rect(rect);
                 let (x0, x1) = (rect.x as f32, rect.right() as f32);
                 let (x0, x1) = if *leftward { (x1, x0) } else { (x0, x1) };
                 let y = Points(rect.y as f32);
@@ -283,21 +361,21 @@ fn paint(
             } => {
                 p = p
                     .stroke_style(palette.color(*role))
-                    .line_width(*width as f32)
+                    .line_width(snap.width(*width) as f32)
                     .begin_path();
-                for [x0, y0, x1, y1] in segments {
+                for segment in segments {
+                    let [x0, y0, x1, y1] = snap.segment(*segment, *width);
                     p = p
-                        .move_to(*x0 as f32, *y0 as f32)
-                        .line_to(*x1 as f32, *y1 as f32);
+                        .move_to(x0 as f32, y0 as f32)
+                        .line_to(x1 as f32, y1 as f32);
                 }
                 p = p.stroke();
             }
             Item::Outline { rect, role, width } => {
-                let half = width / 2.0;
-                let inset = Rect::new(rect.x + half, rect.y + half, rect.w - width, rect.h - width);
+                let (inset, width) = snap.outline(rect, *width);
                 p = p
                     .stroke_style(palette.color(*role))
-                    .line_width(*width as f32)
+                    .line_width(width as f32)
                     .stroke_rect(bounds(&inset));
             }
             Item::Strokes {
@@ -308,16 +386,17 @@ fn paint(
             } => {
                 p = p
                     .stroke_style(palette.color(*role))
-                    .line_width(*width as f32);
+                    .line_width(snap.width(*width) as f32);
                 if !dash.is_empty() {
                     let pattern: Vec<Points> = dash.iter().map(|d| Points(*d as f32)).collect();
                     p = p.line_dash(&pattern);
                 }
                 p = p.begin_path();
-                for [x0, y0, x1, y1] in segments {
+                for segment in segments {
+                    let [x0, y0, x1, y1] = snap.segment(*segment, *width);
                     p = p
-                        .move_to(*x0 as f32, *y0 as f32)
-                        .line_to(*x1 as f32, *y1 as f32);
+                        .move_to(x0 as f32, y0 as f32)
+                        .line_to(x1 as f32, y1 as f32);
                 }
                 p = p.stroke();
                 if !dash.is_empty() {
@@ -351,15 +430,23 @@ fn paint(
                     };
                     current_font = Some(*f);
                 }
-                p = p.fill_text(text, *x as f32, *y as f32);
+                p = p.fill_text(text, *x as f32, snap.at(*y) as f32);
             }
             Item::Ants { rect } => {
                 // Excel's marching ants: dashes of the selection color
-                // moving round over a light line.
-                let inset = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0);
+                // moving round over a light line, as large at every zoom.
+                let flat = Snap {
+                    zoom: 1.0,
+                    ratio: snap.ratio,
+                };
+                let z = snap.zoom;
+                let on_screen = Rect::new(rect.x * z, rect.y * z, rect.w * z, rect.h * z);
+                let (inset, width) = flat.outline(&on_screen, 2.0);
                 p = p
+                    .save()
+                    .scale((1.0 / z) as f32, (1.0 / z) as f32)
                     .stroke_style(palette.color(Role::Background))
-                    .line_width(2.0)
+                    .line_width(width as f32)
                     .stroke_rect(bounds(&inset))
                     .stroke_style(palette.color(Role::SelectionBorder))
                     .line_dash(&[Points(ANT_DASH), Points(ANT_DASH)]);
@@ -370,10 +457,14 @@ fn paint(
                 p = p
                     .stroke_rect(bounds(&inset))
                     .line_dash(&[])
-                    .line_dash_offset(0.0);
+                    .line_dash_offset(0.0)
+                    .restore();
+                fill = None;
+                align = None;
+                current_font = None;
             }
             Item::PushClip(rect) => {
-                p = p.save().begin_path().rect(bounds(rect)).clip();
+                p = p.save().begin_path().rect(bounds(&snap.rect(rect))).clip();
             }
             Item::PushRotate { x, y, degrees } => {
                 // The canvas turns clockwise; Excel's angles go the other way.
@@ -400,7 +491,7 @@ fn paint(
                 p = p
                     .fill_style(palette.color(Role::Rgb(0xff_ff_ff)))
                     .stroke_style(palette.color(Role::PictureFrame))
-                    .line_width(1.0)
+                    .line_width(snap.hair() as f32)
                     .begin_path()
                     .arc(
                         *x as f32,
@@ -470,6 +561,39 @@ fn grouped(items: &[Item]) -> Vec<&Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_and_edges_fall_on_whole_pixels() {
+        for zoom in [0.1, 0.5, 0.67, 1.0, 1.15, 2.0, 4.0] {
+            for ratio in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let s = Snap { zoom, ratio };
+                let device = |v: f64| v * zoom * ratio;
+                let whole = |v: f64| (device(v) - device(v).round()).abs() < 1e-6;
+                let hair = s.hair();
+                for end in [20.0, 64.0, 83.3, 1234.567] {
+                    // A gridline ends where the cell's fill does.
+                    let x = s.line(end - hair / 2.0, hair);
+                    assert!(whole(x + hair / 2.0) && whole(x - hair / 2.0));
+                    assert!((x + hair / 2.0 - s.at(end)).abs() < 1e-9, "{zoom} {ratio}");
+                    // The fill that hides it covers just the line.
+                    let r = s.rect(&Rect::new(end - hair, 0.0, hair, 20.0));
+                    assert!((r.x - (x - hair / 2.0)).abs() < 1e-9);
+                    assert!((r.w - hair).abs() < 1e-9);
+                }
+                // A thin border never vanishes.
+                assert!(device(s.width(1.0)) >= 1.0 - 1e-9);
+            }
+        }
+        // At 100% nothing moves.
+        let s = Snap {
+            zoom: 1.0,
+            ratio: 1.0,
+        };
+        assert_eq!(
+            s.segment([63.5, 0.0, 63.5, 20.0], 1.0),
+            [63.5, 0.0, 63.5, 20.0]
+        );
+    }
 
     #[test]
     fn dark_font_colors_are_lightened_only_as_far_as_needed() {

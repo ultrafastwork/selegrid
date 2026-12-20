@@ -164,6 +164,52 @@ impl Selection {
         }
     }
 
+    /// The blocks `ranges` with `active` in one of them, which becomes the
+    /// block that is extended (as a file keeps a selection).
+    pub fn of(mut ranges: Vec<CellRange>, active: CellRef) -> Self {
+        let Some(i) = ranges.iter().position(|r| r.contains(active)) else {
+            return Self::new(active);
+        };
+        let last = ranges.remove(i);
+        ranges.push(last);
+        // The corner that stays is the active cell's when it is one.
+        let far = |at: u32, first: u32, end: u32| if at == first { end } else { first };
+        let corner = active.row == last.top || active.row == last.bottom;
+        let corner = corner && (active.col == last.left || active.col == last.right);
+        let (anchor, focus) = if corner {
+            let focus = CellRef {
+                row: far(active.row, last.top, last.bottom),
+                col: far(active.col, last.left, last.right),
+            };
+            (active, focus)
+        } else {
+            (
+                CellRef {
+                    row: last.top,
+                    col: last.left,
+                },
+                CellRef {
+                    row: last.bottom,
+                    col: last.right,
+                },
+            )
+        };
+        let extend = if last.is_whole_rows() && !last.is_whole_cols() {
+            Extend::Rows
+        } else if last.is_whole_cols() && !last.is_whole_rows() {
+            Extend::Cols
+        } else {
+            Extend::Cells
+        };
+        Self {
+            ranges,
+            active,
+            anchor,
+            focus,
+            extend,
+        }
+    }
+
     pub fn active(&self) -> CellRef {
         self.active
     }

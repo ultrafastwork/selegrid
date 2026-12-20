@@ -17,6 +17,7 @@ pub struct Options {
     /// borders and number formats; with conditional formats), scroll it, write
     /// the frame costs to `file`, then quit. With a file to open it scrolls
     /// that one (`--bench-no-pictures`: without drawing its pictures).
+    /// `--bench-zoom N`: at N percent.
     pub scroll_bench: Option<ScrollBench>,
     /// `--chart-images <folder>`: write a picture of every chart of the
     /// file to open into `folder`, then quit.
@@ -34,6 +35,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
     let mut options = Options::default();
     let (mut rows, mut cols) = (1_000_000u32, 10u32);
     let (mut formatted, mut rules, mut pictures) = (false, false, true);
+    let mut zoom = 100;
     let mut window = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -59,6 +61,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
                     formatted: false,
                     rules: false,
                     pictures: true,
+                    zoom: 100,
                 });
             }
             Some("--bench-rows") => {
@@ -66,6 +69,9 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
             }
             Some("--bench-cols") => {
                 cols = number("--bench-cols", value("--bench-cols")?, fs_calc::MAX_COLS)?
+            }
+            Some("--bench-zoom") => {
+                zoom = number("--bench-zoom", value("--bench-zoom")?, 400)?;
             }
             Some("--bench-formatted") => formatted = true,
             Some("--bench-rules") => rules = true,
@@ -84,6 +90,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
         bench.formatted = formatted;
         bench.rules = rules;
         bench.pictures = pictures;
+        bench.zoom = zoom;
     }
     options.window_size = window;
     Ok(options)
@@ -172,6 +179,7 @@ mod tests {
                 formatted: false,
                 rules: false,
                 pictures: true,
+                zoom: 100,
             }))
         );
         assert!(parse_args(args(&["--scroll-bench", "s", "--bench-rows", "0"])).is_err());

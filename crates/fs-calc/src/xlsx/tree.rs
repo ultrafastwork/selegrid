@@ -282,6 +282,29 @@ fn element(text: &[u8], start: usize, prefix: &str) -> Result<(Elem, usize), Str
     }
 }
 
+/// The first element named `name` before the sheet's columns and cells,
+/// standing on its own.
+pub fn find(head: &[u8], root: &Root, name: &str) -> Result<Option<Elem>, String> {
+    let mut tokens = Tokens::new(head);
+    loop {
+        let before = tokens.pos();
+        match tokens.next()? {
+            Some(Tok::Start(n, _) | Tok::Empty(n, _)) if local(n) == name.as_bytes() => {
+                let (mut e, _) = element(head, before, &root.prefix)?;
+                e.stand_alone(root);
+                return Ok(Some(e));
+            }
+            Some(Tok::Start(n, _) | Tok::Empty(n, _))
+                if matches!(local(n), b"cols" | b"sheetData") =>
+            {
+                return Ok(None);
+            }
+            None => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
 /// Takes the sheet's own elements named in `names` out of `xml` (what
 /// comes after its cells, or a whole sheet), in order, each standing on
 /// its own.

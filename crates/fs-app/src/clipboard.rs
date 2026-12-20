@@ -518,7 +518,8 @@ impl GridModel {
         ) else {
             return false;
         };
-        (x - c.end()).abs() < HANDLE_GRAB && (y - r.end()).abs() < HANDLE_GRAB
+        let grab = HANDLE_GRAB * vp.unit;
+        (x - c.end()).abs() < grab && (y - r.end()).abs() < grab
     }
 
     /// A press on the fill handle: a drag that fills, or a double-click

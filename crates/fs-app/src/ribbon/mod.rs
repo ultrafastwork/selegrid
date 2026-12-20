@@ -26,6 +26,7 @@ use crate::files::Files;
 use crate::find_bar::Panel;
 use crate::formatting::FormatAction;
 use crate::grid::{Grid, Hooks};
+use crate::view::ViewAction;
 
 pub mod file_page;
 pub mod functions;
@@ -258,6 +259,7 @@ impl Ribbon {
             Prompt::FontSize => m.active_look().font.size.to_string(),
             Prompt::RowHeight => m.active_size(Axis::Rows).to_string(),
             Prompt::ColumnWidth => m.active_size(Axis::Cols).to_string(),
+            Prompt::Zoom => m.sheet_view().zoom.to_string(),
         });
         self.prompt.set(Some((prompt, start)));
     }
@@ -706,6 +708,12 @@ fn answer(prompt: Prompt, text: &str) -> Result<Option<Input>, String> {
         }
         Prompt::RowHeight => Input::Action(Action::RowHeight(number()?)),
         Prompt::ColumnWidth => Input::Action(Action::ColumnWidth(number()?)),
+        Prompt::Zoom => {
+            let text = text.trim_end_matches('%').trim_end();
+            let percent = text.parse::<u32>().ok().filter(|p| (10..=400).contains(p));
+            let percent = percent.ok_or("Type a whole number from 10 to 400.")?;
+            Input::View(ViewAction::Zoom(percent))
+        }
     }))
 }
 

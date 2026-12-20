@@ -27,6 +27,8 @@ pub struct ScrollBench {
     pub rules: bool,
     /// Draw the pictures of a file scrolled (`--bench-no-pictures`: don't).
     pub pictures: bool,
+    /// Percent (`--bench-zoom`).
+    pub zoom: u32,
 }
 
 /// The phases: how many points each frame scrolls, and for how long.
@@ -86,7 +88,12 @@ struct Results {
 pub fn run(grid: Grid, bench: ScrollBench, header: String) {
     let results = stored(Results::default());
     let task = stored(None::<Spawned<()>>);
-    grid.model.with(|m| m.stats = Some(DrawStats::default()));
+    grid.update(|m| {
+        m.set_zoom(bench.zoom);
+        // A file may open scrolled.
+        m.scroll_by(0.0, -1e12);
+        m.stats = Some(DrawStats::default());
+    });
     tick(grid, bench, header, results, task, 0, None, None);
 }
 

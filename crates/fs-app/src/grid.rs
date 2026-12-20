@@ -21,6 +21,8 @@ use crate::data::{DataAction, Dialog};
 use crate::document::{FileTask, Handoff, WriteTarget};
 use crate::filters::{FilterAction, FilterChoice};
 use crate::system_clipboard;
+use crate::view::{ViewAction, on_screen};
+use fs_render::scene::Rect;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::ScrollbarSetting;
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
@@ -138,6 +140,8 @@ pub struct Grid {
     pub prompt: Signal<Option<crate::valid::Prompt>>,
     /// Adds up a big selection for the status bar, slice by slice.
     totals: Stored<Option<Spawned<()>>>,
+    /// What is left of a Ctrl+wheel turn, in notches, until it zooms.
+    zoom_turn: Stored<f64>,
     /// The canvas takes every key (key tips or the File page show).
     all_keys: Signal<bool>,
     /// The owner the grid was made under. Tasks start under it: an input
@@ -243,7 +247,14 @@ fn canvas_input(e: &KeyEvent) -> Option<Input> {
         _ if m.ctrl && m.alt && !m.shift && e.code.as_ref() == "KeyL" => {
             Some(Input::Data(DataAction::Filter(FilterAction::Reapply)))
         }
+        // Ctrl+Alt+Plus and Minus zoom.
+        _ if m.ctrl && m.alt => match e.code.as_ref() {
+            "Equal" | "NumpadAdd" => Some(Input::View(ViewAction::ZoomStep(true))),
+            "Minus" | "NumpadSubtract" => Some(Input::View(ViewAction::ZoomStep(false))),
+            _ => None,
+        },
         _ if m.ctrl && !m.alt && !m.shift => match e.code.as_ref() {
+            "Backquote" => Some(Input::View(ViewAction::Formulas)),
             // By the physical key, as Excel does on other layouts.
             "KeyA" => key(GridKey::SelectAll),
             "KeyC" => Some(Input::Copy { cut: false }),
@@ -312,6 +323,9 @@ pub(crate) fn bind(keystroke: &str, handler: impl Fn() + 'static) {
         move |_| handler(),
     );
 }
+
+/// A wheel notch, as the points a touchpad or a fine wheel sends.
+const NOTCH: f64 = 48.0;
 
 /// How long after a menu closes the key that closed it can still arrive
 /// elsewhere.
@@ -446,8 +460,30 @@ impl Grid {
             in_message: signal(false),
             prompt: signal(None),
             totals: stored(None),
+            zoom_turn: stored(0.0),
             all_keys: signal(false),
             owner: Owner::current(),
+        }
+    }
+
+    /// A point of the canvas, in points of the sheet at 100%.
+    fn at(self, p: Point<Points>) -> (f64, f64) {
+        let (x, y) = point(p);
+        let zoom = self.model.with(|m| m.zoom());
+        (x / zoom, y / zoom)
+    }
+
+    /// Ctrl+wheel: `turn` notches (down is positive) zoom, as in Excel.
+    fn turn_zoom(self, turn: f64) {
+        let notches = self.zoom_turn.with(|t| {
+            *t += turn;
+            let whole = t.trunc();
+            *t -= whole;
+            whole
+        });
+        if notches != 0.0 {
+            let up = -notches.clamp(-50.0, 50.0) as i32;
+            self.send(Input::View(ViewAction::ZoomWheel(up)));
         }
     }
 
@@ -857,7 +893,8 @@ impl Grid {
             let at = at.zip(canvas).map(|(at, canvas)| {
                 let (x, y) = point(at);
                 let (left, top) = point(canvas.page);
-                (x - left, y - top)
+                let zoom = grid.model.with(|m| m.zoom());
+                ((x - left) / zoom, (y - top) / zoom)
             });
             let read = blocking(move || load(&paths)).await;
             let (ready, failed) = read.unwrap_or_else(|err| (Vec::new(), vec![err.to_string()]));
@@ -1349,7 +1386,15 @@ impl Grid {
     /// edited.
     fn cell_editor(self) -> impl IntoElement {
         let grid = self;
-        let rect = move || grid.read(|m| if m.hide_editor { None } else { m.editor_rect() });
+        let zoom = move || grid.read(|m| m.zoom());
+        let rect = move || {
+            let r = grid.read(|m| if m.hide_editor { None } else { m.editor_rect() })?;
+            let off = r.x < -1_000.0;
+            Some(on_screen(
+                &Rect::new(r.x, r.y, r.w, r.h),
+                if off { 1.0 } else { zoom() },
+            ))
+        };
         let is_ours = move || {
             grid.model.with(|m| {
                 m.editor
@@ -1387,14 +1432,14 @@ impl Grid {
             .top(move || px(rect().map_or(-10_000.0, |r| r.y) as f32))
             .w(move || px(rect().map_or(100.0, |r| r.w) as f32))
             .h(move || px(rect().map_or(LINE_HEIGHT, |r| r.h) as f32))
-            .pl(px(2.0))
-            .pt(px(1.0))
+            .pl(move || px((3.0 * zoom() - 1.0).max(0.0) as f32))
+            .pt(move || px((2.0 * zoom() - 1.0).max(0.0) as f32))
             .border(px(1.0))
             .border_color(move || theme().ring)
             .bg(move || theme().background)
             .text_color(move || theme().foreground)
             .font_family("Calibri")
-            .text_size(px(14.6667))
+            .text_size(move || px((14.6667 * zoom()) as f32))
     }
 
     /// The grid's canvas.
@@ -1419,9 +1464,13 @@ impl Grid {
                 let scene = m.scene();
                 let looks = &m.looks;
                 let drawing = grid.ants.with(|ants| {
-                    painter(&scene, &palette, ants.as_ref(), &mut |key, size| {
-                        looks.borrow_mut().css(key, size).to_owned()
-                    })
+                    painter(
+                        &scene,
+                        m.snap(),
+                        &palette,
+                        ants.as_ref(),
+                        &mut |key, size| looks.borrow_mut().css(key, size).to_owned(),
+                    )
                 });
                 if let Some(stats) = &mut m.stats {
                     stats.record.push(started.elapsed());
@@ -1461,17 +1510,24 @@ impl Grid {
             grid.send(Input::Resize(w, h));
         })
         .on_wheel(move |e: &WheelEvent| {
+            if e.modifiers.ctrl {
+                let turn = match e.delta {
+                    WheelDelta::Lines(l) => f64::from(l.y),
+                    WheelDelta::Points(p) => f64::from(p.y.0) / NOTCH,
+                };
+                return grid.turn_zoom(turn);
+            }
             // A wheel notch scrolls three rows, as in Excel; touchpads
             // scroll by their points.
             let row = grid.model.with(|m| m.layout.rows.default_size());
             let (mut dx, mut dy) = match e.delta {
                 WheelDelta::Lines(l) => (f64::from(l.x) * 3.0 * row, f64::from(l.y) * 3.0 * row),
-                WheelDelta::Points(p) => (f64::from(p.x.0), f64::from(p.y.0)),
+                WheelDelta::Points(p) => grid.at(Point { x: p.x, y: p.y }),
             };
             if e.modifiers.shift && dx == 0.0 {
                 (dx, dy) = (dy, 0.0);
             }
-            let (x, y) = point(e.position);
+            let (x, y) = grid.at(e.position);
             grid.send(Input::Wheel { dx, dy, x, y });
         })
         .on_press_down(move |e: &PressEvent| {
@@ -1481,6 +1537,7 @@ impl Grid {
             let (x, y) = point(e.position);
             let (px, py) = point(e.page_position);
             origin.replace((px - x, py - y));
+            let (x, y) = grid.at(e.position);
             panning.replace(false);
             grid.model.with(|m| {
                 m.input(Input::Press {
@@ -1502,7 +1559,7 @@ impl Grid {
             grid.set_cursor(shape);
         })
         .on_mouse_move(move |e: &MouseEvent| {
-            let (x, y) = point(e.position);
+            let (x, y) = grid.at(e.position);
             let dragging = grid.model.with(|m| m.is_pressed());
             if dragging && e.pressed_button.is_some() {
                 grid.model
@@ -1517,7 +1574,7 @@ impl Grid {
             grid.set_cursor(shape);
         })
         .on_mouse_leave(move |e: &MouseEvent| {
-            let (x, y) = point(e.position);
+            let (x, y) = grid.at(e.position);
             if grid.model.with(|m| m.is_pressed()) {
                 grid.send(Input::PointerLeft(x, y));
                 grid.start_auto_scroll();
@@ -1527,7 +1584,7 @@ impl Grid {
             if panning.with(|p| *p) {
                 return;
             }
-            let (x, y) = point(e.position);
+            let (x, y) = grid.at(e.position);
             grid.release_at(x, y);
         })
         .on_pan_start(move |_: &PanEvent| {
@@ -1536,12 +1593,13 @@ impl Grid {
         .on_pan_end(move |e: &PanEvent| {
             panning.replace(false);
             let (ox, oy) = origin.with(|o| *o);
-            let x = f64::from(e.origin.x.0 + e.translation.x.0) - ox;
-            let y = f64::from(e.origin.y.0 + e.translation.y.0) - oy;
+            let zoom = grid.model.with(|m| m.zoom());
+            let x = (f64::from(e.origin.x.0 + e.translation.x.0) - ox) / zoom;
+            let y = (f64::from(e.origin.y.0 + e.translation.y.0) - oy) / zoom;
             grid.release_at(x, y);
         })
         .on_context_menu(move |e: &ContextMenuEvent| {
-            let (x, y) = point(e.position);
+            let (x, y) = grid.at(e.position);
             grid.context_menu(x, y);
         })
         .on_key_down(move |e: &KeyEvent| {

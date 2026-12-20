@@ -29,6 +29,7 @@ pub mod style;
 mod subtotal;
 pub mod valid;
 mod valid_eval;
+pub mod view;
 mod widths;
 #[doc(hidden)]
 pub mod xlsx;
@@ -165,6 +166,17 @@ pub trait Engine: Send {
 
     /// The sheets' names, in tab order.
     fn sheet_names(&self) -> Vec<String>;
+
+    /// What tells the sheet from the others while it moves, is renamed, or
+    /// is deleted and comes back.
+    fn sheet_id(&self, _sheet: u32) -> Option<u32> {
+        None
+    }
+
+    /// How the file shows the sheet.
+    fn file_view(&self, _sheet: u32) -> SheetView {
+        SheetView::default()
+    }
 
     /// Renames a sheet. Excel's rules apply (at most 31 characters, none
     /// of `[]:*?/\`, unique).
@@ -840,6 +852,7 @@ const BUSY: &str = "The workbook is recalculating; try again in a moment.";
 
 pub use valid::{AlertStyle, RuleSet, ValidCopy, ValidKind, Validation, Validations};
 pub use valid_eval::{ListItem, ValidProblem};
+pub use view::{SheetView, Views};
 pub use xlsx::zip::{Deflated, RawPart, Streamed, ZipOut};
 pub use xlsx::{Body, OWN_ROW_HEIGHT, Package, SaveSnapshot};
 
@@ -1080,6 +1093,8 @@ pub struct IronCalcEngine {
     drawings: HashMap<u32, Drawings>,
     /// By sheet id: the default row height and column width its file gives.
     defaults: HashMap<u32, (f64, f64)>,
+    /// By sheet id: how the file shows it (`view.rs`).
+    file_views: HashMap<u32, Arc<xlsx::tree::Elem>>,
     /// The highest sheet id given out: ids of deleted sheets aren't reused.
     max_sheet_id: u32,
     /// By sheet id (`filter.rs`).
@@ -1106,6 +1121,7 @@ impl IronCalcEngine {
             changes: Vec::new(),
             drawings: HashMap::new(),
             defaults: HashMap::new(),
+            file_views: HashMap::new(),
             max_sheet_id: 0,
             filters: HashMap::new(),
             conds: HashMap::new(),
@@ -1131,6 +1147,13 @@ impl IronCalcEngine {
             }
             if let Some(v) = rules.valids {
                 self.valids.insert(ws.sheet_id, Arc::new(v));
+            }
+            if let Some(view) = rules.view {
+                // IronCalc reads them of sheets with one view only.
+                let (rows, cols) = view::frozen(&view);
+                ws.frozen_rows = i32::try_from(rows).unwrap_or(0);
+                ws.frozen_columns = i32::try_from(cols).unwrap_or(0);
+                self.file_views.insert(ws.sheet_id, Arc::new(view));
             }
             let (height, width, base) = rules.defaults;
             let digit = widths::digit_width(self.styles.default_font());
@@ -1648,6 +1671,17 @@ impl Engine for IronCalcEngine {
             .collect()
     }
 
+    fn sheet_id(&self, sheet: u32) -> Option<u32> {
+        self.sheet_key(sheet)
+    }
+
+    fn file_view(&self, sheet: u32) -> SheetView {
+        let file = self
+            .sheet_key(sheet)
+            .and_then(|id| self.file_views.get(&id));
+        file.map(|e| SheetView::from_xml(e)).unwrap_or_default()
+    }
+
     fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), CalcError> {
         self.rename_sheet_to(sheet, name).map(|_| ())
     }
@@ -2001,6 +2035,7 @@ impl Engine for IronCalcEngine {
             self.rule_set(),
             self.defaults.clone(),
             self.digit(),
+            self.file_views.clone(),
         ))
     }
 

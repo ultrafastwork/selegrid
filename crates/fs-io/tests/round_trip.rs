@@ -531,3 +531,90 @@ fn kept_parts_can_stay_in_memory() {
     package.check_consistent();
     assert!(package.names().contains("xl/media/image1.png"));
 }
+
+/// How each sheet is shown comes back the same, saved twice, with what the
+/// app changed; what it doesn't know stays.
+#[test]
+fn zoom_and_views_are_kept_saved_twice() {
+    use fs_calc::{CellArea, SheetView, Views};
+    let mut wb = Workbook::new();
+    {
+        let ws = wb.add_worksheet();
+        ok(ws.write(0, 0, 1));
+        ws.set_zoom(85);
+        ok(ws.set_freeze_panes(2, 1));
+        ok(ws.set_top_left_cell(0, 0));
+        ok(ws.set_selection(4, 2, 6, 3));
+    }
+    {
+        let ws = wb.add_worksheet();
+        ws.set_zoom(150);
+        ws.set_screen_gridlines(false);
+        ws.set_right_to_left(true);
+        ok(ws.set_selection(9, 0, 9, 0));
+    }
+    wb.add_worksheet();
+    let (first, second, third) = (
+        temp("views-1.xlsx"),
+        temp("views-2.xlsx"),
+        temp("views-3.xlsx"),
+    );
+    ok(std::fs::write(&first, ok(wb.save_to_buffer())));
+
+    // Saved as it was opened.
+    let mut opened = open(&first);
+    let before: Vec<SheetView> = (0..3).map(|s| opened.engine.file_view(s)).collect();
+    assert_eq!(
+        (before[0].zoom, before[1].zoom, before[2].zoom),
+        (85, 150, 100)
+    );
+    assert_eq!((before[0].active, before[1].active), ((5, 3), (10, 1)));
+    assert!(before[0].gridlines && !before[1].gridlines);
+    assert_eq!(ok(opened.engine.frozen_panes(0)), (2, 1));
+    save(&mut opened, &second, FileFormat::Xlsx);
+    let opened = open(&second);
+    let after: Vec<SheetView> = (0..3).map(|s| opened.engine.file_view(s)).collect();
+    assert_eq!(before, after);
+
+    // Changed in the app, then saved again.
+    let shown = SheetView {
+        zoom: 70,
+        gridlines: false,
+        headings: false,
+        zeros: false,
+        formulas: true,
+        active: (40, 5),
+        selected: vec![CellArea {
+            top: 40,
+            left: 5,
+            bottom: 44,
+            right: 9,
+        }],
+        top_left: Some((30, 4)),
+    };
+    let id = opened.engine.sheet_id(0).unwrap_or_default();
+    let views = Views {
+        active: 2,
+        sheets: vec![(id, shown.clone())],
+    };
+    let exported = ok((fs_io::exporter_showing(FileFormat::Xlsx, views))(
+        &opened.engine,
+    ));
+    let source = opened.source.as_ref();
+    ok(fs_io::write_file(
+        &third,
+        FileFormat::Xlsx,
+        exported,
+        Some(&opened.kept),
+        source,
+    ));
+    let opened = open(&third);
+    assert_eq!(opened.engine.file_view(0), shown);
+    assert_eq!(opened.engine.file_view(1), before[1]);
+    assert_eq!(ok(opened.engine.frozen_panes(0)), (2, 1));
+    assert_eq!(opened.active_sheet, 2);
+    let mut package = Package::read(&third);
+    let sheet = package.text("xl/worksheets/sheet2.xml");
+    assert!(sheet.contains("rightToLeft=\"1\""), "{sheet}");
+    package.check_consistent();
+}

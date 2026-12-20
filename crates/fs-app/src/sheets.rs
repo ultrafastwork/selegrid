@@ -23,17 +23,12 @@ use crate::model::GridModel;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetTab {
     pub index: u32,
+    /// Its id, which stays when it is renamed or moved.
+    pub id: u32,
     pub name: String,
     /// The tab color, 0xRRGGBB.
     pub color: Option<u32>,
     pub hidden: bool,
-}
-
-/// What a sheet showed when the user left it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SheetView {
-    selection: Selection,
-    scroll: (f64, f64),
 }
 
 /// The sheet tabs' commands (and Ctrl+Page Up / Page Down).
@@ -125,6 +120,7 @@ pub(crate) fn tabs_of(engine: &dyn Engine) -> Vec<SheetTab> {
             let index = u32::try_from(i).unwrap_or(u32::MAX);
             SheetTab {
                 index,
+                id: engine.sheet_id(index).unwrap_or(index + 1),
                 name,
                 color: engine.sheet_color_rgb(index),
                 hidden: engine.sheet_hidden(index),
@@ -155,10 +151,6 @@ fn line_blocks(ranges: &[CellRange], axis: Axis) -> Vec<(u32, u32)> {
     merged
 }
 
-fn name_key(name: &str) -> String {
-    name.to_lowercase()
-}
-
 impl GridModel {
     // ----- Sheets --------------------------------------------------------
 
@@ -169,7 +161,7 @@ impl GridModel {
     }
 
     /// After a change: the tabs again, and the active sheet followed by its
-    /// name (a move, or an undo, may have shifted it); a sheet that went
+    /// id (a move, or an undo, may have shifted it); a sheet that went
     /// away leaves the one at its place showing, or the nearest visible.
     pub(crate) fn sync_sheets(&mut self) {
         if self.workbook.is_calculating() {
@@ -180,12 +172,8 @@ impl GridModel {
         if count == 0 {
             return;
         }
-        let key = name_key(&self.active_name);
-        let found = self
-            .tabs
-            .iter()
-            .find(|t| name_key(&t.name) == key)
-            .map(|t| t.index);
+        let id = self.active_id;
+        let found = self.tabs.iter().find(|t| t.id == id).map(|t| t.index);
         let mut sheet = found.unwrap_or(self.sheet).min(count - 1);
         if self.tabs[sheet as usize].hidden {
             sheet = self
@@ -196,9 +184,14 @@ impl GridModel {
                 .find(|t| !t.hidden)
                 .map_or(sheet, |t| t.index);
         }
-        let changed = sheet != self.sheet;
+        let shown = &self.tabs[sheet as usize];
+        let changed = shown.id != self.active_id;
+        if changed && found.is_some() {
+            // Hidden, not gone: it shows the same when it is back.
+            self.leave_view();
+        }
         self.sheet = sheet;
-        self.active_name = self.tabs[sheet as usize].name.clone();
+        self.active_id = self.tabs[sheet as usize].id;
         if changed {
             self.restore_view();
         }
@@ -212,35 +205,19 @@ impl GridModel {
         if self.editor.is_some() && !self.commit_for_save() {
             return;
         }
-        self.views.insert(
-            name_key(&self.active_name),
-            SheetView {
-                selection: self.selection.clone(),
-                scroll: (self.viewport.scroll_x, self.viewport.scroll_y),
-            },
-        );
+        self.leave_view();
         self.sheet = index;
-        self.active_name = self.tabs[index as usize].name.clone();
+        self.active_id = self.tabs[index as usize].id;
         self.restore_view();
     }
 
-    /// The active sheet's selection and scroll as it was left, or A1 at the
-    /// top left; its layout.
+    /// The active sheet as it was left, or as the file has it.
     fn restore_view(&mut self) {
         self.navigator.end_mode = false;
         self.drag = None;
         self.guide = None;
         self.tab_origin = None;
-        self.layout = crate::model::layout_of(self.workbook.engine(), self.sheet);
-        let view = self.views.get(&name_key(&self.active_name)).cloned();
-        let (selection, scroll) = match view {
-            Some(v) => (v.selection, v.scroll),
-            None => (Selection::default(), (0.0, 0.0)),
-        };
-        self.selection = selection;
-        self.viewport.scroll_x = scroll.0;
-        self.viewport.scroll_y = scroll.1;
-        self.viewport = self.layout.clamp_scroll(self.viewport);
+        self.enter_view();
         self.leave_pictures();
     }
 
@@ -297,15 +274,8 @@ impl GridModel {
                     self.alerts.push_back(Alert::Refused(err.to_string()));
                     return;
                 }
-                let was_active = index == self.sheet;
-                let old = name_key(&self.active_name);
-                let command = RenameSheet::new(&self.workbook, index, name.clone());
-                if self.run_sheet_command(Box::new(command)) && was_active {
-                    if let Some(view) = self.views.remove(&old) {
-                        self.views.insert(name_key(&name), view);
-                    }
-                    self.active_name = name;
-                }
+                let command = RenameSheet::new(&self.workbook, index, name);
+                self.run_sheet_command(Box::new(command));
             }
             SheetAction::Move { from, to } => {
                 if from == to {
@@ -770,7 +740,7 @@ mod tests {
         // Moving the active sheet: it stays active under its name.
         m.send(Input::Sheet(SheetAction::Move { from: 1, to: 0 }));
         assert_eq!(m.sheet, 0);
-        assert_eq!(m.active_name, "Sheet2");
+        assert_eq!(m.tabs()[m.sheet as usize].name, "Sheet2");
         m.send(Input::Key(crate::model::GridKey::Undo, Default::default()));
         assert_eq!(m.sheet, 1);
         assert_eq!(m.tabs()[0].name, "Sheet1");

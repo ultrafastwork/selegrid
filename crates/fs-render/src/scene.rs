@@ -506,6 +506,8 @@ pub struct SelectionView {
     pub filtered: Option<(u32, u32)>,
     /// The pictures over the cells, the lowest first.
     pub pictures: Vec<PictureView>,
+    /// The sheet shows no gridlines.
+    pub hide_gridlines: bool,
 }
 
 /// A button in a filter's header cell.
@@ -602,6 +604,9 @@ struct Pane<'a> {
     cols: &'a [Line],
     area: Rect,
     clip: bool,
+    /// [`Viewport::hair`] and [`Viewport::unit`].
+    hair: f64,
+    unit: f64,
 }
 
 /// Builds what the view shows. `viewport.header_width` is replaced by what
@@ -615,7 +620,12 @@ pub fn build(
 ) -> Scene {
     let rows = layout.visible_rows(viewport);
     let last_row = rows.lines().map(|l| l.index).max().unwrap_or(1);
-    let header_width = row_header_width(last_row);
+    let header_width = if viewport.header_height > 0.0 {
+        row_header_width(last_row)
+    } else {
+        0.0
+    };
+    let (hair, unit) = (viewport.hair, viewport.unit);
     let vp = Viewport {
         header_width,
         ..*viewport
@@ -636,24 +646,32 @@ pub fn build(
             cols: &cols.scrolled,
             area: Rect::new(sx, sy, vp.width - sx, vp.height - sy),
             clip: false,
+            hair,
+            unit,
         },
         Pane {
             rows: &rows.frozen,
             cols: &cols.scrolled,
             area: Rect::new(sx, body.y, vp.width - sx, sy - body.y),
             clip: true,
+            hair,
+            unit,
         },
         Pane {
             rows: &rows.scrolled,
             cols: &cols.frozen,
             area: Rect::new(body.x, sy, sx - body.x, vp.height - sy),
             clip: true,
+            hair,
+            unit,
         },
         Pane {
             rows: &rows.frozen,
             cols: &cols.frozen,
             area: Rect::new(body.x, body.y, sx - body.x, sy - body.y),
             clip: true,
+            hair,
+            unit,
         },
     ];
     let merges = cells.merges();
@@ -672,20 +690,22 @@ pub fn build(
             draw_mark(&mut items, x, y - 1.0 + i as f64, half);
         }
     }
-    draw_headers(&mut items, &vp, &rows, &cols, selection, layout);
+    if vp.header_height > 0.0 {
+        draw_headers(&mut items, &vp, &rows, &cols, selection, layout);
+    }
 
     // Frozen-pane lines.
     let mut frozen = Vec::new();
     if layout.frozen_rows > 0 && sy > body.y {
-        frozen.push([0.0, sy - 0.5, vp.width, sy - 0.5]);
+        frozen.push([0.0, sy - hair / 2.0, vp.width, sy - hair / 2.0]);
     }
     if layout.frozen_cols > 0 && sx > body.x {
-        frozen.push([sx - 0.5, 0.0, sx - 0.5, vp.height]);
+        frozen.push([sx - hair / 2.0, 0.0, sx - hair / 2.0, vp.height]);
     }
     if !frozen.is_empty() {
         items.push(Item::Lines {
             role: Role::FrozenLine,
-            width: 1.0,
+            width: hair,
             segments: frozen,
         });
     }
@@ -693,13 +713,13 @@ pub fn build(
     match guide {
         Some(ResizeGuide::Column { x }) => items.push(Item::Lines {
             role: Role::ResizeGuide,
-            width: 1.0,
-            segments: vec![[x - 0.5, 0.0, x - 0.5, vp.height]],
+            width: hair,
+            segments: vec![[x - hair / 2.0, 0.0, x - hair / 2.0, vp.height]],
         }),
         Some(ResizeGuide::Row { y }) => items.push(Item::Lines {
             role: Role::ResizeGuide,
-            width: 1.0,
-            segments: vec![[0.0, y - 0.5, vp.width, y - 0.5]],
+            width: hair,
+            segments: vec![[0.0, y - hair / 2.0, vp.width, y - hair / 2.0]],
         }),
         None => {}
     }
@@ -728,6 +748,7 @@ fn draw_pane(
     merges: &[Block],
 ) {
     let area = pane.area;
+    let hair = pane.hair;
     if pane.clip {
         items.push(Item::PushClip(area));
     }
@@ -749,19 +770,21 @@ fn draw_pane(
             .map_or(area.y, Line::end)
             .min(area.bottom()),
     );
-    for row in pane.rows {
-        let y = row.end() - 0.5;
-        grid.push([x0, y, x1, y]);
+    if !selection.hide_gridlines {
+        for row in pane.rows {
+            let y = row.end() - hair / 2.0;
+            grid.push([x0, y, x1, y]);
+        }
+        for col in pane.cols {
+            let x = col.end() - hair / 2.0;
+            grid.push([x, y0, x, y1]);
+        }
+        items.push(Item::Lines {
+            role: Role::Gridline,
+            width: hair,
+            segments: grid,
+        });
     }
-    for col in pane.cols {
-        let x = col.end() - 0.5;
-        grid.push([x, y0, x, y1]);
-    }
-    items.push(Item::Lines {
-        role: Role::Gridline,
-        width: 1.0,
-        segments: grid,
-    });
 
     // The merged areas this pane shows, and where.
     let (Some(r0), Some(r1), Some(c0), Some(c1)) = (
@@ -827,7 +850,7 @@ fn draw_pane(
                 role: Role::Rgb(rgb),
             }),
             None => items.push(Item::Fill {
-                rect: Rect::new(rect.x, rect.y, rect.w - 1.0, rect.h - 1.0),
+                rect: Rect::new(rect.x, rect.y, rect.w - hair, rect.h - hair),
                 role: Role::Background,
             }),
         }
@@ -905,7 +928,7 @@ fn draw_pane(
                 for c in crossed {
                     let line = pane.cols[c];
                     texts.push(Item::Fill {
-                        rect: Rect::new(line.end() - 1.0, row.pos, 1.0, row.size - 1.0),
+                        rect: Rect::new(line.end() - hair, row.pos, hair, row.size - hair),
                         role: decor_at(ri, c).fill.map_or(Role::Background, Role::Rgb),
                     });
                 }
@@ -983,7 +1006,7 @@ fn draw_pane(
             c0.pos - layout.cols.start(c0.index),
             r0.pos - layout.rows.start(r0.index),
         );
-        crate::pictures::draw(items, &selection.pictures, &area, by);
+        crate::pictures::draw(items, &selection.pictures, &area, by, (hair, pane.unit));
     }
 
     if pane.clip {
@@ -1616,6 +1639,9 @@ fn block_rect(block: &Block, pane: &Pane<'_>) -> Option<Rect> {
 
 fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionView) {
     let (ar, ac) = selection.active;
+    let hair = pane.hair;
+    // Just outside the cells, over the gridlines before them.
+    let around = |r: &Rect| Rect::new(r.x - hair, r.y - hair, r.w + hair, r.h + hair);
     let active_line = |lines: &[Line], index: u32| lines.iter().find(|l| l.index == index).copied();
     let active = match (active_line(pane.rows, ar), active_line(pane.cols, ac)) {
         (Some(r), Some(c)) => Some(Rect::new(c.pos, r.pos, c.size, r.size)),
@@ -1664,17 +1690,22 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
         let block = &selection.blocks[0];
         if let Some(rect) = block_rect(block, pane) {
             items.push(Item::Outline {
-                rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
+                rect: around(&rect),
                 role: Role::SelectionBorder,
-                width: 2.0,
+                width: 2.0 * hair,
             });
             let corner_shown = pane.rows.last().is_some_and(|l| l.index >= block.bottom)
                 && pane.cols.last().is_some_and(|l| l.index >= block.right);
             if selection.fill_handle && corner_shown {
                 let (x, y) = (rect.right(), rect.bottom());
-                let h = FILL_HANDLE;
+                let (h, edge) = (FILL_HANDLE * pane.unit, pane.unit);
                 items.push(Item::Fill {
-                    rect: Rect::new(x - h / 2.0 - 1.0, y - h / 2.0 - 1.0, h + 2.0, h + 2.0),
+                    rect: Rect::new(
+                        x - h / 2.0 - edge,
+                        y - h / 2.0 - edge,
+                        h + 2.0 * edge,
+                        h + 2.0 * edge,
+                    ),
                     role: Role::Background,
                 });
                 items.push(Item::Fill {
@@ -1686,17 +1717,17 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
     } else if let Some(cell) = active.filter(|_| !selection.blocks.is_empty()) {
         // Several blocks: a thin border around the active cell.
         items.push(Item::Outline {
-            rect: Rect::new(cell.x - 1.0, cell.y - 1.0, cell.w + 1.0, cell.h + 1.0),
+            rect: around(&cell),
             role: Role::SelectionBorder,
-            width: 1.0,
+            width: hair,
         });
     }
     for r in &selection.refs {
         if let Some(rect) = block_rect(&r.block, pane) {
             items.push(Item::Outline {
-                rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
+                rect: around(&rect),
                 role: Role::Reference(r.color),
-                width: if r.pointed { 2.0 } else { 1.0 },
+                width: if r.pointed { 2.0 * hair } else { hair },
             });
         }
     }
@@ -1716,7 +1747,7 @@ fn draw_selection(items: &mut Vec<Item>, pane: &Pane<'_>, selection: &SelectionV
     }
     if let Some(rect) = selection.copied.and_then(|b| block_rect(&b, pane)) {
         items.push(Item::Ants {
-            rect: Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, rect.h + 1.0),
+            rect: around(&rect),
         });
     }
 }
@@ -1761,6 +1792,7 @@ fn draw_headers(
     layout: &SheetLayout,
 ) {
     let (hw, hh) = (vp.header_width, vp.header_height);
+    let half = vp.hair / 2.0;
     // Column letters: scrolled first, frozen over them.
     let mut lines = Vec::new();
     let col_parts = [
@@ -1789,7 +1821,7 @@ fn draw_headers(
                     role: Role::HeaderAccent,
                 });
             }
-            lines.push([col.end() - 0.5, 0.0, col.end() - 0.5, hh]);
+            lines.push([col.end() - half, 0.0, col.end() - half, hh]);
             items.push(Item::Text {
                 text: column_letters(col.index),
                 x: col.pos + col.size / 2.0,
@@ -1828,7 +1860,7 @@ fn draw_headers(
                     role: Role::HeaderAccent,
                 });
             }
-            lines.push([0.0, row.end() - 0.5, hw, row.end() - 0.5]);
+            lines.push([0.0, row.end() - half, hw, row.end() - half]);
             items.push(Item::Text {
                 text: row.index.to_string(),
                 x: hw / 2.0,
@@ -1848,11 +1880,11 @@ fn draw_headers(
         rect: Rect::new(0.0, 0.0, hw, hh),
         role: Role::Header,
     });
-    lines.push([0.0, hh - 0.5, vp.width, hh - 0.5]);
-    lines.push([hw - 0.5, 0.0, hw - 0.5, vp.height]);
+    lines.push([0.0, hh - half, vp.width, hh - half]);
+    lines.push([hw - half, 0.0, hw - half, vp.height]);
     items.push(Item::Lines {
         role: Role::HeaderLine,
-        width: 1.0,
+        width: vp.hair,
         segments: lines,
     });
 }
@@ -1962,6 +1994,7 @@ mod tests {
             header_height: 20.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            ..Viewport::default()
         }
     }
 

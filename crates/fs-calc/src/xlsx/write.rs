@@ -36,8 +36,10 @@ use crate::cond::CondFormats;
 use crate::drawing::{DEFAULT_SIZES, Drawings, Sizes};
 use crate::filter::AutoFilter;
 use crate::valid::{RuleSet, Validations};
+use crate::view::{SheetView, Views};
 
 use super::assemble::SheetFormulas;
+use super::tree::Elem;
 use super::xml::escape_into;
 use super::zip::{Deflated, LEVEL, Streamed};
 
@@ -68,6 +70,10 @@ pub struct SaveSnapshot {
     pub(crate) defaults: HashMap<u32, (f64, f64)>,
     /// Pixels of the default font's widest digit.
     pub(crate) digit: f64,
+    /// By sheet id: the `<sheetView>` the file had.
+    pub(crate) file_views: HashMap<u32, Arc<Elem>>,
+    /// How the sheets are shown now.
+    pub(crate) views: Views,
 }
 
 /// The row height of a sheet that comes from no file: without it Excel
@@ -95,6 +101,7 @@ impl SaveSnapshot {
         rules: RuleSet,
         defaults: HashMap<u32, (f64, f64)>,
         digit: f64,
+        file_views: HashMap<u32, Arc<Elem>>,
     ) -> Self {
         SaveSnapshot {
             workbook: model.workbook.clone(),
@@ -111,8 +118,33 @@ impl SaveSnapshot {
             rules,
             defaults,
             digit,
+            file_views,
+            views: Views::default(),
         }
     }
+
+    /// Saves the sheets as `views` shows them (else as the file did).
+    pub fn show(&mut self, views: Views) {
+        self.views = views;
+    }
+}
+
+/// Each sheet's `<sheetView>`.
+fn view_texts(workbook: &Workbook, files: &HashMap<u32, Arc<Elem>>, views: &Views) -> Vec<String> {
+    let lines = |n: i32| u32::try_from(n).unwrap_or(0);
+    let now: HashMap<u32, &SheetView> = views.sheets.iter().map(|(id, v)| (*id, v)).collect();
+    (0..)
+        .zip(&workbook.worksheets)
+        .map(|(index, w): (u32, _)| {
+            let file = files.get(&w.sheet_id).map(Arc::as_ref);
+            let view = match now.get(&w.sheet_id) {
+                Some(view) => (*view).clone(),
+                None => file.map(SheetView::from_xml).unwrap_or_default(),
+            };
+            let frozen = (lines(w.frozen_rows), lines(w.frozen_columns));
+            view.write(file, frozen, index == views.active).to_xml()
+        })
+        .collect()
 }
 
 /// A part of the package.
@@ -655,7 +687,10 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
         rules,
         defaults,
         digit,
+        file_views,
+        views,
     } = snapshot;
+    let view_xml = view_texts(&workbook, &file_views, &views);
     let drawings = workbook
         .worksheets
         .iter()
@@ -856,6 +891,11 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
                 .find("<sheetData></sheetData>")
                 .ok_or_else(|| format!("{name} has no place for its cells"))?;
             let mut head = text[..at + "<sheetData>".len()].to_owned();
+            let view = head.find("<sheetView ").zip(head.find("</sheetView>"));
+            let (Some((from, to)), Some(view)) = (view, view_xml.get(index)) else {
+                return Err(format!("{name} has no place for its view"));
+            };
+            head.replace_range(from..to + "</sheetView>".len(), view);
             let filter = filters.get(index).and_then(Option::as_ref);
             let tab = tab_colors.get(index).cloned().flatten();
             let filtered = filter.is_some_and(|f| f.is_active());
@@ -910,6 +950,12 @@ pub fn write(snapshot: SaveSnapshot) -> Result<Package, String> {
             // Excel hides the names it gives filters' ranges.
             let named = format!("<definedName name=\"{FILTER_NAME}\"");
             text = text.replace(&named, &format!("{named} hidden=\"1\""));
+            let tab = text
+                .find("activeTab=\"")
+                .map(|at| at + "activeTab=\"".len());
+            if let Some((from, len)) = tab.and_then(|at| Some((at, text[at..].find('"')?))) {
+                text.replace_range(from..from + len, &views.active.to_string());
+            }
             if recalc_on_load {
                 // Excel works the values out again when it opens the file.
                 if !text.contains("<calcPr/>") {

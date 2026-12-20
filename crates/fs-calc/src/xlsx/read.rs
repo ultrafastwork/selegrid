@@ -52,6 +52,8 @@ pub struct SheetRules {
     /// The default row height (points) and column width (characters), if
     /// the file says them, and the digits it has instead of the latter.
     pub defaults: (Option<f64>, Option<f64>, f64),
+    /// Its `<sheetView>` (the first: the workbook's first window).
+    pub view: Option<tree::Elem>,
 }
 
 /// The sheet elements the engine reads and writes itself ([`take_rules`]).
@@ -66,6 +68,7 @@ const OWN_RULES: [&str; 4] = [
 fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
     let root = tree::root_of(&split.head)?;
     let defaults = default_sizes(&split.head)?;
+    let view = tree::find(&split.head, &root, "sheetView")?;
     let part = if split.tail.is_empty() {
         &mut split.head
     } else {
@@ -96,6 +99,7 @@ fn take_rules(split: &mut Split) -> Result<SheetRules, String> {
         conds: CondFormats::from_xml(&found, newer.as_ref()),
         valids,
         defaults,
+        view,
     })
 }
 

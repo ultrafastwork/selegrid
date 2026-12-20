@@ -119,23 +119,24 @@ pub fn is_on(r: &Rect, degrees: f64, x: f64, y: f64) -> bool {
 }
 
 /// The handles `r` has room for.
-fn handles(r: &Rect) -> impl Iterator<Item = Handle> {
-    let (w, h) = (r.w, r.h);
+fn handles(r: &Rect, unit: f64) -> impl Iterator<Item = Handle> {
+    let (w, h) = (r.w / unit, r.h / unit);
     HANDLES.into_iter().filter(move |&(hx, hy)| {
         (hx != 0 || w >= ROOM_FOR_MIDDLE) && (hy != 0 || h >= ROOM_FOR_MIDDLE)
     })
 }
 
-/// The handle of `r` at (`x`, `y`): the nearest one in reach.
-pub fn handle_at(r: &Rect, degrees: f64, x: f64, y: f64) -> Option<Handle> {
+/// The handle of `r` at (`x`, `y`): the nearest one in reach. `unit`: a
+/// point of the screen there.
+pub fn handle_at(r: &Rect, degrees: f64, x: f64, y: f64, unit: f64) -> Option<Handle> {
     let (lx, ly) = local(r, degrees, x, y);
-    handles(r)
+    handles(r, unit)
         .map(|h| {
             let dx = lx - f64::from(h.0) * r.w / 2.0;
             let dy = ly - f64::from(h.1) * r.h / 2.0;
             (h, dx.hypot(dy))
         })
-        .filter(|&(_, far)| far <= HANDLE_GRAB)
+        .filter(|&(_, far)| far <= HANDLE_GRAB * unit)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(h, _)| h)
 }
@@ -237,14 +238,22 @@ fn pop(items: &mut Vec<Item>, count: usize) {
 
 /// Draws the pictures of a pane that covers `area` of the view and shows
 /// the sheet moved by `by`; then the selected ones' outlines and handles,
-/// over them all.
-pub(crate) fn draw(items: &mut Vec<Item>, pictures: &[PictureView], area: &Rect, by: (f64, f64)) {
+/// over them all. `hair` and `unit` are the view's
+/// ([`crate::Viewport::hair`]).
+pub(crate) fn draw(
+    items: &mut Vec<Item>,
+    pictures: &[PictureView],
+    area: &Rect,
+    by: (f64, f64),
+    (hair, unit): (f64, f64),
+) {
+    let radius = HANDLE_RADIUS * unit;
     let moved = |r: &Rect| Rect::new(r.x + by.0, r.y + by.1, r.w, r.h);
     let reach = Rect::new(
-        area.x - 2.0 * HANDLE_RADIUS,
-        area.y - 2.0 * HANDLE_RADIUS,
-        area.w + 4.0 * HANDLE_RADIUS,
-        area.h + 4.0 * HANDLE_RADIUS,
+        area.x - 2.0 * radius,
+        area.y - 2.0 * radius,
+        area.w + 4.0 * radius,
+        area.h + 4.0 * radius,
     );
     let here = |p: &&PictureView| {
         turned_bounds(&moved(&p.rect), p.turn.degrees)
@@ -271,10 +280,9 @@ pub(crate) fn draw(items: &mut Vec<Item>, pictures: &[PictureView], area: &Rect,
         }
         if let Some(chart) = &p.chart {
             let r = moved(&p.rect);
-            // On whole pixels, or every line of it would blur.
             items.push(Item::Group {
-                x: r.x.round(),
-                y: r.y.round(),
+                x: r.x,
+                y: r.y,
                 sx: r.w / chart.size.0.max(1e-9),
                 sy: r.h / chart.size.1.max(1e-9),
                 items: chart.items.clone(),
@@ -291,14 +299,14 @@ pub(crate) fn draw(items: &mut Vec<Item>, pictures: &[PictureView], area: &Rect,
         };
         let open = push_turn(items, &r, &turn);
         items.push(Item::Outline {
-            rect: Rect::new(r.x - 0.5, r.y - 0.5, r.w + 1.0, r.h + 1.0),
+            rect: Rect::new(r.x - hair / 2.0, r.y - hair / 2.0, r.w + hair, r.h + hair),
             role: Role::PictureFrame,
-            width: 1.0,
+            width: hair,
         });
-        items.extend(handles(&r).map(|(hx, hy)| Item::Handle {
+        items.extend(handles(&r, unit).map(|(hx, hy)| Item::Handle {
             x: r.x + r.w * (f64::from(hx) + 1.0) / 2.0,
             y: r.y + r.h * (f64::from(hy) + 1.0) / 2.0,
-            radius: HANDLE_RADIUS,
+            radius,
         }));
         pop(items, open);
     }
@@ -352,15 +360,15 @@ mod tests {
 
     #[test]
     fn handles_are_where_the_turn_puts_them() {
-        assert_eq!(handle_at(&R, 0.0, 182.0, 88.0), Some((1, 1)));
-        assert_eq!(handle_at(&R, 0.0, 140.0, 48.0), Some((0, -1)));
-        assert_eq!(handle_at(&R, 0.0, 140.0, 70.0), None);
+        assert_eq!(handle_at(&R, 0.0, 182.0, 88.0, 1.0), Some((1, 1)));
+        assert_eq!(handle_at(&R, 0.0, 140.0, 48.0, 1.0), Some((0, -1)));
+        assert_eq!(handle_at(&R, 0.0, 140.0, 70.0, 1.0), None);
         // Turned a quarter clockwise the top left corner is at the top right.
-        assert_eq!(handle_at(&R, 90.0, 160.0, 30.0), Some((-1, -1)));
+        assert_eq!(handle_at(&R, 90.0, 160.0, 30.0, 1.0), Some((-1, -1)));
         // No room for the middle ones.
         let small = Rect::new(0.0, 0.0, 16.0, 16.0);
-        assert_eq!(handle_at(&small, 0.0, 8.0, 0.0), None);
-        assert_eq!(handle_at(&small, 0.0, 15.0, 1.0), Some((1, -1)));
+        assert_eq!(handle_at(&small, 0.0, 8.0, 0.0, 1.0), None);
+        assert_eq!(handle_at(&small, 0.0, 15.0, 1.0, 1.0), Some((1, -1)));
         assert_eq!(handle_direction((1, 0), 0.0), 0);
         assert_eq!(handle_direction((1, 1), 0.0), 1);
         assert_eq!(handle_direction((0, -1), 0.0), 2);
@@ -434,7 +442,13 @@ mod tests {
     fn draws_what_the_pane_shows() {
         let area = Rect::new(40.0, 20.0, 400.0, 300.0);
         let mut items = Vec::new();
-        draw(&mut items, &[view(false, 0.0)], &area, (10.0, -5.0));
+        draw(
+            &mut items,
+            &[view(false, 0.0)],
+            &area,
+            (10.0, -5.0),
+            (1.0, 1.0),
+        );
         assert_eq!(
             items,
             vec![Item::Image {
@@ -443,10 +457,22 @@ mod tests {
             }]
         );
         items.clear();
-        draw(&mut items, &[view(true, 0.0)], &area, (-900.0, 0.0));
+        draw(
+            &mut items,
+            &[view(true, 0.0)],
+            &area,
+            (-900.0, 0.0),
+            (1.0, 1.0),
+        );
         assert!(items.is_empty(), "scrolled away");
         // Turned and mirrored, and every turn is closed again.
-        draw(&mut items, &[view(true, 30.0)], &area, (0.0, 0.0));
+        draw(
+            &mut items,
+            &[view(true, 30.0)],
+            &area,
+            (0.0, 0.0),
+            (1.0, 1.0),
+        );
         let open = |i: &&Item| matches!(i, Item::PushRotate { .. } | Item::PushFlip { .. });
         assert_eq!(items.iter().filter(open).count(), 3);
         assert_eq!(items.iter().filter(|i| **i == Item::PopClip).count(), 3);

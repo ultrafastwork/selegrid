@@ -18,6 +18,7 @@ use fs_render::scene::{FILTER_BUTTON, Rect};
 use crate::data::{DataAction, Dialog};
 use crate::editing::{Alert, Ask, Commit, Input};
 use crate::model::{CELL_FONT, GridModel};
+use crate::view::on_screen;
 
 /// The longest title, message and typed list Excel takes.
 pub const MAX_TITLE: usize = 32;
@@ -513,7 +514,11 @@ impl GridModel {
             .unwrap_or_default();
         let at = items.iter().position(|i| i.shown == now).unwrap_or(0);
         if let Some(cell) = self.active_rect() {
-            self.valid_list = Some(ListChoice { items, at, cell });
+            self.valid_list = Some(ListChoice {
+                items,
+                at,
+                cell: on_screen(&cell, self.zoom()),
+            });
         }
     }
 
@@ -543,7 +548,8 @@ impl GridModel {
         let rule = self
             .active_rule()
             .filter(|r| r.show_prompt && !(r.prompt_title.is_empty() && r.prompt.is_empty()))?;
-        let cell = self.active_rect()?;
+        // A box of the screen: as large at every zoom.
+        let cell = on_screen(&self.active_rect()?, self.zoom());
         let room = PROMPT_WIDTH - 16.0;
         let lines: f64 = rule
             .prompt_title
@@ -552,7 +558,7 @@ impl GridModel {
             .map(|l| ((self.measure)(CELL_FONT, l) / room).ceil().max(1.0))
             .sum();
         let height = lines * 19.0 + 14.0;
-        let (w, h) = (self.viewport.width, self.viewport.height);
+        let (w, h) = self.screen;
         let x = (cell.x + cell.w / 2.0).min(w - PROMPT_WIDTH - 4.0).max(0.0);
         let below = cell.bottom() + 6.0;
         let above = cell.y - height - 6.0;

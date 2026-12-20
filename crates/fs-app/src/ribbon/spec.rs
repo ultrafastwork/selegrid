@@ -22,6 +22,7 @@ use crate::ribbon::icons::Icon;
 use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
 use crate::sheets::{LineAction, SheetAction, SheetTab, TAB_THEME_COLORS, rgb_tab_color};
 use crate::valid::ValidAction;
+use crate::view::ViewAction;
 use fs_calc::chart::{Kind as ChartKind, Side};
 use fs_calc::cond::BarStyle;
 use fs_calc::{CondKind, SheetColor};
@@ -134,6 +135,8 @@ pub enum Prompt {
     FontSize,
     RowHeight,
     ColumnWidth,
+    /// Percent.
+    Zoom,
 }
 
 /// What a button or menu entry does.
@@ -164,6 +167,10 @@ fn act(action: Action) -> Cmd {
 
 fn format(action: FormatAction) -> Cmd {
     Cmd::Send(Input::Format(action))
+}
+
+fn view(action: ViewAction) -> Cmd {
+    Cmd::Send(Input::View(action))
 }
 
 fn data(action: DataAction) -> Cmd {
@@ -213,6 +220,7 @@ pub enum Menu {
     SortFilter,
     Find,
     Freeze,
+    Zoom,
     Functions(Category),
     MoreFunctions,
     Names,
@@ -581,6 +589,23 @@ impl Menu {
                     act(Action::Freeze(Freeze::FirstColumn)),
                 ),
             ],
+            Menu::Zoom => {
+                let percent = |p: u32, k: Option<char>| {
+                    Entry::new(format!("{p}%"), k, view(ViewAction::Zoom(p)))
+                        .checked(state.zoom == p)
+                };
+                vec![
+                    percent(200, Some('2')),
+                    percent(150, Some('1')),
+                    percent(100, Some('0')),
+                    percent(75, Some('7')),
+                    percent(50, Some('5')),
+                    percent(25, None),
+                    Entry::separator(),
+                    Entry::new("Fit Selection", 'F', view(ViewAction::ZoomToSelection)),
+                    Entry::new("Custom...", 'C', Cmd::Prompt(Prompt::Zoom)),
+                ]
+            }
             Menu::Functions(category) => function_entries(category),
             Menu::MoreFunctions => Category::MORE
                 .iter()
@@ -1495,6 +1520,22 @@ static FORMULAS: &[Group] = &[
                 .while_editing(),
         ],
     },
+    Group {
+        name: "Formula Auditing",
+        icon: Icon::ShowFormulas,
+        keys: "ZA",
+        folds: 0,
+        controls: &[Control::new(
+            "Show Formulas",
+            "H",
+            Icon::ShowFormulas,
+            Kind::Button(|| view(ViewAction::Formulas)),
+        )
+        .labelled()
+        .shortcut("Ctrl+`")
+        .hint("Show each cell's formula instead of its value.")
+        .on(|s| s.formulas)],
+    },
 ];
 
 static INSERT: &[Group] = &[ILLUSTRATIONS, CHARTS];
@@ -1657,18 +1698,82 @@ const SORT_FILTER: Group = Group {
     ],
 };
 
-static VIEW: &[Group] = &[Group {
-    name: "Window",
-    icon: Icon::Freeze,
-    keys: "ZW",
-    folds: 0,
-    controls: &[
-        Control::new("Freeze Panes", "F", Icon::Freeze, Kind::Drop(Menu::Freeze))
+static VIEW: &[Group] = &[
+    Group {
+        name: "Show",
+        icon: Icon::Gridlines,
+        keys: "ZS",
+        folds: 1,
+        controls: &[
+            Control::new(
+                "Gridlines",
+                "VG",
+                Icon::Gridlines,
+                Kind::Button(|| view(ViewAction::Gridlines)),
+            )
             .labelled()
-            .hint("Keep rows and columns in view while the rest of the sheet scrolls.")
-            .on(|s| s.frozen),
-    ],
-}];
+            .hint("Show the lines between the cells.")
+            .on(|s| s.gridlines),
+            Control::new(
+                "Headings",
+                "VH",
+                Icon::Headings,
+                Kind::Button(|| view(ViewAction::Headings)),
+            )
+            .labelled()
+            .hint("Show the column letters and row numbers.")
+            .on(|s| s.headings),
+            Control::new(
+                "Zeros",
+                "VZ",
+                Icon::Zeros,
+                Kind::Button(|| view(ViewAction::Zeros)),
+            )
+            .labelled()
+            .hint("Show a zero in cells that have zero value.")
+            .on(|s| s.zeros),
+        ],
+    },
+    Group {
+        name: "Zoom",
+        icon: Icon::Zoom,
+        keys: "ZZ",
+        folds: 2,
+        controls: &[
+            Control::new("Zoom", "Q", Icon::Zoom, Kind::Drop(Menu::Zoom))
+                .labelled()
+                .hint("Make the sheet larger or smaller. Ctrl with the mouse wheel does it too."),
+            Control::new(
+                "100%",
+                "J",
+                Icon::Zoom100,
+                Kind::Button(|| view(ViewAction::Zoom(100))),
+            )
+            .labelled()
+            .hint("Zoom the sheet to 100%."),
+            Control::new(
+                "Zoom to Selection",
+                "G",
+                Icon::ZoomSelection,
+                Kind::Button(|| view(ViewAction::ZoomToSelection)),
+            )
+            .labelled()
+            .hint("Zoom so that the selected cells fill the window."),
+        ],
+    },
+    Group {
+        name: "Window",
+        icon: Icon::Freeze,
+        keys: "ZW",
+        folds: 0,
+        controls: &[
+            Control::new("Freeze Panes", "F", Icon::Freeze, Kind::Drop(Menu::Freeze))
+                .labelled()
+                .hint("Keep rows and columns in view while the rest of the sheet scrolls.")
+                .on(|s| s.frozen),
+        ],
+    },
+];
 
 #[cfg(test)]
 mod tests {
@@ -1677,6 +1782,7 @@ mod tests {
     fn context() -> MenuContext {
         let tab = |index: u32, hidden| SheetTab {
             index,
+            id: index + 1,
             name: format!("Sheet{}", index + 1),
             color: None,
             hidden,
@@ -1852,6 +1958,12 @@ mod tests {
             ("AY", "Reapply"),
             ("AVV", "Data Validation"),
             ("WFF", "Freeze Panes"),
+            ("WVG", "Gridlines"),
+            ("WVH", "Headings"),
+            ("WQ", "Zoom"),
+            ("WJ", "100%"),
+            ("WG", "Zoom to Selection"),
+            ("MH", "Show Formulas"),
             ("WFR", "Freeze Top Row"),
             ("WFC", "Freeze First Column"),
             ("MUS", "Sum"),

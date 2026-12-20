@@ -80,6 +80,13 @@ pub enum Icon {
     MoreFunctions,
     Names,
     Freeze,
+    Gridlines,
+    Headings,
+    Zeros,
+    Zoom,
+    Zoom100,
+    ZoomSelection,
+    ShowFormulas,
     New,
     Open,
     SaveAs,
@@ -487,6 +494,28 @@ pub fn markup(icon: Icon) -> String {
                 r#"<path d="M2 2.5H14V6H6V13.5H2Z" fill="{BLUE}" fill-opacity="0.55" stroke="none"/>"#
             ) + &line("M2 2.5H14V13.5H2ZM2 6H14M6 2.5V13.5M10 2.5V13.5M2 9.8H14")
         }
+        Icon::Gridlines => {
+            line("M2 2.5H14V13.5H2Z") + &accent(BLUE, "M2 6.2H14M2 9.8H14M6 2.5V13.5M10 2.5V13.5")
+        }
+        Icon::Headings => {
+            format!(
+                r#"<path d="M2 2.5H14V5.8H5.6V13.5H2Z" fill="{BLUE}" fill-opacity="0.55" stroke="none"/>"#
+            ) + &line("M2 2.5H14V13.5H2ZM2 5.8H14M5.6 2.5V13.5")
+        }
+        Icon::Zeros => {
+            line("M2 2.5H14V13.5H2Z")
+                + &format!(r#"<ellipse cx="8" cy="8" rx="2" ry="3" stroke="{BLUE}" stroke-width="1.3"/>"#)
+        }
+        Icon::Zoom => lens(""),
+        Icon::Zoom100 => {
+            line("M3 1.8H9.4L13 5.4V14.2H3ZM9.2 2V5.6H12.8")
+                + &accent(BLUE, "M5.2 8.4L6.6 7.4V11.8M8.2 9.6A1.2 2.2 0 0 0 10.6 9.6A1.2 2.2 0 0 0 8.2 9.6")
+        }
+        Icon::ZoomSelection => lens("M4.6 4.8H8.6V8.4H4.6Z"),
+        Icon::ShowFormulas => {
+            line("M2 2.5H14V13.5H2ZM2 5.4H14")
+                + &accent(BLUE, "M4 8.2H6.4M4 10.4H6.4M8.2 7.6L11.8 11.4M11.8 7.6L8.2 11.4")
+        }
         Icon::New => {
             line("M3 1.8H9.4L13 5.4V14.2H3ZM9.2 2V5.6H12.8") + &accent(GREEN, "M8 7.4V12M5.7 9.7H10.3")
         }
@@ -510,6 +539,13 @@ pub fn markup(icon: Icon) -> String {
         Icon::Expand => line("M4 6L8 10L12 6"),
     };
     svg(&body)
+}
+
+/// A magnifying glass, with `d` in it.
+fn lens(d: &str) -> String {
+    r#"<circle cx="6.6" cy="6.6" r="4.6"/>"#.to_owned()
+        + &format!(r#"<path d="M10.1 10.1L14 14" stroke="{BLUE}" stroke-width="2"/>"#)
+        + &accent(BLUE, d)
 }
 
 /// A book with a drawing on its cover (the function categories).

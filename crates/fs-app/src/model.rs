@@ -29,14 +29,15 @@ use crate::clipboard::{ClipTask, CopyMode};
 use crate::filters::FilterChoice;
 use crate::formatting::Painter;
 use crate::looks::{CellStyle, Looks};
-use crate::sheets::{SheetTab, SheetView, tabs_of};
+use crate::sheets::{SheetTab, tabs_of};
+use crate::view::LeftView;
 
 use crate::data::Dialog;
 use crate::document::{Document, Exporting, FileTask, OpenedFile, SaveState};
 use crate::editing::{Alert, Input};
 use fs_render::units::{
-    MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_chars_to_points, column_points_to_chars,
-    row_points_to_pt, row_pt_to_points,
+    MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, column_chars_to_points, row_points_to_pt,
+    row_pt_to_points,
 };
 use fs_render::{Hit, SheetLayout, Span, TextWidthCache, Viewport};
 
@@ -122,6 +123,10 @@ pub(crate) struct SheetCells<'a> {
     pub(crate) looks: &'a RefCell<Looks>,
     /// Draw the sheet's conditional formats (it has some).
     pub(crate) conds: bool,
+    /// Cells that hold zero stay empty.
+    pub(crate) hide_zeros: bool,
+    /// Formulas show instead of values.
+    pub(crate) formulas: bool,
 }
 
 impl SheetCells<'_> {
@@ -133,6 +138,25 @@ impl SheetCells<'_> {
             Some(cond) => looks.with_cond(style, &cond),
             None => style,
         }
+    }
+
+    /// What the cell holds, as Excel shows it while formulas do: numbers
+    /// without their format, everything at the left.
+    fn content(&self, row: u32, col: u32) -> Option<CellText> {
+        let text = self.engine.content(self.sheet, row, col).ok()?;
+        let style = self.style(row, col);
+        Some(CellText {
+            text: one_line(text),
+            align: style.align.unwrap_or(Align::Left),
+            look: style.text,
+            number: false,
+            fill: None,
+        })
+    }
+
+    fn is_zero(&self, row: u32, col: u32) -> bool {
+        let shown = self.engine.display_as(self.sheet, row, col, "General");
+        shown.is_ok_and(|s| s.text == "0")
     }
 
     fn cond(&self, row: u32, col: u32) -> Option<Arc<CondLook>> {
@@ -147,6 +171,12 @@ impl CellSource for SheetCells<'_> {
     fn cell(&self, row: u32, col: u32) -> Option<CellText> {
         let kind = self.engine.value_kind(self.sheet, row, col).ok()?;
         if kind == ValueKind::Empty {
+            return None;
+        }
+        if self.formulas {
+            return self.content(row, col);
+        }
+        if self.hide_zeros && kind == ValueKind::Number && self.is_zero(row, col) {
             return None;
         }
         let cond = self.cond(row, col);
@@ -465,10 +495,17 @@ pub struct GridModel {
     pub(crate) last_input: Instant,
     /// The sheet tabs, as of the last change.
     pub(crate) tabs: Vec<SheetTab>,
-    /// The active sheet's name: it stays active when sheets move.
-    pub(crate) active_name: String,
-    /// What each sheet showed when left, by its name (lowercase).
-    pub(crate) views: HashMap<String, SheetView>,
+    /// The active sheet's id: it stays active when sheets move.
+    pub(crate) active_id: u32,
+    /// How the active sheet is shown (zoom, gridlines, ...), and the others
+    /// when they were left, by their ids.
+    pub(crate) view: fs_calc::SheetView,
+    pub(crate) views: HashMap<u32, LeftView>,
+    /// The changes of views Excel would ask to save.
+    pub(crate) view_changes: u64,
+    /// The grid's size on screen, and the device pixels to a point of it.
+    pub(crate) screen: (f64, f64),
+    pub(crate) ratio: f64,
     /// A search out on the worker, and the selection it stays in.
     pub(crate) searching: Option<Option<CellRange>>,
     /// The last export took long (AutoRecover waits for a longer pause).
@@ -487,17 +524,18 @@ impl GridModel {
         let layout = layout_of(workbook.engine(), sheet);
         let looks = RefCell::new(Looks::new(workbook.engine()));
         let tabs = tabs_of(workbook.engine());
-        let active_name = tabs
-            .get(sheet as usize)
-            .map(|t| t.name.clone())
-            .unwrap_or_default();
+        let active_id = tabs.get(sheet as usize).map(|t| t.id).unwrap_or_default();
         let mut model = Self {
             pictures: crate::pictures::Pictures::default(),
             charts: crate::charts::Charts::default(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             tabs,
-            active_name,
+            active_id,
+            view: fs_calc::SheetView::default(),
             views: HashMap::new(),
+            view_changes: 0,
+            screen: (0.0, 0.0),
+            ratio: 1.0,
             searching: None,
             looks,
             workbook,
@@ -557,6 +595,7 @@ impl GridModel {
             last_input: Instant::now(),
             slow_export: false,
         };
+        model.enter_view();
         model.place_pictures();
         model
     }
@@ -566,7 +605,11 @@ impl GridModel {
         let rows = self.layout.visible_rows(&self.viewport);
         let last = rows.lines().map(|l| l.index).max().unwrap_or(1);
         Viewport {
-            header_width: scene::row_header_width(last),
+            header_width: if self.view.headings {
+                scene::row_header_width(last)
+            } else {
+                0.0
+            },
             ..self.viewport
         }
     }
@@ -581,16 +624,6 @@ impl GridModel {
         let before = self.viewport;
         self.viewport = self.layout.clamp_scroll(vp);
         self.viewport != before
-    }
-
-    /// Sets the view's size.
-    pub fn resize(&mut self, width: f64, height: f64) {
-        let vp = Viewport {
-            width,
-            height,
-            ..self.viewport
-        };
-        self.viewport = self.layout.clamp_scroll(vp);
     }
 
     /// Scrolls as little as possible to show cell `cell`.
@@ -641,6 +674,7 @@ impl GridModel {
             list_button: self.list_button(),
             filtered: self.filtered_span(),
             pictures: Vec::new(),
+            hide_gridlines: !self.view.gridlines,
         }
     }
 
@@ -686,6 +720,8 @@ impl GridModel {
             widths: &mut self.widths,
             measure: self.measure,
             looks: &self.looks,
+            hide_zeros: !self.view.zeros,
+            formulas: self.view.formulas,
         };
         let scene = scene::build(&self.layout, &viewport, &mut cells, &selection, self.guide);
         self.viewport.header_width = scene.header_width;
@@ -779,7 +815,7 @@ impl GridModel {
     pub(crate) fn reload_layout(&mut self) {
         self.recount();
         self.sync_sheets();
-        self.layout = layout_of(self.workbook.engine(), self.sheet);
+        self.layout = self.shown_layout();
         self.viewport = self.layout.clamp_scroll(self.viewport);
         self.place_pictures();
     }
@@ -1058,7 +1094,7 @@ impl GridModel {
                 initial,
                 ..
             }) => {
-                let max = column_chars_to_points(MAX_COLUMN_WIDTH_CHARS, self.layout.digit);
+                let max = self.layout.points_of(MAX_COLUMN_WIDTH_CHARS);
                 let size = (x - grab - start).clamp(0.0, max);
                 self.drag = Some(Drag::ResizeCol {
                     col,
@@ -1197,7 +1233,7 @@ impl GridModel {
             Some(Drag::ResizeCol {
                 col, size, initial, ..
             }) if (size - initial).abs() >= 0.5 => {
-                let chars = column_points_to_chars(size, self.layout.digit);
+                let chars = self.layout.chars_of(size);
                 let widths = self.col_targets(col).into_iter().map(|c| (c, chars));
                 self.run(Box::new(SetColumnWidths::new(
                     self.sheet,
@@ -1267,10 +1303,7 @@ impl GridModel {
             .into_iter()
             .filter_map(|c| {
                 let points = self.fit_width(c)?;
-                Some((
-                    c,
-                    column_points_to_chars(points, self.layout.digit).min(MAX_COLUMN_WIDTH_CHARS),
-                ))
+                Some((c, self.layout.chars_of(points).min(MAX_COLUMN_WIDTH_CHARS)))
             })
             .collect();
         if widths.is_empty() {
@@ -1521,6 +1554,8 @@ impl GridModel {
                 measure: self.measure,
                 looks: &self.looks,
                 conds: false,
+                hide_zeros: false,
+                formulas: false,
             };
             let engine = cells.engine;
             let mut cells_seen = 0usize;
@@ -1569,12 +1604,7 @@ impl GridModel {
         }
         let widths: Vec<(u32, f64)> = widths
             .into_iter()
-            .map(|(c, points)| {
-                (
-                    c,
-                    column_points_to_chars(points, self.layout.digit).min(MAX_COLUMN_WIDTH_CHARS),
-                )
-            })
+            .map(|(c, points)| (c, self.layout.chars_of(points).min(MAX_COLUMN_WIDTH_CHARS)))
             .collect();
         if widths.is_empty() {
             return;
@@ -1771,15 +1801,22 @@ fn block_size(range: CellRange) -> String {
 /// The layout of `sheet`: its default sizes, its lines' own sizes and
 /// frozen panes. What the engine can't read is logged and left default.
 pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
+    layout_shown(engine, sheet, false)
+}
+
+/// The same, with the columns twice as wide while `formulas` show.
+pub fn layout_shown(engine: &dyn Engine, sheet: u32, formulas: bool) -> SheetLayout {
+    let stretch = if formulas { 2.0 } else { 1.0 };
     let (height, width) = engine.default_sizes(sheet);
     let digit = engine.digit_width();
     let mut layout = SheetLayout::new(
         MAX_ROWS,
         MAX_COLS,
         row_pt_to_points(height),
-        column_chars_to_points(width, digit),
+        column_chars_to_points(width, digit) * stretch,
     );
     layout.digit = digit;
+    layout.stretch = stretch;
     // Heights Excel fitted to the text first; the user's own win.
     let points = |rows: Vec<(u32, f64)>| -> Vec<(u32, f64)> {
         rows.into_iter()
@@ -1796,9 +1833,7 @@ pub fn layout_of(engine: &dyn Engine, sheet: u32) -> SheetLayout {
     match engine.custom_column_widths(sheet) {
         Ok(cols) => {
             for (col, chars) in cols {
-                layout
-                    .cols
-                    .set_size(col, column_chars_to_points(chars, digit));
+                layout.cols.set_size(col, layout.points_of(chars));
             }
         }
         Err(err) => log::error!("could not read column widths: {err}"),

@@ -18,6 +18,7 @@ use fs_core::format::{FormatCells, Formatting, MergeKind};
 use crate::clipboard::PasteSpecial;
 use crate::formatting::FormatAction;
 use crate::sheets::{FindAction, LineAction, SheetAction};
+use crate::view::ViewAction;
 use fs_core::find::FindOptions;
 use fs_io::FileFormat;
 
@@ -77,6 +78,8 @@ pub enum Input {
     AutoScroll(f64),
     Key(GridKey, Mods),
     ToggleFreeze,
+    /// Zoom, gridlines, headings, ...
+    View(ViewAction),
     /// Characters typed on the grid (not in a text box).
     Type(String),
     EditKey(EditKey),
@@ -409,6 +412,7 @@ impl GridModel {
                 }
             }
             Input::ToggleFreeze => self.toggle_freeze(),
+            Input::View(action) => self.view_action(action),
             Input::Format(action) => self.format_action(action),
             // Typing does nothing while a picture is selected, as in Excel.
             Input::Type(_) if self.has_picked_pictures() && self.editor.is_none() => {}

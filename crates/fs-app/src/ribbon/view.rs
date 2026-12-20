@@ -678,6 +678,7 @@ fn prompt_strip(ribbon: Ribbon) -> impl IntoElement {
         Some(Prompt::FontSize) => ("Font size (1 to 409 points):", 80.0),
         Some(Prompt::RowHeight) => ("Row height (0 to 409.5 points):", 80.0),
         Some(Prompt::ColumnWidth) => ("Column width (0 to 255 characters):", 80.0),
+        Some(Prompt::Zoom) => ("Zoom (10% to 400%):", 80.0),
         Some(Prompt::NumberFormat) | None => {
             ("Number format code (as in Excel's Custom category):", 360.0)
         }
