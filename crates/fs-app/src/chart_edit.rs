@@ -112,13 +112,17 @@ pub struct SeriesDraft {
     pub vals: String,
     /// What it had: name, categories, values.
     was: [String; 3],
+    /// The name the chart shows, while it isn't changed.
+    shown: String,
 }
 
 impl SeriesDraft {
     /// What the list calls it.
     pub fn label(&self, n: usize) -> String {
         let name = self.name.trim();
-        if name.is_empty() {
+        if !self.shown.is_empty() && self.name == self.was[0] {
+            self.shown.clone()
+        } else if name.is_empty() {
             format!("Series{}", n + 1)
         } else {
             name.to_owned()
@@ -485,6 +489,7 @@ impl GridModel {
     fn chart_draft(&self, id: u64, chart: Arc<Chart>, page: ChartPage) -> ChartDraft {
         let shown = self.chart_title_shown(id, &chart);
         let title = TitleDraft::new(chart.spec.title.as_ref(), &chart, &shown);
+        let names = self.series_names(id, &chart);
         let mut list = Vec::new();
         let labels = [
             (true, ["Horizontal axis", "Second horizontal axis"]),
@@ -506,6 +511,11 @@ impl GridModel {
                     [&s.name, &s.cats, &s.vals].map(|f| source_text(f, &chart));
                 SeriesDraft {
                     index: Some(s.index),
+                    shown: names
+                        .iter()
+                        .find(|(i, _)| *i == s.index)
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_default(),
                     was: [name.clone(), cats.clone(), vals.clone()],
                     name,
                     cats,
@@ -820,11 +830,13 @@ mod tests {
     #[test]
     fn the_window_changes_titles_names_values_and_order() {
         let mut m = with(Kind::Column);
+        assert!(has(&mut m, "Tea"));
         let mut d = window(&mut m);
         assert_eq!(d.title.text, "Chart Title");
         assert_eq!(d.cats, "=Sheet1!$A$2:$A$4");
         let names: Vec<String> = d.series.iter().map(|s| s.name.clone()).collect();
         assert_eq!(names, ["=Sheet1!$B$1", "=Sheet1!$C$1"]);
+        assert_eq!(d.series[0].label(0), "Tea");
         d.title.text = "Drinks".to_owned();
         d.axes[0].title = TitleDraft {
             on: true,
@@ -832,6 +844,7 @@ mod tests {
             ..d.axes[0].title.clone()
         };
         d.series[0].name = "Green tea".to_owned();
+        assert_eq!(d.series[0].label(0), "Green tea");
         d.at = 1;
         d.shift(true);
         d.add();

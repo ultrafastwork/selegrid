@@ -458,6 +458,21 @@ impl GridModel {
         )
     }
 
+    /// The names of the chart's series as it shows them, by index.
+    pub(crate) fn series_names(&self, id: u64, chart: &Chart) -> Vec<(u32, String)> {
+        let made = self.charts.made.get(&(self.sheet, id));
+        let digest = made.and_then(|m| m.digest.as_ref());
+        let series = digest.map(|d| &d.series[..]).unwrap_or_default();
+        let index = |group: usize, at: usize| {
+            let group = chart.spec.groups.get(group)?;
+            group.series.get(at).map(|s| s.index)
+        };
+        series
+            .iter()
+            .filter_map(|s| Some((index(s.group, s.at)?, s.name.clone())))
+            .collect()
+    }
+
     /// What the chart `id` shows now: as it was drawn last, or worked out.
     pub(crate) fn chart_shown(&mut self, id: u64) -> Option<ChartItems> {
         let made = self.charts.made.get(&(self.sheet, id));
