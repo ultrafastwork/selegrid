@@ -22,6 +22,8 @@ pub struct ScrollBench {
     pub cols: u32,
     /// Formats on every cell (`--bench-formatted`).
     pub formatted: bool,
+    /// Conditional formats over every cell (`--bench-rules`).
+    pub rules: bool,
 }
 
 /// The phases: how many points each frame scrolls, and for how long.
@@ -192,6 +194,45 @@ fn stats(mut samples: Vec<Duration>) -> String {
         ms(samples[(n * 95 / 100).min(n - 1)]),
         ms(samples[n - 1])
     )
+}
+
+/// Conditional formats of every costly sort over the filled cells: a color
+/// scale, a data bar, duplicates and top 10% on a column each, and a value
+/// rule and a formula rule (with relative references) over them all.
+pub fn rule_cells(engine: &mut IronCalcEngine, rows: u32, cols: u32) -> Result<(), CalcError> {
+    use crate::rules::{SCALES, named_format, scale};
+    use fs_calc::cond::{BarStyle, CellOp};
+    use fs_calc::{CellArea, CondFormats, CondKind, CondRule};
+    let area = |left: u32, right: u32| {
+        vec![CellArea {
+            top: 1,
+            left,
+            bottom: rows,
+            right: right.min(cols).max(left),
+        }]
+    };
+    let formats = [0, 1, 2, 4].map(|i| engine.add_dxf(named_format(i)));
+    let top = CondKind::Top {
+        top: true,
+        percent: true,
+        rank: 10,
+    };
+    let large = CondKind::Cell {
+        op: CellOp::Greater,
+        a: (rows / 2).to_string(),
+        b: None,
+    };
+    let formula = CondKind::Formula("MOD(ROW(A1)+COLUMN(A1),7)=0".to_owned());
+    let bar = CondKind::Bar(BarStyle::preset(0x63_8EC6, true));
+    let rules = vec![
+        CondRule::new(area(1, 1), scale(SCALES[0].1), None),
+        CondRule::new(area(2, 2), CondKind::Duplicate, Some(formats[0])),
+        CondRule::new(area(3, 3), bar, None),
+        CondRule::new(area(4, 4), top, Some(formats[1])),
+        CondRule::new(area(5, cols), formula, Some(formats[2])),
+        CondRule::new(area(5, cols), large, Some(formats[3])),
+    ];
+    engine.set_cond_formats(0, Some(std::sync::Arc::new(CondFormats { rules })))
 }
 
 /// Gives every filled cell a format, as a formatted report has: per column

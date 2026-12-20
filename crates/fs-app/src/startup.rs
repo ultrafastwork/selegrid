@@ -13,8 +13,9 @@ pub struct Options {
     /// `file`, then quit.
     pub startup_bench: Option<PathBuf>,
     /// `--scroll-bench <file> [--bench-rows N] [--bench-cols N]
-    /// [--bench-formatted]`: fill a sheet (with fonts, fills, borders and
-    /// number formats), scroll it, write the frame costs to `file`, then quit.
+    /// [--bench-formatted] [--bench-rules]`: fill a sheet (with fonts, fills,
+    /// borders and number formats; with conditional formats), scroll it, write
+    /// the frame costs to `file`, then quit.
     pub scroll_bench: Option<ScrollBench>,
     /// `--window-size WxH`: the window's size in points (default 1200x800).
     pub window_size: Option<(i32, i32)>,
@@ -28,7 +29,7 @@ pub struct Options {
 pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Options, String> {
     let mut options = Options::default();
     let (mut rows, mut cols) = (1_000_000u32, 10u32);
-    let mut formatted = false;
+    let (mut formatted, mut rules) = (false, false);
     let mut window = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -49,6 +50,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
                     rows: 0,
                     cols: 0,
                     formatted: false,
+                    rules: false,
                 });
             }
             Some("--bench-rows") => {
@@ -58,6 +60,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
                 cols = number("--bench-cols", value("--bench-cols")?, fs_calc::MAX_COLS)?
             }
             Some("--bench-formatted") => formatted = true,
+            Some("--bench-rules") => rules = true,
             Some("--window-size") => window = Some(parse_size(&value("--window-size")?)?),
             Some(flag) if flag.starts_with("--") => {
                 return Err(format!("unknown argument {flag}"));
@@ -70,6 +73,7 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
         bench.rows = rows;
         bench.cols = cols;
         bench.formatted = formatted;
+        bench.rules = rules;
     }
     options.window_size = window;
     Ok(options)
@@ -141,6 +145,7 @@ mod tests {
                 rows: 5000,
                 cols: 10,
                 formatted: false,
+                rules: false,
             }))
         );
         assert!(parse_args(args(&["--scroll-bench", "s", "--bench-rows", "0"])).is_err());

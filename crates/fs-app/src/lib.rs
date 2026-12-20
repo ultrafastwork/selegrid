@@ -102,14 +102,21 @@ fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
 /// filled one. `None` (logged) when the engine can't make one.
 fn first_workbook() -> Option<(IronCalcEngine, String)> {
     if let Some(b) = SCROLL_BENCH.get() {
-        return match bench::filled_engine(b.rows, b.cols, b.formatted) {
+        let filled = bench::filled_engine(b.rows, b.cols, b.formatted).and_then(|(mut e, t)| {
+            if b.rules {
+                bench::rule_cells(&mut e, b.rows, b.cols).map_err(|e| e.to_string())?;
+            }
+            Ok((e, t))
+        });
+        return match filled {
             Ok((engine, took)) => Some((
                 engine,
                 format!(
-                    "filled {} rows x {} columns{} in {:.1} s",
+                    "filled {} rows x {} columns{}{} in {:.1} s",
                     b.rows,
                     b.cols,
                     if b.formatted { " (formatted)" } else { "" },
+                    if b.rules { " (with rules)" } else { "" },
                     took.as_secs_f64()
                 ),
             )),

@@ -603,6 +603,8 @@ impl GridModel {
     /// showed when it went out (nothing changes meanwhile: input waits).
     pub fn scene(&mut self) -> Scene {
         if self.workbook.is_calculating() {
+            // Nothing to go on with until the engine is back.
+            self.rules_left = RulesLeft::Nothing;
             return self.frozen_scene.clone().unwrap_or_default();
         }
         let viewport = self.fitted_viewport();

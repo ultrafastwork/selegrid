@@ -2,6 +2,7 @@
 //! windows and New/Edit Formatting Rule), and the rules manager. They edit
 //! a copy ([`RuleDraft`], [`RuleList`]); [`crate::rules`] does the rest.
 
+use fs_calc::CondKind;
 use fs_calc::cond::{AxisPlace, CellOp, PERIODS, TextOp};
 use fs_calc::style::{Color, Dxf, Underline};
 use nsh_base::theme;
@@ -21,8 +22,7 @@ use crate::rules::{
 
 /// Sends `action` with the window closed (it opens another if need be).
 fn send(grid: Grid, action: RuleAction) {
-    grid.close_dialog();
-    grid.send(Input::Data(DataAction::Rules(action)));
+    grid.close_dialog_then(Input::Data(DataAction::Rules(action)));
 }
 
 fn label(t: &'static str) -> impl IntoElement {
@@ -744,6 +744,11 @@ pub fn rules_window(grid: Grid, start: RuleList) -> impl IntoElement {
 fn rule_row(grid: Grid, list: Signal<RuleList>, l: &RuleList, i: usize) -> impl IntoElement {
     let row = &l.rows[i];
     let title = row.rule.kind().title();
+    let strip: Vec<Color> = match row.rule.kind() {
+        CondKind::Scale(stops) => stops.iter().map(|s| s.1).collect(),
+        CondKind::Bar(bar) => vec![bar.color],
+        _ => Vec::new(),
+    };
     let format = row.format.clone();
     let select = move || list.update(|l| l.at = i);
     let format = stored(format);
@@ -766,7 +771,22 @@ fn rule_row(grid: Grid, list: Signal<RuleList>, l: &RuleList, i: usize) -> impl 
                 .overflow_hidden()
                 .child(text(title).text_sm().whitespace_nowrap()),
         )
-        .child(preview(grid, move || format.with(|f| f.clone()), 110.0))
+        .child(if strip.is_empty() {
+            preview(grid, move || format.with(|f| f.clone()), 110.0)
+        } else {
+            // A scale's colors, lowest first, or a bar's.
+            let mut colors = view()
+                .flex_row()
+                .w(px(110.0))
+                .h(px(24.0))
+                .border(px(1.0))
+                .border_color(move || theme().border);
+            for c in strip {
+                let c = grid.model.with(|m| m.shown_color(c)).unwrap_or(0);
+                colors = colors.child(view().flex_1().bg(AdaptiveColor::rgb(c, c)));
+            }
+            colors
+        })
         .child(
             field(200.0)
                 .value(move || {

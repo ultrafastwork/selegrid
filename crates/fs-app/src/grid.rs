@@ -63,6 +63,8 @@ pub struct Grid {
     auto_scroll: Stored<Option<Spawned<()>>>,
     /// The frame that goes on with conditional formats.
     rules_frame: Stored<Option<Spawned<()>>>,
+    /// The frame that sends what a closed window of ours asked for.
+    after_dialog: Stored<Option<Spawned<()>>>,
     /// The canvas, which has the keyboard while no cell is edited.
     pub focus: ElementRef,
     /// The in-cell editor.
@@ -387,6 +389,7 @@ impl Grid {
             cursor: signal(Cursor::Default),
             auto_scroll: stored(None),
             rules_frame: stored(None),
+            after_dialog: stored(None),
             focus: element_ref(),
             cell_input: element_ref(),
             bar_input: element_ref(),
@@ -1004,6 +1007,16 @@ impl Grid {
             })
         });
         self.rules_frame.replace(Some(frame));
+    }
+
+    /// Closes the window of ours that is open and sends `input` in the next
+    /// frame: a window it opens must not hear the key that closed this one.
+    pub fn close_dialog_then(self, input: Input) {
+        self.close_dialog();
+        let frame = self
+            .owner
+            .run(|| request_animation_frame(move |_: Instant| self.send(input)));
+        self.after_dialog.replace(Some(frame));
     }
 
     /// Asks for the auto-scroll's next frame.

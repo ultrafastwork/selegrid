@@ -945,7 +945,7 @@ mod tests {
     use super::*;
     use crate::data::DataAction;
     use crate::editing::Input;
-    use fs_core::{CellRef, Workbook};
+    use fs_core::{CellRef, RulesLeft, Workbook};
 
     fn model(values: &[&str]) -> GridModel {
         let mut wb = Workbook::new_empty().unwrap_or_else(|e| panic!("{e}"));
@@ -1098,6 +1098,31 @@ mod tests {
         assert!(m.sheet_rules()[0].stop());
         m.undo();
         assert_eq!(see(&m), before, "one undo step");
+    }
+
+    #[test]
+    fn a_long_column_is_read_on_the_worker_without_drawing_in_a_loop() {
+        let wb = Workbook::new_empty().unwrap_or_else(|e| panic!("{e}"));
+        let mut m = GridModel::new(wb, 0, |_, text| text.chars().count() as f64 * 8.0);
+        m.resize(1000.0, 600.0);
+        for row in [1, 60_000] {
+            assert_eq!(m.workbook.set_input(0, row, 1, &row.to_string()), Ok(()));
+        }
+        m.workbook.recalculate();
+        select(&mut m, "A1:A60000", (1, 1));
+        act(&mut m, RuleAction::Add(scale(SCALES[0].1)));
+        m.scene();
+        assert_eq!(m.rules_left, RulesLeft::All);
+        m.go_on_with_rules();
+        let Some(job) = m.take_job() else {
+            panic!("no job");
+        };
+        m.scene();
+        assert_eq!(m.rules_left, RulesLeft::Nothing, "it waits for the worker");
+        m.finish_recalc(job.run());
+        m.scene();
+        assert_eq!(m.rules_left, RulesLeft::Nothing);
+        assert!(m.workbook.engine().cond_look(0, 1, 1).is_some());
     }
 
     #[test]
