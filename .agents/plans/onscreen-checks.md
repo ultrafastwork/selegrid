@@ -402,4 +402,4 @@ and pressed by a script or the computer-use tool.
       list, deleting a sheet; arrows, Tab, Enter and Escape in message boxes, with the button that has the keyboard marked.
 - [x] Windows switched to light and back while open: the window and its menus follow.
 - [ ] The look itself: whether the greens, the panels and the icons please. (Owner: a matter of taste.)
-- [ ] The hint under a resting pointer, in the new colors. (Owner: the scripts can't rest the pointer; its colors are tested.)
+- [x] The hint under a resting pointer, in dark mode (light: the same tokens, tested for contrast).
