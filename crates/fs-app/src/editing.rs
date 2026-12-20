@@ -334,7 +334,23 @@ impl GridModel {
         if input.ends_edit() {
             self.hide_editor = true;
         }
+        if let (Input::DragTo(..), Some(last @ Input::DragTo(..))) = (&input, self.queue.back_mut())
+        {
+            *last = input;
+            return;
+        }
         self.queue.push_back(input);
+    }
+
+    /// Whether the mouse button is down on the grid, a press that waits
+    /// included: its release must wait behind it, or the drag never ends.
+    pub fn is_pressed(&self) -> bool {
+        let waiting = self.queue.iter().rev().find_map(|i| match i {
+            Input::Press { .. } => Some(true),
+            Input::Release(..) => Some(false),
+            _ => None,
+        });
+        waiting.unwrap_or(self.drag.is_some())
     }
 
     /// The engine is out recalculating, input waits for it, or a file is
@@ -1183,6 +1199,48 @@ mod tests {
         edit(&mut m, EditKey::Commit(Advance::Down));
         assert!(!m.is_busy());
         assert_eq!(shown(&m, 2, 1), "x");
+    }
+
+    /// Seen on screen (M8 check): a click while a sort was out went on
+    /// selecting under the pointer, and typing filled all of it.
+    #[test]
+    fn a_click_that_waited_is_released() {
+        let mut m = model(&[]);
+        typed(&mut m, "1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.is_busy() && !m.is_pressed());
+        let ((x, y), (dx, dy)) = (at(&m, 5, 3), at(&m, 7, 4));
+        let press = |m: &mut GridModel| {
+            m.input(Input::Press {
+                x,
+                y,
+                mods: Mods::default(),
+                clicks: 1,
+            });
+            assert!(m.is_pressed());
+        };
+        press(&mut m);
+        m.input(Input::Release(x, y));
+        assert!(!m.is_pressed(), "the view sends no drag after it");
+        settle(&mut m);
+        assert!(m.drag.is_none() && !m.is_pressed());
+        assert_eq!(m.selection.last(), CellRange::cell(c(5, 3)));
+        // A real drag that waited selects what it went over.
+        let mut m = model(&[]);
+        typed(&mut m, "1");
+        edit(&mut m, EditKey::Commit(Advance::Down));
+        assert!(m.is_busy());
+        press(&mut m);
+        m.input(Input::DragTo(x + 1.0, y));
+        m.input(Input::DragTo(dx, dy));
+        assert_eq!(m.queue.len(), 2, "only the last place counts");
+        m.input(Input::Release(dx, dy));
+        settle(&mut m);
+        assert!(m.drag.is_none());
+        assert_eq!(
+            m.selection.last(),
+            CellRange::from_corners(c(5, 3), c(7, 4))
+        );
     }
 
     /// Seen on screen (M3 check): `22` then Enter typed while a save's

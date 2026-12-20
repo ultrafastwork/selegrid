@@ -1112,7 +1112,7 @@ impl Grid {
     /// The mouse button went up at (`x`, `y`) on the canvas: ends a drag
     /// and its auto-scroll.
     fn release_at(self, x: f64, y: f64) {
-        if self.model.with(|m| m.drag.is_some()) {
+        if self.model.with(|m| m.is_pressed()) {
             self.send(Input::Release(x, y));
         }
         self.auto_scroll.replace(None);
@@ -1354,7 +1354,7 @@ impl Grid {
         })
         .on_mouse_move(move |e: &MouseEvent| {
             let (x, y) = point(e.position);
-            let dragging = grid.model.with(|m| m.drag.is_some());
+            let dragging = grid.model.with(|m| m.is_pressed());
             if dragging && e.pressed_button.is_some() {
                 grid.send(Input::DragTo(x, y));
                 grid.start_auto_scroll();
@@ -1367,7 +1367,7 @@ impl Grid {
         })
         .on_mouse_leave(move |e: &MouseEvent| {
             let (x, y) = point(e.position);
-            if grid.model.with(|m| m.drag.is_some()) {
+            if grid.model.with(|m| m.is_pressed()) {
                 grid.send(Input::PointerLeft(x, y));
                 grid.start_auto_scroll();
             }
