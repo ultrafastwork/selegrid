@@ -250,6 +250,100 @@ fn sorted_rows_take_their_notes() {
 }
 
 #[test]
+fn sorted_rows_take_their_pictures() {
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    for row in 0..5u32 {
+        ok(ws.write(row, 0, f64::from(row)));
+        ok(ws.set_row_height(row, 40));
+    }
+    let image = ok(Image::new_from_buffer(PNG))
+        .set_scale_width(10.0)
+        .set_scale_height(10.0);
+    for row in [0, 3] {
+        ok(ws.insert_image_with_offset(row, 1, &image, 3, 3));
+    }
+    let dir = out_dir();
+    let original = dir.join("m8-pictures-original.xlsx");
+    ok(wb.save(&original));
+    let mut opened = open(&original);
+    let area = CellArea {
+        top: 1,
+        left: 1,
+        bottom: 5,
+        right: 2,
+    };
+    let key = SortKey {
+        col: 1,
+        descending: true,
+        on: SortOn::Values,
+    };
+    let rows_in = |path: &Path| {
+        let drawing = Package::read(path).text("xl/drawings/drawing1.xml");
+        let row = |s: &str| s.split('<').next().map(str::to_owned);
+        let rows = drawing.split("<xdr:row>").skip(1).filter_map(row);
+        rows.collect::<Vec<_>>()
+    };
+    let order = ok(opened.engine.sort_order(0, area, &[key], false));
+    let undo = ok(opened.engine.reorder_rows(0, area, &order));
+    let saved = dir.join("m8-pictures-sorted.xlsx");
+    save(&mut opened, &saved);
+    // From rows 1 and 4 to rows 5 and 2 (0-based, from and to).
+    assert_eq!(rows_in(&saved), ["4", "4", "1", "1"]);
+    ok(opened.engine.unsort(undo));
+    save(&mut opened, &saved);
+    assert_eq!(rows_in(&saved), ["0", "0", "3", "3"]);
+}
+
+/// The second save reads the parts from the file the first one wrote, where
+/// they have moved already.
+#[test]
+fn saving_again_moves_nothing_twice() {
+    let dir = out_dir();
+    let original = dir.join("again-original.xlsx");
+    ok(std::fs::write(&original, workbook()));
+    let mut opened = open(&original);
+    let before = dir.join("again-0.xlsx");
+    save(&mut opened, &before);
+    let undo = ok(opened
+        .engine
+        .shift_lines(0, LineShift::insert(Axis::Rows, 1, 3)));
+    let parts = |path: &Path| {
+        let mut package = Package::read(path);
+        [
+            "xl/drawings/drawing1.xml",
+            "xl/drawings/vmlDrawing1.vml",
+            "xl/comments1.xml",
+            "xl/charts/chart1.xml",
+            "xl/tables/table1.xml",
+            "xl/worksheets/sheet1.xml",
+        ]
+        .map(|name| package.text(name))
+    };
+    let before = parts(&before);
+    let first = dir.join("again-1.xlsx");
+    save(&mut opened, &first);
+    let once = parts(&first);
+    for n in 2..4 {
+        let next = dir.join(format!("again-{n}.xlsx"));
+        save(&mut opened, &next);
+        assert_eq!(parts(&next), once, "save {n}");
+    }
+    assert_ne!(once, before);
+    ok(opened.engine.unshift_lines(undo));
+    save(&mut opened, &first);
+    assert_eq!(parts(&first), before, "undone");
+    // A sheet deleted, saved without it, and brought back.
+    let undo = ok(opened.engine.remove_sheet(0));
+    save(&mut opened, &first);
+    assert!(!Package::read(&first).has("xl/drawings/drawing1.xml"));
+    ok(opened.engine.restore_sheet(undo));
+    save(&mut opened, &first);
+    assert_eq!(parts(&first), before, "the sheet is back");
+    Package::read(&first).check_links();
+}
+
+#[test]
 fn deleted_lines_take_what_was_on_them() {
     let dir = out_dir();
     let original = dir.join("m6-original-2.xlsx");

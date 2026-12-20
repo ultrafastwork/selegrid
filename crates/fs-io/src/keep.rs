@@ -20,7 +20,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::fs::File;
 use std::io::{Cursor, Read, Write};
 
 use fs_calc::{Body, Package, RawPart, SheetChange, ZipOut};
@@ -29,6 +28,7 @@ use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use crate::shift;
+use crate::source::Held;
 use crate::xml::{self, ContentTypes, MC_NS, REL_NS, Rel};
 
 /// The children of a worksheet in the order the file format requires
@@ -803,16 +803,44 @@ impl Kept {
         }
     }
 
+    /// The parts read from the original file that `adjusted` (made from
+    /// this) writes changed, or leaves out.
+    pub(crate) fn changed_in(&self, adjusted: &Kept) -> Vec<String> {
+        self.parts
+            .iter()
+            .filter(|(path, part)| {
+                part.bytes.is_none() && adjusted.parts.get(*path).is_none_or(|p| p.bytes.is_some())
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// The sheets (their `sheetId`) with pictures, shapes or charts.
+    pub fn drawn_sheets(&self) -> BTreeSet<u32> {
+        let drawing = |part: &KeptPart| {
+            part.content_type
+                .as_deref()
+                .is_some_and(|t| matches!(PartKind::of(t), PartKind::Drawing))
+        };
+        self.parts
+            .iter()
+            .filter(|(_, part)| drawing(part))
+            .filter_map(|(path, _)| self.owners.get(path))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
     /// What was kept, moved as `changes` (rows and columns inserted or
     /// deleted, sheets renamed or deleted since the file was opened) move
     /// the workbook: the sheets' elements, their pictures, notes and
     /// tables, the charts' ranges. Parts still in the original file are
     /// read from `source`. What belonged only to deleted sheets, or lost
     /// all its cells, goes.
-    pub fn adjusted(
+    pub(crate) fn adjusted(
         &self,
         changes: &[SheetChange],
-        source: Option<&File>,
+        source: Option<&Held>,
     ) -> Result<Cow<'_, Kept>, String> {
         if changes.is_empty() || !self.has_parts() {
             return Ok(Cow::Borrowed(self));
@@ -850,7 +878,7 @@ impl Kept {
         }
         // The parts.
         let mut dropped: BTreeSet<String> = BTreeSet::new();
-        let mut original: Option<ZipArchive<&File>> = None;
+        let mut original = Originals::new(source);
         let paths: Vec<String> = kept.parts.keys().cloned().collect();
         for path in paths {
             let owners = self.owners.get(&path).cloned().unwrap_or_default();
@@ -868,6 +896,10 @@ impl Kept {
             let relevant: Vec<&SheetChange> = changes
                 .iter()
                 .filter(|c| match (kind, c) {
+                    (PartKind::Drawing, SheetChange::Sorted { sheet_id, .. }) => {
+                        owners.contains(sheet_id)
+                    }
+                    (_, SheetChange::Sorted { .. }) => false,
                     (PartKind::Chart, _) => true,
                     (PartKind::Other, _) => false,
                     (_, SheetChange::Lines { sheet_id, .. }) => owners.contains(sheet_id),
@@ -882,17 +914,7 @@ impl Kept {
             }
             let bytes = match &part.bytes {
                 Some(bytes) => bytes.clone(),
-                None => {
-                    let archive = match &mut original {
-                        Some(archive) => archive,
-                        None => {
-                            let file = source.ok_or("the original file isn't open any more")?;
-                            original.insert(ZipArchive::new(file).map_err(|e| e.to_string())?)
-                        }
-                    };
-                    read_bytes(archive, &path)
-                        .ok_or_else(|| format!("{path} couldn't be read from the original file"))?
-                }
+                None => original.read(&path)?,
             };
             let Ok(mut text) = String::from_utf8(bytes) else {
                 log::warn!("{path} isn't UTF-8: left where it was");
@@ -904,6 +926,9 @@ impl Kept {
                     (PartKind::Chart, change) => shift::chart(&text, change),
                     (PartKind::Drawing, SheetChange::Lines { shift, .. }) => {
                         shift::drawing(&text, shift)
+                    }
+                    (PartKind::Drawing, SheetChange::Sorted { rows, .. }) => {
+                        shift::sorted_drawing(&text, rows)
                     }
                     (PartKind::Notes, SheetChange::Lines { shift, .. }) => {
                         shift::notes(&text, shift)
@@ -1111,11 +1136,11 @@ impl Kept {
     /// Zips `package` (after [`Kept::merge`]) and the kept parts into
     /// `out`: those held here, and those still in `source`, the original
     /// file, copied as they are stored there.
-    pub fn write<W: Write>(
+    pub(crate) fn write<W: Write>(
         &self,
         package: &Package,
         out: W,
-        source: Option<&File>,
+        source: Option<&Held>,
     ) -> Result<W, String> {
         let io = |e: std::io::Error| e.to_string();
         let mut zip = ZipOut::new(out);
@@ -1129,19 +1154,13 @@ impl Kept {
                 Body::Streamed(part) => zip.add_streamed(name, part).map_err(io)?,
             }
         }
-        let mut original: Option<ZipArchive<&File>> = None;
+        let mut original = Originals::new(source);
         for (name, part) in &self.parts {
-            if let Some(bytes) = &part.bytes {
+            if let Some(bytes) = part.bytes.as_deref().or_else(|| original.held(name)) {
                 zip.add(name, bytes, !is_compressed(name)).map_err(io)?;
                 continue;
             }
-            let archive = match &mut original {
-                Some(archive) => archive,
-                None => {
-                    let file = source.ok_or("the original file isn't open any more")?;
-                    original.insert(ZipArchive::new(file).map_err(|e| e.to_string())?)
-                }
-            };
+            let archive = original.archive()?;
             let index = archive
                 .index_for_name(name)
                 .ok_or_else(|| format!("{name} is missing from the original file"))?;
@@ -1174,6 +1193,62 @@ impl Kept {
             }
         }
         zip.finish().map_err(io)
+    }
+}
+
+/// The parts as they were in the file the workbook was opened from.
+struct Originals<'h> {
+    source: Option<&'h Held>,
+    archive: Option<ZipArchive<&'h std::fs::File>>,
+}
+
+impl<'h> Originals<'h> {
+    fn new(source: Option<&'h Held>) -> Self {
+        Originals {
+            source,
+            archive: None,
+        }
+    }
+
+    /// A part the held file no longer has as it was.
+    fn held(&self, path: &str) -> Option<&'h [u8]> {
+        Some(self.source?.originals.get(path)?.as_slice())
+    }
+
+    fn archive(&mut self) -> Result<&mut ZipArchive<&'h std::fs::File>, String> {
+        match &mut self.archive {
+            Some(archive) => Ok(archive),
+            empty => {
+                let held = self.source.ok_or("the original file isn't open any more")?;
+                Ok(empty.insert(ZipArchive::new(&held.file).map_err(|e| e.to_string())?))
+            }
+        }
+    }
+
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.held(path) {
+            return Ok(bytes.to_vec());
+        }
+        read_bytes(self.archive()?, path)
+            .ok_or_else(|| format!("{path} couldn't be read from the original file"))
+    }
+}
+
+impl Held {
+    /// The parts at `paths` as they were opened, but those already held.
+    pub(crate) fn originals_of(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let mut original = Originals::new(Some(self));
+        paths
+            .into_iter()
+            .filter(|path| !self.originals.contains_key(path))
+            .map(|path| {
+                let bytes = original.read(&path)?;
+                Ok((path, bytes))
+            })
+            .collect()
     }
 }
 

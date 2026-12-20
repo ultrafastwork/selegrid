@@ -306,6 +306,26 @@ pub enum SheetChange {
     Removed { sheet_id: u32, name: String },
     /// Cells holding notes moved by a sort, all at once.
     Moved { sheet_id: u32, cells: CellMoves },
+    /// Rows of a sheet with drawings sorted: pictures go with their cells.
+    Sorted {
+        sheet_id: u32,
+        rows: Arc<SortedRows>,
+    },
+}
+
+/// Where a sort put the rows of a sheet with drawings, and the sizes that
+/// tell whether a picture lies inside one of them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SortedRows {
+    /// The columns sorted.
+    pub left: u32,
+    pub right: u32,
+    /// (from, to) for the rows that moved, by the first.
+    pub moves: Vec<(u32, u32)>,
+    /// The heights of those rows, in points, where one is given.
+    pub heights: Vec<(u32, f64)>,
+    /// The widths of columns, in characters, where one is given.
+    pub widths: Vec<(u32, f64)>,
 }
 
 /// (row, column) pairs: where a cell was, and where it went.

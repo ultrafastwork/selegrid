@@ -765,7 +765,7 @@ pub trait Engine: Send {
     }
 }
 
-pub use structure::{Axis, LineShift, LinesUndo, SheetChange, SheetColor, SheetUndo};
+pub use structure::{Axis, LineShift, LinesUndo, SheetChange, SheetColor, SheetUndo, SortedRows};
 
 /// Excel's default row height (Calibri 11), in points.
 const DEFAULT_ROW_PT: f64 = 15.0;
@@ -1010,6 +1010,8 @@ pub struct IronCalcEngine {
     /// Inserted and deleted lines, renamed and deleted sheets since the
     /// file was opened, for what the file keeps by position (structure.rs).
     changes: Vec<structure::SheetChange>,
+    /// By sheet id: the sheets with drawings in their file.
+    drawn: HashSet<u32>,
     /// The highest sheet id given out: ids of deleted sheets aren't reused.
     max_sheet_id: u32,
     /// By sheet id (`filter.rs`).
@@ -1034,6 +1036,7 @@ impl IronCalcEngine {
             styles,
             lines: Vec::new(),
             changes: Vec::new(),
+            drawn: HashSet::new(),
             max_sheet_id: 0,
             filters: HashMap::new(),
             conds: HashMap::new(),
@@ -1044,6 +1047,12 @@ impl IronCalcEngine {
         engine.mirror_styles();
         engine.index_lines();
         engine
+    }
+
+    /// Names the sheets (their `sheetId`) whose file has pictures, shapes or
+    /// charts: sorting them is logged, so that those go with their rows.
+    pub fn set_drawn_sheets(&mut self, ids: impl IntoIterator<Item = u32>) {
+        self.drawn = ids.into_iter().collect();
     }
 
     /// Takes the rules read with the workbook, by sheet index.

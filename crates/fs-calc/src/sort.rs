@@ -24,7 +24,7 @@ use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::types::{Cell, Comment, FormulaValue, Link, SpillValue};
 
 use crate::clip::{Coord, RcRef, column_letters, rc_refs, shifted_text};
-use crate::structure::{ARRAY_PART, Axis, CellMoves, SheetChange};
+use crate::structure::{ARRAY_PART, Axis, CellMoves, SheetChange, SortedRows};
 use crate::{CalcError, CellArea, IronCalcEngine, MAX_ROWS, coords, to_u32};
 
 const MERGED: &str = "To do this, all the merged cells need to be the same size.";
@@ -129,8 +129,28 @@ const ACCENTS: [(u8, &str, &str); 15] = [
     (17, "ðÐ", "dd"),
 ];
 
-/// ASCII punctuation in Excel's order (hyphen and apostrophe apart).
-const PUNCTUATION: &str = " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>";
+/// Signs in Excel's order (the installed Excel sorted them), but for dashes
+/// and the apostrophe.
+const SIGNS: &str = " \u{a0}\u{200b}!\"#$%&()*,./:;?@[\\]^_`{|}~¡¦¨¯´¸¿’“”′″‹›¢£¤¥₩€₹+<=≠>±«»×÷≈≤≥■▲▼►●→←§©¬®°µ¶·…☆★✓✔†‡•‰";
+
+/// Dashes and the apostrophe, which only count between texts that are
+/// otherwise the same, in Excel's order.
+const IGNORED: &str = "\u{ad}'-\u{ff0d}\u{2212}\u{2010}\u{2011}\u{2043}\u{2012}–—\u{2015}";
+
+// First weights: signs from 4, then these, with room for a half (½) after 0.
+const OTHER_SIGN: u32 = 100;
+const DIGIT: u32 = 110;
+const LETTER: u32 = 140;
+/// After every letter that follows `n` in `№`, `t` in `™`.
+const LAST: u32 = 0xEE;
+
+/// `c`'s place in `signs`, counted from 0.
+fn place_in(signs: &str, c: char) -> Option<u32> {
+    signs
+        .chars()
+        .position(|s| s == c)
+        .and_then(|i| u32::try_from(i).ok())
+}
 
 /// The accented letter's plain letter and accent.
 fn accent_of(c: char) -> Option<(char, u8)> {
@@ -162,18 +182,17 @@ pub(crate) fn collation_key(text: &str, match_case: bool, out: &mut Vec<u8>) {
         at
     };
     let mut place: u16 = 0;
-    let letter = |c: char| 60 + (c.to_ascii_lowercase() as u32 - 'a' as u32);
+    let letter = |c: char| LETTER + (c.to_ascii_lowercase() as u32 - 'a' as u32);
+    let digit = |d: u32| DIGIT + 2 * d;
     for c in text.chars() {
         match c {
-            '-' | '\u{2010}' | '\u{2011}' => ignored.push((place, 3)),
-            '\'' => ignored.push((place, 2)),
+            '-' => ignored.push((place, 4)),
+            '\'' => ignored.push((place, 3)),
             'a'..='z' | 'A'..='Z' => place = put(out, letter(c), 2, c.is_ascii_uppercase()),
-            '0'..='9' => place = put(out, 45 + (c as u32 - '0' as u32), 2, false),
+            '0'..='9' => place = put(out, digit(c as u32 - '0' as u32), 2, false),
             _ if c.is_ascii() => {
-                let weight = PUNCTUATION
-                    .find(c)
-                    // Control characters before everything.
-                    .map_or(2, |i| 4 + u32::try_from(i).unwrap_or(0));
+                // Control characters before everything.
+                let weight = place_in(SIGNS, c).map_or(2, |i| 4 + i);
                 place = put(out, weight, 2, false);
             }
             'æ' | 'Æ' => {
@@ -188,9 +207,29 @@ pub(crate) fn collation_key(text: &str, match_case: bool, out: &mut Vec<u8>) {
                 put(out, letter('s'), 2, false);
                 place = put(out, letter('s'), 2, false);
             }
-            '\u{a0}' => place = put(out, 4, 2, false),
+            // As the space, the digits, and letters of their own.
+            '\u{3000}' => place = put(out, 4, 3, false),
+            '¼' => place = put(out, digit(0) + 1, 2, false),
+            '½' => place = put(out, digit(0) + 1, 3, false),
+            '¾' => place = put(out, digit(0) + 1, 4, false),
+            '¹' => place = put(out, digit(1), 3, false),
+            '²' => place = put(out, digit(2), 3, false),
+            '³' => place = put(out, digit(3), 3, false),
+            '∞' => place = put(out, digit(9) + 1, 2, false),
+            '№' => {
+                put(out, letter('n'), 2, false);
+                place = put(out, LAST, 2, false);
+            }
+            '™' => {
+                put(out, letter('t'), 2, false);
+                place = put(out, LAST, 2, false);
+            }
             _ => {
-                if let Some((plain, accent)) = accent_of(c) {
+                if let Some(i) = place_in(IGNORED, c) {
+                    ignored.push((place, 2 + u8::try_from(i).unwrap_or(0)));
+                } else if let Some(i) = place_in(SIGNS, c) {
+                    place = put(out, 4 + i, 2, false);
+                } else if let Some((plain, accent)) = accent_of(c) {
                     place = put(out, letter(plain), accent, c.is_uppercase());
                 } else if c.is_alphanumeric() {
                     // Other scripts after Latin, by their code points.
@@ -198,9 +237,8 @@ pub(crate) fn collation_key(text: &str, match_case: bool, out: &mut Vec<u8>) {
                         place = put(out, 0x1_0000 + l as u32, 2, c.is_uppercase());
                     }
                 } else {
-                    // Other signs between the ASCII ones and the digits:
-                    // 40 and the code point.
-                    put(out, 40, 2, false);
+                    // Other signs after those, by their code points.
+                    put(out, OTHER_SIGN, 2, false);
                     place = put(out, 0x1_0000 + c as u32, 2, false);
                 }
             }
@@ -322,6 +360,8 @@ pub struct SortUndo {
     links: Option<HashMap<(i32, i32), Link>>,
     comments: Option<Vec<Comment>>,
     logged: bool,
+    /// The sheet has drawings: its rows' moves were logged too.
+    drawn: bool,
 }
 
 /// What a formula needs when its cell moves to another row.
@@ -634,6 +674,10 @@ impl IronCalcEngine {
         if edited.is_some() {
             self.mark_moved(sheet, left, right, &moves)?;
         }
+        let drawn = self.drawn.contains(&sheet_id) && !moves.is_empty();
+        if drawn {
+            self.log_sorted(sheet, left, right, &moves)?;
+        }
         Ok(SortUndo {
             sheet,
             left,
@@ -642,9 +686,46 @@ impl IronCalcEngine {
             rewritten,
             edited,
             logged: comments.is_some(),
+            drawn,
             links,
             comments,
         })
+    }
+
+    /// Logs where the rows went, for the pictures on them.
+    fn log_sorted(
+        &mut self,
+        sheet: u32,
+        left: i32,
+        right: i32,
+        moves: &[(i32, i32)],
+    ) -> Result<(), CalcError> {
+        let mut by_from: Vec<(u32, u32)> = moves
+            .iter()
+            .map(|&(to, from)| (to_u32(from), to_u32(to)))
+            .collect();
+        by_from.sort_unstable();
+        let widths = crate::Engine::custom_column_widths(self, sheet)?;
+        let ws = self.model.workbook.worksheet(sheet)?;
+        let moved = |row: u32| by_from.binary_search_by_key(&row, |m| m.0).is_ok();
+        let heights = ws
+            .rows
+            .iter()
+            .map(|r| (to_u32(r.r), r.height))
+            .filter(|r| moved(r.0))
+            .collect();
+        let rows = Arc::new(SortedRows {
+            left: to_u32(left),
+            right: to_u32(right),
+            heights,
+            widths,
+            moves: by_from,
+        });
+        self.changes.push(SheetChange::Sorted {
+            sheet_id: ws.sheet_id,
+            rows,
+        });
+        Ok(())
     }
 
     /// Every moved cell's file text is another cell's now.
@@ -753,6 +834,7 @@ impl IronCalcEngine {
             links,
             comments,
             logged,
+            drawn,
         } = undo;
         let back: Vec<(i32, i32)> = moves.iter().map(|&(to, from)| (from, to)).collect();
         self.permute_cells(sheet, left, right, &back)?;
@@ -771,6 +853,14 @@ impl IronCalcEngine {
                 .changes
                 .iter()
                 .rposition(|c| matches!(c, SheetChange::Moved { .. }))
+        {
+            self.changes.remove(at);
+        }
+        if drawn
+            && let Some(at) = self
+                .changes
+                .iter()
+                .rposition(|c| matches!(c, SheetChange::Sorted { .. }))
         {
             self.changes.remove(at);
         }
@@ -899,7 +989,46 @@ mod tests {
         assert_eq!(compare_texts("ABC", "abc"), Ordering::Equal);
         assert_eq!(compare_texts("Straße", "strasse"), Ordering::Equal);
         assert_eq!(compare_texts("z", "я"), Ordering::Less);
-        assert_eq!(compare_texts("a–b", "a1"), Ordering::Less);
+        let expected = [
+            "-",
+            "–",
+            " a",
+            "\u{3000}b",
+            " c",
+            "\u{a0}b",
+            "\u{200b}b",
+            "$5",
+            "£5",
+            "€5",
+            "+5",
+            "→",
+            "•",
+            "½",
+            "1",
+            "¹",
+            "1/2",
+            "10",
+            "12",
+            "1a",
+            "2",
+            "²",
+            "5",
+            "9",
+            "∞",
+            "a",
+            "a-",
+            "a–",
+            "–a",
+            "no",
+            "nz",
+            "№",
+            "tm",
+            "to",
+            "™",
+        ];
+        let mut mixed = expected;
+        mixed.reverse();
+        assert_eq!(sorted(&mixed), expected);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! replace the file (saving over it by renaming, as we do ourselves); the
 //! handle then goes on reading what was opened.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -15,7 +16,18 @@ use std::sync::{Mutex, MutexGuard};
 /// A file held open against changes.
 #[derive(Debug)]
 pub struct Source {
-    file: Mutex<File>,
+    held: Mutex<Held>,
+}
+
+/// The file, and what it no longer holds as it was opened.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub(crate) file: File,
+    /// By path: the parts as they were opened that a save has since written
+    /// changed (a picture moved with its row) or left out (a deleted
+    /// sheet's). The changes since opening are applied to these at every
+    /// save, so they must never be applied to their own result.
+    pub(crate) originals: HashMap<String, Vec<u8>>,
 }
 
 impl Source {
@@ -23,13 +35,16 @@ impl Source {
     /// Fails if someone has it open for writing (Excel, for one).
     pub fn lock(path: &Path) -> io::Result<Source> {
         Ok(Source {
-            file: Mutex::new(lock_file(path)?),
+            held: Mutex::new(Held {
+                file: lock_file(path)?,
+                originals: HashMap::new(),
+            }),
         })
     }
 
     /// The held file, for one reader at a time.
-    pub fn file(&self) -> Result<MutexGuard<'_, File>, String> {
-        self.file
+    pub(crate) fn file(&self) -> Result<MutexGuard<'_, Held>, String> {
+        self.held
             .lock()
             .map_err(|_| "the original file is not available".to_owned())
     }
@@ -54,7 +69,7 @@ fn lock_file(path: &Path) -> io::Result<File> {
 impl Source {
     /// The held file.
     pub(crate) fn into_file(self) -> Option<File> {
-        self.file.into_inner().ok()
+        self.held.into_inner().ok().map(|held| held.file)
     }
 }
 
@@ -123,14 +138,14 @@ mod tests {
         assert!(File::open(&a).is_ok(), "reading is fine");
         assert!(std::fs::rename(&b, &a).is_ok(), "saving over it is fine");
         let mut text = String::new();
-        if let Ok(mut file) = source.file() {
-            let _ = file.seek(SeekFrom::Start(0));
-            let _ = file.read_to_string(&mut text);
+        if let Ok(mut held) = source.file() {
+            let _ = held.file.seek(SeekFrom::Start(0));
+            let _ = held.file.read_to_string(&mut text);
         }
         assert_eq!(text, "opened", "the handle still reads what was opened");
-        if let Ok(file) = source.file() {
+        if let Ok(held) = source.file() {
             // Two readers of one handle keep their own places.
-            let (mut x, mut y) = (ReadAt::new(&file), ReadAt::new(&file));
+            let (mut x, mut y) = (ReadAt::new(&held.file), ReadAt::new(&held.file));
             let mut two = [0u8; 2];
             assert!(x.seek(SeekFrom::Start(2)).is_ok());
             assert!(x.read_exact(&mut two).is_ok() && &two == b"en");

@@ -7,7 +7,8 @@
 #   'delete-cols|Data|3|1', 'add-sheet|1', 'delete-sheet|Old', 'rename|A|B',
 #   'move|Data|0', 'hide-rows|Sheet1|4|6', 'sort|Sheet1|A2:F90|B,D-[|case]',
 #   'filter|Sheet1|A1:F90|2|>=5&<9' (or '=a*', 'values:a;b', 'top:10', 'above')
-# Filtered sheets are also compared by which rows Excel shows of each file.
+# Filtered sheets are also compared by which rows Excel shows of each file,
+# sorted ones by where their pictures, shapes and charts are.
 param(
     [Parameter(Mandatory)][string]$Original,
     [Parameter(Mandatory)][string]$OutFolder,
@@ -117,6 +118,36 @@ if ($Edits -like 'filter|*') {
         throw 'the filters differ'
     }
     Write-Host "The same rows show ($($shown[0].Split(',').Count) blocks)."
+}
+
+if ($Edits -like 'sort|*') {
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    try {
+        $places = foreach ($file in $byExcel, $byUs) {
+            $wb = $excel.Workbooks.Open($file, 0, $true)
+            $found = @{}
+            foreach ($ws in $wb.Worksheets) {
+                foreach ($shape in $ws.Shapes) {
+                    if ($shape.Type -eq 4) { continue } # a note's box
+                    $cell = $shape.TopLeftCell
+                    $found["$($ws.Name)/$($shape.ID)/$($shape.Name)"] = "$($cell.Address($false, $false)) +$([math]::Round($shape.Left - $cell.Left)),$([math]::Round($shape.Top - $cell.Top))"
+                }
+            }
+            $wb.Close($false)
+            $found
+        }
+    } finally {
+        $excel.Quit()
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+    }
+    $off = @($places[0].Keys | Where-Object { $places[0][$_] -cne $places[1][$_] })
+    if ($off.Count -or $places[0].Count -ne $places[1].Count) {
+        $off | Select-Object -First 10 | ForEach-Object { Write-Host "$_ : Excel $($places[0][$_]), ours $($places[1][$_])" }
+        throw "$($off.Count) of $($places[0].Count) drawn objects are elsewhere (ours has $($places[1].Count))"
+    }
+    Write-Host "All $($places[0].Count) pictures, shapes and charts are in the same places."
 }
 
 & (Join-Path $PSScriptRoot 'excel-check.ps1') $byUs

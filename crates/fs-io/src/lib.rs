@@ -24,8 +24,8 @@ use fs_calc::{Engine, IronCalcEngine, panic_message};
 
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
-use source::ReadAt;
 pub use source::Source;
+use source::{Held, ReadAt};
 
 /// A file format we open and save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,10 +139,10 @@ pub fn open_with(
         // Read from the held file a part at a time: a file of pictures
         // needn't pass through memory.
         let read = catch_unwind(AssertUnwindSafe(|| {
-            let file = source.file()?;
+            let held = source.file()?;
             read_xlsx(
-                ReadAt::new(&file),
-                ReadAt::new(&file),
+                ReadAt::new(&held.file),
+                ReadAt::new(&held.file),
                 &name,
                 true,
                 progress,
@@ -249,7 +249,8 @@ fn open_xlsx(
     Ok(opened_xlsx(engine, kept, None))
 }
 
-fn opened_xlsx(engine: IronCalcEngine, kept: Kept, source: Option<Source>) -> Opened {
+fn opened_xlsx(mut engine: IronCalcEngine, kept: Kept, source: Option<Source>) -> Opened {
+    engine.set_drawn_sheets(kept.drawn_sheets());
     let sheets = u32::try_from(engine.sheet_names().len()).unwrap_or(1);
     let active_sheet = if kept.active_sheet < sheets {
         kept.active_sheet
@@ -343,24 +344,28 @@ pub fn exporter(
 
 /// The .xlsx file for `exported`, with what `kept` holds put back (the
 /// parts still in the original file read from `source`), zipped into
-/// `out`.
+/// `out`. Also returns the parts of the original file that aren't in the
+/// new one as they were.
 fn write_xlsx<W: Write>(
     exported: Exported,
     kept: &Kept,
-    source: Option<&File>,
+    source: Option<&Held>,
     out: W,
-) -> Result<W, String> {
+) -> Result<(W, Vec<String>), String> {
     let Exported::Xlsx(snapshot) = exported else {
         return Err("the workbook wasn't exported as .xlsx".to_owned());
     };
     let mut package = snapshot.write().map_err(|e| e.to_string())?;
-    let kept = kept
+    let adjusted = kept
         .adjusted(&package.changes, source)
         .map_err(|why| format!("The file couldn't be finished: {why}"))?;
-    kept.merge(&mut package)
+    adjusted
+        .merge(&mut package)
         .map_err(|why| format!("The file couldn't be finished: {why}"))?;
-    kept.write(&package, out, source)
-        .map_err(|why| format!("The file couldn't be finished: {why}"))
+    let out = adjusted
+        .write(&package, out, source)
+        .map_err(|why| format!("The file couldn't be finished: {why}"))?;
+    Ok((out, kept.changed_in(&adjusted)))
 }
 
 /// The .xlsx file's bytes, for an AutoRecover copy (see [`write_file`]).
@@ -377,7 +382,7 @@ pub fn xlsx_bytes(
             guard.as_deref(),
             io::Cursor::new(Vec::new()),
         )
-        .map(io::Cursor::into_inner)
+        .map(|(out, _)| out.into_inner())
     }))
     .unwrap_or_else(|p| Err(panic_message(p.as_ref())))
 }
@@ -403,14 +408,20 @@ pub fn write_file(
             let kept = kept.unwrap_or(&nothing_kept);
             let mut guard = source.map(Source::file).transpose()?;
             let relock = guard.is_some();
+            let mut originals = Vec::new();
             let new_lock = replace_file_with(path, relock, |file| {
                 let out = BufWriter::with_capacity(1 << 20, file);
-                let out = write_xlsx(exported, kept, guard.as_deref(), out)?;
+                let (out, changed) = write_xlsx(exported, kept, guard.as_deref(), out)?;
+                if let Some(held) = guard.as_deref() {
+                    originals = held.originals_of(changed)?;
+                }
                 out.into_inner().map(|_| ()).map_err(|e| e.to_string())
             })?;
-            // The new file holds the kept parts now: keep it open instead.
-            if let (Some(guard), Some(new_lock)) = (guard.as_mut(), new_lock) {
-                **guard = new_lock;
+            // The new file holds the kept parts now: keep it open instead,
+            // with the parts it has changed as they were.
+            if let (Some(held), Some(new_lock)) = (guard.as_mut(), new_lock) {
+                held.file = new_lock;
+                held.originals.extend(originals);
             }
             Ok(())
         }
