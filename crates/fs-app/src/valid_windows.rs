@@ -298,18 +298,17 @@ fn open_list(grid: Grid, start: ListChoice) -> impl IntoElement {
     let anchor = element_ref();
     let keys = element_ref();
     let rows = element_ref();
-    let show = move |i: usize, middle: bool| {
+    // The first line that shows: it moves only as far as it has to.
+    let first = stored(0_usize);
+    let show = move |i: usize| {
+        let top = first.with(|f| {
+            *f = (*f).clamp((i + 1).saturating_sub(LINES), i);
+            *f
+        });
         if count > LINES {
-            let place = if middle { 50.0 } else { 0.0 };
-            let first = if middle {
-                i
-            } else {
-                // Only as far as it takes to show the line.
-                i.saturating_sub(LINES - 1)
-            };
             rows.scroll_to_index(
-                u32::try_from(first).unwrap_or(0),
-                Percentage(place),
+                u32::try_from(top).unwrap_or(0),
+                Percentage(0.0),
                 Points(0.0),
                 false,
             );
@@ -324,13 +323,13 @@ fn open_list(grid: Grid, start: ListChoice) -> impl IntoElement {
     let opened = stored(None::<Spawned<()>>);
     opened.replace(Some(request_animation_frame(move |_| {
         keys.focus();
-        show(at.get_untracked(), true);
+        show(at.get_untracked());
     })));
     let step = move |by: isize| {
         let last = count.saturating_sub(1);
         let new = at.get_untracked().saturating_add_signed(by).min(last);
         at.set(new);
-        show(new, true);
+        show(new);
     };
     let values = list(
         move || count,
