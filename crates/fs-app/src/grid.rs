@@ -1371,6 +1371,7 @@ impl Grid {
             }
             drawing
         })
+        .test_id("grid")
         .absolute()
         .inset(px(0.0))
         .focusable(true)
@@ -1734,6 +1735,7 @@ impl Grid {
             .child(
                 input()
                     .element_ref(&name_ref)
+                    .test_id("name-box")
                     .w(px(96.0))
                     .px_1()
                     .border(px(1.0))

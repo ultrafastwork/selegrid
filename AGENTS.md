@@ -66,6 +66,8 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   Conditional formats: `a_million_cells_of_rules` (fs-calc, as the sort's); scrolling over them, `--bench-rules` with
   `--scroll-bench`. Against Excel: `./scripts/excel-cond.ps1 a.xlsx [b.xlsx ...]` (rules after saving, and each cell's fill,
   text color and bold) and `./scripts/excel-valid.ps1 a.xlsx [b.xlsx ...]` (validation after saving, and whether each cell fits).
+- The app's own window, driven by a test (keys held while dragging; off the screen): in `crates/fs-app`,
+  `nsh test ui-tests/picture-drags.test.ts --target windows --headless`. The first run builds for about 14 minutes.
 - Pictures (M9): `./scripts/excel-pictures.ps1 a.xlsx [b.xlsx ...] [-OursOnly]` compares every picture's place and size,
   as Excel sees them, with ours and with a saved copy's; `./scripts/excel-insert.ps1 <folder>` inserts 22 pictures of every
   kind (formats, resolutions, camera turns) in ours and in Excel and compares. Scrolling a real file: `fs-app.exe <file>

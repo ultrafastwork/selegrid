@@ -320,6 +320,7 @@ pub fn title_row(ribbon: Ribbon) -> impl IntoElement {
         let enabled = move || ribbon.state(q.enabled);
         quick = quick.child(
             plain(q.icon, 16.0)
+                .label(q.label)
                 .opacity(move || if enabled() { 1.0_f32 } else { 0.35 })
                 .tooltip(hint(q.label, q.shortcut, ""))
                 .on_press(move || {

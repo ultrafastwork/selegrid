@@ -28,6 +28,8 @@ M10 (charts).
     first column. The limit is Excel's now, and digits are measured finer than whole points.
   - Dark font colors on cells without a fill were almost invisible in dark mode: they are lightened on screen only.
   - In a filtered list, rows first showed another row's picture: the top pictures load first now.
+- Checked afterwards, at the owner's request: files copied and dragged as Explorer offers them, and drags with Ctrl, Shift and
+  Alt held (`crates/fs-app/ui-tests`). All right; Save, Undo and Redo in the title bar got names for screen readers.
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
 - **Sort (done)**: A to Z, Z to A and a Sort window with levels (values, cell color, font color, case, headers), on the
@@ -435,7 +437,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M9) The default digit width of a font outside the table (24 fonts, 11 sizes) is taken as Arial's.
 - (M9) In a filtered list, pictures of hidden rows with "Move but don't size" pile up on the next visible row. Excel does the
   same; "Move and size with cells" avoids it in both.
-- (M9) Copying only a list of files and pasting it inserts the pictures; Excel pasted nothing in that test.
+- (M9) Picture files copied in Explorer paste as pictures; Excel pastes nothing (tried with a bare list of files and with
+  Windows' own file object).
 - (M8) After deleting a sheet with pictures and saving, its pictures stay in memory until the file is closed, so that Undo
   can bring them back.
 - (M8) Icon sets are kept in the file but not drawn or made here. A rule whose limit is a formula for a scale or bar isn't

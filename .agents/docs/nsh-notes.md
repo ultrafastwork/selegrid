@@ -292,7 +292,12 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - `ElementRef::measure()` is a future giving `Option<Measurement { frame, page }>`. `MouseEvent` has `modifiers`, `PanEvent` has
   none. Dropped files: `FileDropEvent.page_position`.
 - `svg::rasterize` gives premultiplied pixels.
-## Background work and reporting to the UI
+- **`nsh test <file>.test.ts --target windows --headless`** drives the app in its real window, off the screen (first build
+  about 14 minutes into `crates/fs-app/target`, then seconds). `app.keyboard.down("ctrl")` holds a key during `app.drag`; its
+  docs say not on Windows, but it works. `drag` and `dropFiles` act on the middle of a view (`.test_id("grid")`), so the window's
+  size decides where. `keyboard.press` doesn't reach a window in the background: press a button instead. `texts()` leaves
+  inputs out: `value("id:name-box")`. Give the test file itself, not its folder. `nsh init` in an empty folder writes the API's
+  declarations (`.nsh/types/nsh/test.d.ts`).## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`
   alive** (e.g. in `stored(...)`): dropping the handle cancels the task.

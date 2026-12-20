@@ -347,18 +347,18 @@ by Claude afterwards, at the owner's request; what they found is in `progress.md
 
 ## M9 — Images
 
-Checked on screen by Claude beside Excel (computer use, 2026-12-20, dev-release build, light and dark mode), except the
-unticked lines.
+Checked on screen by Claude beside Excel (computer use, 2026-12-20, dev-release build, light and dark mode), all of
+it.
 
 - [x] The picture workbook shows the same pictures on the same rows as Excel: scrolled, sorted by category, filtered to one
       category (121 rows), with a row hidden and a row inserted, and after saving twice.
 - [x] Insert > Pictures (Alt, N, P, O, D) with an SVG, a WebP and a turned JPEG together.
-- [x] Files dropped on the sheet (from a small test window that offers files as Explorer does) are inserted; a dropped workbook opens, after asking about unsaved changes.
+- [x] Files dropped on the sheet are inserted (from a small test window that offers Windows' own file object, the one Explorer
+      gives; the tool may not drag out of Explorer itself); a dropped workbook opens, after asking about unsaved changes.
 - [x] Ctrl+V of copied files, of a bitmap, of a picture copied in Excel; a picture copied here pastes in Excel.
 - [x] Select, drag, corner and side handles, arrows, Shift+arrows, Delete, cut and paste, several at once, the right-click menu
       with the three placements; Ctrl+Z for each, also after saving.
 - [x] The numbers of 1,000 and more in the picture workbook's first column show, not `###`.
-- [ ] Drag a picture from a real File Explorer window onto the sheet, and copy one there and press Ctrl+V here. Control of
-      Explorer can only be approved at the computer, and the owner was away from it.
-- [ ] Hold Ctrl while dragging a picture (it copies), Shift (it moves straight), Alt (it snaps to the cells). The tool can't hold
-      a key while it drags; unit tests cover the result.
+- [x] A picture file copied as Explorer copies it (Windows' own file object) pastes with Ctrl+V. Excel pastes nothing.
+- [x] Dragging a picture with Ctrl held copies it, with Shift it moves straight, with Alt it goes to the cells' edges. (By
+      `nsh test` in the app's own window, `crates/fs-app/ui-tests`: the computer-use tool can't hold a key while it drags.)
