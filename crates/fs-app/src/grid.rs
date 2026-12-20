@@ -382,6 +382,26 @@ pub(crate) fn bind(keystroke: &str, handler: impl Fn() + 'static) {
     );
 }
 
+/// Ctrl+wheel: the notches turned. NSH's lines are already a notch times
+/// Windows' setting, so a step of them counts as one notch whatever it says.
+fn zoom_turn(delta: WheelDelta) -> f64 {
+    match delta {
+        WheelDelta::Lines(l) if l.y == 0.0 => 0.0,
+        WheelDelta::Lines(l) => f64::from(l.y.signum()),
+        WheelDelta::Points(p) => f64::from(p.y.0) / NOTCH,
+    }
+}
+
+/// How far `x` and `y` lines of a wheel scroll, in sheet points: a row a line,
+/// and sideways (or with Shift) a column a line.
+fn wheel_scroll(x: f64, y: f64, sideways: bool, col: f64, row: f64) -> (f64, f64) {
+    if sideways && x == 0.0 {
+        (y * col, 0.0)
+    } else {
+        (x * col, y * row)
+    }
+}
+
 /// A wheel notch, as the points a touchpad or a fine wheel sends.
 const NOTCH: f64 = 48.0;
 
@@ -1576,20 +1596,22 @@ impl Grid {
         })
         .on_wheel(move |e: &WheelEvent| {
             if e.modifiers.ctrl {
-                let turn = match e.delta {
-                    WheelDelta::Lines(l) => f64::from(l.y),
-                    WheelDelta::Points(p) => f64::from(p.y.0) / NOTCH,
-                };
-                return grid.turn_zoom(turn);
+                return grid.turn_zoom(zoom_turn(e.delta));
             }
-            // A wheel notch scrolls three rows, as in Excel; touchpads
-            // scroll by their points.
-            let row = grid.model.with(|m| m.layout.rows.default_size());
+            // A wheel scrolls rows or columns, as many as Windows' setting
+            // says (3 a notch by default), as in Excel; touchpads scroll by
+            // their points.
+            let (col, row) = grid
+                .model
+                .with(|m| (m.layout.cols.default_size(), m.layout.rows.default_size()));
+            let sideways = e.modifiers.shift;
             let (mut dx, mut dy) = match e.delta {
-                WheelDelta::Lines(l) => (f64::from(l.x) * 3.0 * row, f64::from(l.y) * 3.0 * row),
+                WheelDelta::Lines(l) => {
+                    wheel_scroll(f64::from(l.x), f64::from(l.y), sideways, col, row)
+                }
                 WheelDelta::Points(p) => grid.at(Point { x: p.x, y: p.y }),
             };
-            if e.modifiers.shift && dx == 0.0 {
+            if sideways && dx == 0.0 {
                 (dx, dy) = (dy, 0.0);
             }
             let (x, y) = grid.at(e.position);
@@ -2018,6 +2040,18 @@ fn selection_input(grid: Grid, s: &Selection) -> Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wheel_notch_is_three_rows_and_one_zoom_step() {
+        // What NSH sends for a notch with Windows' setting at 3, and at 5.
+        let lines = |y| WheelDelta::Lines(Point { x: 0.0, y });
+        assert_eq!(zoom_turn(lines(3.0)), 1.0);
+        assert_eq!(zoom_turn(lines(-5.0)), -1.0);
+        assert_eq!(zoom_turn(lines(0.0)), 0.0);
+        assert_eq!(wheel_scroll(0.0, 3.0, false, 64.0, 20.0), (0.0, 60.0));
+        assert_eq!(wheel_scroll(0.0, 3.0, true, 64.0, 20.0), (192.0, 0.0));
+        assert_eq!(wheel_scroll(-3.0, 0.0, false, 64.0, 20.0), (-192.0, 0.0));
+    }
 
     #[test]
     fn every_captured_key_has_a_name_nsh_knows() {

@@ -333,6 +333,8 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - `on_app_quit` runs on those ends too. Its future gets 200 ms, but what the closure does before returning it is waited for,
   so the recovery copy is written there.
 - NSH's windows take the program's icon from resource number 1 (`build.rs`, `set_icon_with_id(.., "1")`).
+- **`WheelDelta::Lines` is in lines, not notches** (its doc says "notches"): a notch arrives as Windows' lines-per-notch setting,
+  3 by default. Until M11 we multiplied by 3 again, so a notch scrolled 9 rows.
 - A UI test in the real window (`--target windows`) can't turn the wheel ("headless only for now"), and the computer-use tool's
   scroll can't hold a key: check Ctrl+wheel with real input sent while our test window is in front.
 - **Updater**: `nsh-updater` has the parts without network or UI (config, signed manifest, checked download, install); the
