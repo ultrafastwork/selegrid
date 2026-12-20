@@ -49,6 +49,9 @@ fn main() -> std::process::ExitCode {
     if let Some(bench) = options.scroll_bench {
         fs_app::bench_scrolling(bench);
     }
+    if let Some(folder) = options.chart_images {
+        fs_app::write_chart_images(folder);
+    }
     if let Some(file) = options.file {
         fs_app::open_at_start(file);
     }

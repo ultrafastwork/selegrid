@@ -11,9 +11,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fs_core::navigation::{Direction, NavKey};
-use fs_core::{Advance, EditMode, RecalcJob, RulesLeft};
+use fs_core::{Advance, EditMode, RecalcJob};
 use fs_io::recovery::{RecoveryInfo, RecoveryStore};
 
+use crate::charts::ChartJob;
 use crate::clipboard::{ClipTask, PasteKind, PasteSpecial};
 use crate::data::{DataAction, Dialog};
 use crate::document::{FileTask, Handoff, WriteTarget};
@@ -70,6 +71,9 @@ pub struct Grid {
     auto_scroll: Stored<Option<Spawned<()>>>,
     /// The frame that goes on with conditional formats.
     rules_frame: Stored<Option<Spawned<()>>>,
+    /// A worker works out large charts.
+    chart_work: Stored<Option<Spawned<()>>>,
+    chart_running: Stored<bool>,
     /// The frame that sends what a closed window of ours asked for.
     after_dialog: Stored<Option<Spawned<()>>>,
     /// The canvas, which has the keyboard while no cell is edited.
@@ -405,6 +409,8 @@ impl Grid {
             cursor: signal(Cursor::Default),
             auto_scroll: stored(None),
             rules_frame: stored(None),
+            chart_work: stored(None),
+            chart_running: stored(false),
             after_dialog: stored(None),
             focus: element_ref(),
             cell_input: element_ref(),
@@ -1135,12 +1141,35 @@ impl Grid {
         }
     }
 
-    /// In the next frame, goes on with the conditional formats the last
-    /// drawing left out.
-    fn go_on_with_rules(self) {
+    /// Works out the steps large charts wait for on a worker, then draws
+    /// again (which starts the steps after them).
+    fn work_on_charts(self) {
+        if self.chart_running.with(|r| *r) {
+            return;
+        }
+        let jobs = self.model.with(GridModel::take_chart_jobs);
+        if jobs.is_empty() {
+            return;
+        }
+        self.chart_running.replace(true);
+        let task = self.spawn_task(async move {
+            let run = move || jobs.into_iter().map(ChartJob::run).collect::<Vec<_>>();
+            let done = blocking(run).await;
+            self.chart_running.replace(false);
+            match done {
+                Ok(done) => self.update(|m| done.into_iter().for_each(|d| m.chart_done(d))),
+                Err(err) => log::error!("a chart could not be worked out: {err}"),
+            }
+        });
+        self.chart_work.replace(Some(task));
+    }
+
+    /// In the next frame, goes on with the conditional formats and charts
+    /// the last drawing left out.
+    fn go_on_drawing(self) {
         let frame = self.owner.run(|| {
             request_animation_frame(move |_: Instant| {
-                self.update(GridModel::go_on_with_rules);
+                self.update(GridModel::go_on_drawing);
             })
         });
         self.rules_frame.replace(Some(frame));
@@ -1366,9 +1395,10 @@ impl Grid {
                 }
                 drawing
             });
-            if grid.model.with(|m| m.rules_left != RulesLeft::Nothing) {
-                grid.go_on_with_rules();
+            if !grid.model.with(|m| m.is_drawn()) {
+                grid.go_on_drawing();
             }
+            grid.work_on_charts();
             drawing
         })
         .test_id("grid")

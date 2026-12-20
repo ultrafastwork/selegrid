@@ -23,10 +23,26 @@ pub struct CellStyle {
 
 /// A font face: family, bold, italic.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Face {
-    name: String,
-    bold: bool,
-    italic: bool,
+pub struct Face {
+    pub name: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Face {
+    /// Its CSS font at `size` view points. A family that isn't installed
+    /// (Aptos, which new Office files name) shows in Calibri, whose widths
+    /// are nearest to what Excel shows.
+    pub fn css(&self, size: f64) -> String {
+        let italic = if self.italic { "italic " } else { "" };
+        let bold = if self.bold { "bold " } else { "" };
+        let other = if self.name == "Calibri" {
+            ""
+        } else {
+            ", Calibri"
+        };
+        format!("{italic}{bold}{size:.4}px {}{other}", self.name)
+    }
 }
 
 /// The cache.
@@ -54,7 +70,8 @@ impl Looks {
         looks
     }
 
-    fn face(&mut self, name: &str, bold: bool, italic: bool) -> u32 {
+    /// The key of a face.
+    pub fn face(&mut self, name: &str, bold: bool, italic: bool) -> u32 {
         let face = Face {
             name: name.to_owned(),
             bold,
@@ -201,18 +218,7 @@ impl Looks {
         let faces = &self.faces;
         self.css.entry((font, size.to_bits())).or_insert_with(|| {
             let face = usize::try_from(font).ok().and_then(|i| faces.get(i));
-            let (name, bold, italic) = face.map_or(("Calibri", false, false), |f| {
-                (f.name.as_str(), f.bold, f.italic)
-            });
-            let mut css = String::new();
-            if italic {
-                css.push_str("italic ");
-            }
-            if bold {
-                css.push_str("bold ");
-            }
-            css.push_str(&format!("{size:.4}px {name}"));
-            css
+            face.map_or_else(|| format!("{size:.4}px Calibri"), |f| f.css(size))
         })
     }
 

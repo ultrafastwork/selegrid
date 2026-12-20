@@ -274,6 +274,19 @@ impl Files {
         }
     }
 
+    /// Opens `path`, writes a picture of each of its charts into `folder`
+    /// and quits: for comparing them with Excel's.
+    pub fn chart_images(self, path: PathBuf, folder: PathBuf) {
+        self.run(async move {
+            if self.load(path.clone(), None).await
+                && let Err(err) = crate::bench::chart_images(self.grid, &folder).await
+            {
+                log::error!("{err}");
+            }
+            nsh_core::element::desktop::quit();
+        });
+    }
+
     /// Opens `path`, then runs the scroll benchmark over it.
     pub fn bench(self, path: PathBuf, bench: ScrollBench) {
         self.run(async move {

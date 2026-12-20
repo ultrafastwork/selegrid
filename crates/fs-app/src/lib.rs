@@ -18,6 +18,7 @@ use nsh_core::prelude::*;
 pub mod actions;
 pub mod alt_key;
 pub mod bench;
+pub mod charts;
 pub mod clipboard;
 pub mod data;
 pub mod dialogs;
@@ -79,6 +80,15 @@ pub fn bench_startup_into(path: PathBuf) {
 /// Asks the app to run the scroll benchmark, then quit.
 pub fn bench_scrolling(bench: bench::ScrollBench) {
     let _ = SCROLL_BENCH.set(bench);
+}
+
+/// Where `--chart-images` writes, if asked.
+static CHART_IMAGES: OnceLock<PathBuf> = OnceLock::new();
+
+/// Asks the app to write pictures of the charts of the file it opens into
+/// `folder`, then quit.
+pub fn write_chart_images(folder: PathBuf) {
+    let _ = CHART_IMAGES.set(folder);
 }
 
 /// The file named on the command line (double-click in Explorer).
@@ -181,7 +191,9 @@ pub fn App() -> impl IntoElement {
         Ok("dark") => set_color_scheme(Appearance::Dark),
         _ => {}
     }
-    let benchmarking = STARTUP_BENCH.get().is_some() || SCROLL_BENCH.get().is_some();
+    let benchmarking = STARTUP_BENCH.get().is_some()
+        || SCROLL_BENCH.get().is_some()
+        || CHART_IMAGES.get().is_some();
 
     // Excel's file shortcuts.
     shortcut("ctrl+n", move || files.new_workbook());
@@ -227,7 +239,9 @@ pub fn App() -> impl IntoElement {
                 None => bench::run(grid, b.clone(), bench_header.clone()),
             }
         }
-        if !benchmarking {
+        if let (Some(folder), Some(path)) = (CHART_IMAGES.get(), FILE_ARG.get()) {
+            files.chart_images(path.clone(), folder.clone());
+        } else if !benchmarking {
             files.start(FILE_ARG.get().cloned());
         }
         alt_task.replace(Some(grid.spawn_task(async move {

@@ -477,6 +477,8 @@ pub struct GridModel {
     pub(crate) generation: u64,
     /// The pictures over the cells.
     pub(crate) pictures: crate::pictures::Pictures,
+    /// The charts among them, as drawn.
+    pub(crate) charts: crate::charts::Charts,
 }
 
 impl GridModel {
@@ -491,6 +493,7 @@ impl GridModel {
             .unwrap_or_default();
         let mut model = Self {
             pictures: crate::pictures::Pictures::default(),
+            charts: crate::charts::Charts::default(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             tabs,
             active_name,
@@ -711,9 +714,14 @@ impl GridModel {
         self.workbook.ready_rules(self.sheet, &rows, &cols)
     }
 
+    /// Whether the last drawing left something for another frame.
+    pub fn is_drawn(&self) -> bool {
+        self.rules_left == RulesLeft::Nothing && !self.charts.left()
+    }
+
     /// Goes on with the conditional formats the last drawing left out: the
     /// next drawing does some more, or the worker reads their cells.
-    pub fn go_on_with_rules(&mut self) {
+    pub fn go_on_drawing(&mut self) {
         if self.rules_left == RulesLeft::All && !self.workbook.is_calculating() {
             self.freeze_view();
             if let Some(job) = self.workbook.start_rules(self.sheet) {

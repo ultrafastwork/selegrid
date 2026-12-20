@@ -35,6 +35,15 @@ pub struct PieceView {
     pub missing: bool,
 }
 
+/// A chart as it was worked out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartView {
+    /// From its top left corner.
+    pub items: Arc<[Item]>,
+    /// The size it was worked out for: stretched until it is for another.
+    pub size: (f64, f64),
+}
+
 /// A picture as the grid draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PictureView {
@@ -42,6 +51,8 @@ pub struct PictureView {
     pub rect: Rect,
     pub turn: Turn,
     pub pieces: Vec<PieceView>,
+    /// A chart, instead.
+    pub chart: Option<ChartView>,
     /// Its outline and handles show.
     pub selected: bool,
 }
@@ -250,6 +261,17 @@ pub(crate) fn draw(items: &mut Vec<Item>, pictures: &[PictureView], area: &Rect,
             }));
             pop(items, inner);
         }
+        if let Some(chart) = &p.chart {
+            let r = moved(&p.rect);
+            // On whole pixels, or every line of it would blur.
+            items.push(Item::Group {
+                x: r.x.round(),
+                y: r.y.round(),
+                sx: r.w / chart.size.0.max(1e-9),
+                sy: r.h / chart.size.1.max(1e-9),
+                items: chart.items.clone(),
+            });
+        }
         pop(items, open);
     }
     for p in pictures.iter().filter(|p| p.selected).filter(here) {
@@ -390,6 +412,7 @@ mod tests {
                 images: vec!["a".into()],
                 missing: false,
             }],
+            chart: None,
             selected,
         }
     }

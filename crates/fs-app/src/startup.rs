@@ -18,6 +18,9 @@ pub struct Options {
     /// the frame costs to `file`, then quit. With a file to open it scrolls
     /// that one (`--bench-no-pictures`: without drawing its pictures).
     pub scroll_bench: Option<ScrollBench>,
+    /// `--chart-images <folder>`: write a picture of every chart of the
+    /// file to open into `folder`, then quit.
+    pub chart_images: Option<PathBuf>,
     /// `--window-size WxH`: the window's size in points (default 1200x800).
     pub window_size: Option<(i32, i32)>,
     /// A file to open (what Explorer passes when a file is opened with
@@ -44,6 +47,9 @@ pub fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<
         match arg.to_str() {
             Some("--startup-bench") => {
                 options.startup_bench = Some(PathBuf::from(value("--startup-bench")?));
+            }
+            Some("--chart-images") => {
+                options.chart_images = Some(PathBuf::from(value("--chart-images")?));
             }
             Some("--scroll-bench") => {
                 options.scroll_bench = Some(ScrollBench {

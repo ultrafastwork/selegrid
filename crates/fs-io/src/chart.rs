@@ -1305,8 +1305,9 @@ fn axis(e: &Element, t: &Colors) -> Axis {
         ticks: match e.val("majorTickMark").as_deref() {
             Some("none") => Ticks::None,
             Some("in") => Ticks::In,
-            Some("out") => Ticks::Out,
-            _ => Ticks::Cross,
+            Some("cross") => Ticks::Cross,
+            // Excel's, whatever the standard says.
+            _ => Ticks::Out,
         },
         labels: match e.val("tickLblPos").as_deref() {
             Some("none") => AxisLabels::None,

@@ -71,6 +71,14 @@ pub enum Role {
     /// A font color of the workbook's own (0xRRGGBB) on a cell without a
     /// fill: lightened in dark appearance, as far as it takes to read it.
     FontRgb(u32),
+    /// A color of a chart, 0xRRGGBB, with its opacity (255: solid). `turns`:
+    /// a gray of the page, dark on light paper, that turns with dark
+    /// appearance; colors someone chose don't.
+    Ink {
+        rgb: u32,
+        turns: bool,
+        alpha: u8,
+    },
 }
 
 /// How a text sits horizontally on its `x`; for a cell, Excel's
@@ -267,6 +275,39 @@ impl Rect {
     }
 }
 
+/// A piece of an [`Item::Path`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// A Bezier curve: two control points and its end.
+    Curve([f32; 6]),
+    /// Along a circle from one angle to another, radians clockwise from the
+    /// right; backwards when `to` is less than `from`. A line leads to its
+    /// start.
+    Arc {
+        x: f32,
+        y: f32,
+        r: f32,
+        from: f32,
+        to: f32,
+    },
+    /// Left, top, width, height.
+    Rect([f32; 4]),
+    Close,
+}
+
+/// How the line of an [`Item::Path`] is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pen {
+    pub role: Role,
+    pub width: f64,
+    /// Dashes and gaps; empty: solid.
+    pub dash: Vec<f64>,
+    /// Round ends and corners.
+    pub round: bool,
+}
+
 /// One thing to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -334,6 +375,21 @@ pub enum Item {
         v: bool,
     },
     PopClip,
+    /// A shape of lines and curves, filled and/or stroked.
+    Path {
+        path: Arc<[Seg]>,
+        fill: Option<Role>,
+        line: Option<Pen>,
+    },
+    /// Things drawn as if their (0, 0) were at (`x`, `y`), `sx` and `sy`
+    /// times as large: a chart, worked out once and drawn many times.
+    Group {
+        x: f64,
+        y: f64,
+        sx: f64,
+        sy: f64,
+        items: Arc<[Item]>,
+    },
     /// An image, over all of `rect`.
     Image {
         uri: Arc<str>,

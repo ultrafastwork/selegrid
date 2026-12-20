@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fs_calc::Axis;
+use fs_calc::chart::Chart;
 use fs_calc::drawing::{Anchor, Drawn, EMU_PER_PT, EMU_PER_PX, Frame, Grid, Placement, free_name};
 use fs_core::navigation::{Direction, NavKey};
 use fs_core::pictures::{SetDrawings, changed, moved, ordered, placed, scaled, without};
@@ -96,6 +97,9 @@ enum What {
     Move,
     Resize { index: usize, handle: Handle },
 }
+
+/// A picture in view; a chart with its number.
+type Seen = (PictureView, Option<(u64, Arc<Chart>)>);
 
 /// A press on a picture or a handle, and where it has been dragged to.
 #[derive(Debug, Clone)]
@@ -304,6 +308,12 @@ impl GridModel {
         picked.retain(|id| placed.iter().any(|p| p.id == *id));
     }
 
+    /// Where the picture or chart `id` lies on the sheet.
+    pub(crate) fn picture_rect(&self, id: u64) -> Option<Rect> {
+        let placed = self.pictures.placed.iter().find(|p| p.id == id);
+        placed.map(|p| p.rect)
+    }
+
     /// Another sheet shows: none is selected or dragged there.
     pub(crate) fn leave_pictures(&mut self) {
         self.pictures.picked.clear();
@@ -393,12 +403,13 @@ impl GridModel {
             now.iter().find(|(i, _)| *i == id).map(|(_, r)| *r)
         };
         let ratio = self.pictures.ratio;
-        let view = |p: &Placed, r: Rect, selected: bool| -> Option<PictureView> {
+        let view = |p: &Placed, r: Rect, selected: bool| -> Option<Seen> {
             if !in_view(&r, &p.turn) {
                 return None;
             }
-            let pieces = drawn.get(p.index)?.pieces.iter();
-            Some(PictureView {
+            let object = drawn.get(p.index)?;
+            let pieces = object.pieces.iter();
+            let view = PictureView {
                 rect: r,
                 turn: p.turn,
                 pieces: pieces
@@ -415,12 +426,14 @@ impl GridModel {
                         }
                     })
                     .collect(),
+                chart: None,
                 selected,
-            })
+            };
+            Some((view, object.chart.clone().map(|c| (p.id, c))))
         };
         // From the top down, so the images on top are asked for first: in a
         // filtered list those of the hidden rows pile up under them.
-        let mut views: Vec<PictureView> = Vec::new();
+        let mut views: Vec<Seen> = Vec::new();
         if copying {
             let picked: Vec<&Placed> = self.picked().collect();
             for p in picked.into_iter().rev() {
@@ -435,7 +448,13 @@ impl GridModel {
             views.extend(view(p, to.unwrap_or(p.rect), selected && !copying));
         }
         views.reverse();
-        views
+        if views.iter().any(|(_, chart)| chart.is_some()) {
+            self.draw_charts(views.iter_mut().filter_map(|(view, chart)| {
+                let (id, chart) = chart.take()?;
+                Some((id, chart, view.rect, &mut view.chart))
+            }));
+        }
+        views.into_iter().map(|(view, _)| view).collect()
     }
 
     // ----- The pointer ---------------------------------------------------

@@ -1113,7 +1113,7 @@ mod tests {
         act(&mut m, RuleAction::Add(scale(SCALES[0].1)));
         m.scene();
         assert_eq!(m.rules_left, RulesLeft::All);
-        m.go_on_with_rules();
+        m.go_on_drawing();
         let Some(job) = m.take_job() else {
             panic!("no job");
         };

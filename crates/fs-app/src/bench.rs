@@ -192,6 +192,41 @@ fn finish(grid: &Grid, bench: &ScrollBench, header: &str, results: Stored<Result
     quit();
 }
 
+/// Writes a picture of every chart of the workbook into `folder`, as
+/// `<sheet>-<n>-<name>.png`, one pixel to a point of the grid.
+pub async fn chart_images(grid: Grid, folder: &std::path::Path) -> Result<(), String> {
+    // Some files recalculate when they open.
+    while grid.model.with(|m| m.workbook.is_calculating()) {
+        timer(Duration::from_millis(20)).await;
+    }
+    let sheets = grid.model.with(|m| m.workbook.engine().sheet_names());
+    for (sheet, name) in (0u32..).zip(sheets) {
+        grid.update(|m| m.show_sheet(sheet));
+        for (n, id) in grid.model.with(|m| m.chart_ids()).into_iter().enumerate() {
+            let made = grid.model.with(|m| {
+                let (chart, items, (w, h)) = m.chart_picture(id)?;
+                let looks = &m.looks;
+                let palette = crate::paint::Palette::current();
+                let painter = crate::paint::chart_painter(&items, &palette, &mut |key, size| {
+                    looks.borrow_mut().css(key, size).to_owned()
+                });
+                Some((chart, painter, w, h))
+            });
+            let Some((chart, painter, w, h)) = made else {
+                continue;
+            };
+            let size = nsh_core::geometry::size(Points(w.ceil() as f32), Points(h.ceil() as f32));
+            let mut options = nsh_core::canvas::render::RenderOptions::default();
+            options.scale = Some(1.0);
+            let png = painter.render(size, options).await;
+            let png = png.map_err(|e| format!("{chart} could not be drawn: {e:?}"))?;
+            let to = folder.join(format!("{name}-{}-{chart}.png", n + 1));
+            std::fs::write(&to, png).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// `mean/p50/p95/max` in milliseconds, and the count.
 fn stats(mut samples: Vec<Duration>) -> String {
     if samples.is_empty() {

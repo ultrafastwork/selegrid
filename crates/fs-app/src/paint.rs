@@ -1,8 +1,8 @@
 //! Turns `fs-render`'s display list into an NSH canvas drawing, and its
 //! color roles into colors for the current appearance.
 
-use fs_render::scene::{Align, Item, Rect, Role, Scene};
-use nsh_core::canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline};
+use fs_render::scene::{Align, Item, Rect, Role, Scene, Seg};
+use nsh_core::canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, LineCap, LineJoin};
 use nsh_core::geometry::{point, size};
 use nsh_core::prelude::*;
 
@@ -39,7 +39,21 @@ fn adaptive(role: Role) -> AdaptiveColor {
         }
         Role::Rgb(rgb) => AdaptiveColor::rgb(rgb, rgb),
         Role::FontRgb(rgb) => AdaptiveColor::rgb(rgb, readable_on_dark(rgb)),
+        Role::Ink { rgb, turns, alpha } => {
+            let dark = if turns { turned(rgb) } else { rgb };
+            AdaptiveColor::rgb(rgb, dark).opacity(f32::from(alpha) / 255.0)
+        }
     }
+}
+
+/// A gray of a chart in dark appearance: paper becomes the cells' color,
+/// black their text's, and the grays between stay between.
+fn turned(rgb: u32) -> u32 {
+    let part = |shift: u32| {
+        let c = (rgb >> shift) & 0xff;
+        (0xe8 - (0xe8 - 0x1f) * c / 0xff) << shift
+    };
+    part(16) | part(8) | part(0)
 }
 
 /// The cells' background in dark appearance.
@@ -99,6 +113,11 @@ impl Palette {
         Self { dark: dark() }
     }
 
+    /// The light one, as on paper.
+    pub fn light() -> Self {
+        Self { dark: false }
+    }
+
     fn color(&self, role: Role) -> Hsla {
         let c = adaptive(role);
         if self.dark { c.dark } else { c.light }
@@ -121,16 +140,113 @@ pub fn painter(
     ants: Option<&AnimatedValue>,
     font: &mut dyn FnMut(u32, f64) -> String,
 ) -> Painter {
-    let mut p = Painter::new()
+    let p = Painter::new()
         .font(CELL_FONT)
         .text_baseline(CanvasTextBaseline::Bottom);
+    paint(p, &scene.items, palette, ants, font)
+}
+
+/// Records the picture of a chart.
+pub fn chart_painter(
+    items: &[Item],
+    palette: &Palette,
+    font: &mut dyn FnMut(u32, f64) -> String,
+) -> Painter {
+    let p = Painter::new()
+        .font(CELL_FONT)
+        .text_baseline(CanvasTextBaseline::Bottom);
+    paint(p, items, palette, None, font)
+}
+
+/// Adds the pieces of a path.
+fn trace(mut p: Painter, path: &[Seg]) -> Painter {
+    p = p.begin_path();
+    for seg in path {
+        p = match *seg {
+            Seg::Move(x, y) => p.move_to(x, y),
+            Seg::Line(x, y) => p.line_to(x, y),
+            Seg::Curve([a, b, c, d, x, y]) => p.bezier_curve_to(
+                point(Points(a), Points(b)),
+                point(Points(c), Points(d)),
+                point(Points(x), Points(y)),
+            ),
+            Seg::Arc { x, y, r, from, to } if to < from => {
+                p.arc_counterclockwise(x, y, r, Radians(from), Radians(to))
+            }
+            Seg::Arc { x, y, r, from, to } => p.arc(x, y, r, Radians(from), Radians(to)),
+            Seg::Rect([x, y, w, h]) => p.rect(Bounds {
+                origin: point(Points(x), Points(y)),
+                size: size(Points(w.max(0.0)), Points(h.max(0.0))),
+            }),
+            Seg::Close => p.close_path(),
+        };
+    }
+    p
+}
+
+/// Draws `items` on `p`, whose font is [`CELL_FONT`].
+fn paint(
+    mut p: Painter,
+    items: &[Item],
+    palette: &Palette,
+    ants: Option<&AnimatedValue>,
+    font: &mut dyn FnMut(u32, f64) -> String,
+) -> Painter {
     // The fill color, text alignment and font last set, to skip repeats;
     // `None` after a `restore`, which may have changed them.
     let mut fill: Option<Role> = None;
     let mut align: Option<Align> = None;
     let mut current_font: Option<Option<(u32, f64)>> = Some(None);
-    for item in grouped(&scene.items) {
+    for item in grouped(items) {
         match item {
+            Item::Path {
+                path,
+                fill: f,
+                line,
+            } => {
+                p = trace(p, path);
+                if let Some(role) = f {
+                    p = p.fill_style(palette.color(*role)).fill();
+                    fill = Some(*role);
+                }
+                if let Some(pen) = line {
+                    p = p
+                        .stroke_style(palette.color(pen.role))
+                        .line_width(pen.width as f32);
+                    if pen.round {
+                        p = p.line_cap(LineCap::Round).line_join(LineJoin::Round);
+                    }
+                    if !pen.dash.is_empty() {
+                        let dash: Vec<Points> =
+                            pen.dash.iter().map(|d| Points(*d as f32)).collect();
+                        p = p.line_dash(&dash);
+                    }
+                    p = p.stroke();
+                    if !pen.dash.is_empty() {
+                        p = p.line_dash(&[]);
+                    }
+                    if pen.round {
+                        p = p.line_cap(LineCap::Butt).line_join(LineJoin::Miter);
+                    }
+                }
+            }
+            Item::Group {
+                x,
+                y,
+                sx,
+                sy,
+                items,
+            } => {
+                p = p.save().translate(*x as f32, *y as f32);
+                if (*sx, *sy) != (1.0, 1.0) {
+                    p = p.scale(*sx as f32, *sy as f32);
+                }
+                p = p.font(CELL_FONT).text_align(CanvasTextAlign::Left);
+                p = paint(p, items, palette, ants, font).restore();
+                fill = None;
+                align = None;
+                current_font = None;
+            }
             Item::Fill { rect, role } => {
                 if fill != Some(*role) {
                     p = p.fill_style(palette.color(*role));
@@ -320,6 +436,11 @@ fn grouped(items: &[Item]) -> Vec<&Item> {
                 let color = match role {
                     Role::Rgb(rgb) => u64::from(*rgb) + 1,
                     Role::FontRgb(rgb) => u64::from(*rgb) + (1 << 32),
+                    Role::Ink { rgb, turns, alpha } => {
+                        (u64::from(*rgb) + (2 << 32))
+                            | u64::from(*alpha) << 40
+                            | u64::from(*turns) << 48
+                    }
                     _ => 0,
                 };
                 Some((font.map(|(k, s)| (k, s.to_bits())), color))

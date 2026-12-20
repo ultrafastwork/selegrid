@@ -28,8 +28,9 @@ pub struct Totals {
 }
 
 impl GridModel {
-    /// Forgets the totals: cells changed.
+    /// Cells changed: forgets the totals, and the charts read again.
     pub(crate) fn recount(&mut self) {
+        self.charts.changed();
         self.totals = None;
     }
 
