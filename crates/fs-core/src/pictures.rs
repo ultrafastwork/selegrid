@@ -122,6 +122,21 @@ pub fn moved(d: &Drawn, dx: i64, dy: i64, grid: &dyn Grid) -> Drawn {
     d.at_frame(to, d.anchor.placement(), grid)
 }
 
+/// `d` made `factor` times as large around its middle, not past the sheet's
+/// top or left edge.
+pub fn scaled(d: &Drawn, factor: f64, grid: &dyn Grid) -> Drawn {
+    let f = d.frame(grid);
+    let by = |size: i64| ((size as f64 * factor).round() as i64).max(1);
+    let (w, h) = (by(f.w), by(f.h));
+    let to = Frame {
+        x: (f.x - (w - f.w) / 2).max(0),
+        y: (f.y - (h - f.h) / 2).max(0),
+        w,
+        h,
+    };
+    d.at_frame(to, d.anchor.placement(), grid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +246,18 @@ mod tests {
         assert_eq!(names(&ordered(&all, &[all[2].id], false)), ["c", "a", "b"]);
         assert!(changed(&all, &[all[1].id], Drawn::clone).is_none());
         // The sheet's edge stops it.
+        // As Shift+Right does in Excel: 10% more, in place.
+        let d = scaled(&all[0], 1.1, &sizes).frame(&sizes);
+        let wide = frame(0, 0, 99, 0).w;
+        assert_eq!(
+            (d.w, d.x),
+            (
+                wide,
+                frame(70, 0, 0, 0).x - (wide - frame(0, 0, 90, 0).w) / 2
+            )
+        );
+        let back = scaled(&scaled(&all[0], 1.1, &sizes), 1.0 / 1.1, &sizes);
+        assert_eq!(back.frame(&sizes), frame(70, 25, 90, 45));
         let d = moved(&all[0], -500 * EMU_PER_PX, -500 * EMU_PER_PX, &sizes);
         assert_eq!(d.frame(&sizes), frame(0, 0, 90, 45));
     }

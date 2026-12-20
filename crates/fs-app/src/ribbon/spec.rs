@@ -210,6 +210,7 @@ pub enum Menu {
     Functions(Category),
     MoreFunctions,
     Names,
+    Pictures,
 }
 
 /// What a menu entry does.
@@ -577,6 +578,15 @@ impl Menu {
                 .iter()
                 .map(|&(category, name, k)| Entry::sub(name, k, function_entries(category)))
                 .collect(),
+            Menu::Pictures => vec![Entry::sub(
+                "Place over Cells",
+                'O',
+                vec![Entry::new(
+                    "This Device...",
+                    'D',
+                    Cmd::File(FileCmd::Pictures),
+                )],
+            )],
             Menu::Names => {
                 if cx.names.is_empty() {
                     return vec![
@@ -1421,7 +1431,7 @@ static INSERT: &[Group] = &[Group {
         "Pictures",
         "P",
         Icon::Pictures,
-        Kind::Button(|| Cmd::File(FileCmd::Pictures)),
+        Kind::Split(|| Cmd::File(FileCmd::Pictures), Menu::Pictures),
     )
     .labelled()
     .hint("Put pictures from your computer on the sheet.")],
@@ -1626,6 +1636,7 @@ mod tests {
     #[test]
     fn excels_alt_sequences_reach_their_commands() {
         for (keys, label) in [
+            ("NPOD", "This Device..."),
             ("HBA", "All Borders"),
             ("HBN", "No Border"),
             ("HBS", "Outside Borders"),

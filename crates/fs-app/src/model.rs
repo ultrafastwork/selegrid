@@ -597,11 +597,14 @@ impl GridModel {
     /// The selection as the scene draws it.
     pub fn selection_view(&self) -> SelectionView {
         let active = self.selection.active();
+        // As in Excel, no cell looks selected while a picture is.
+        let pictures = self.has_picked_pictures();
         SelectionView {
             blocks: self
                 .selection
                 .ranges()
                 .iter()
+                .filter(|_| !pictures)
                 .map(|r| Block {
                     top: r.top,
                     left: r.left,
@@ -621,7 +624,7 @@ impl GridModel {
                     bottom: c.range.bottom,
                     right: c.range.right,
                 }),
-            fill_handle: self.editor.is_none() && self.selection.ranges().len() == 1,
+            fill_handle: !pictures && self.editor.is_none() && self.selection.ranges().len() == 1,
             fill_preview: self.fill_preview().map(|r| Block {
                 top: r.top,
                 left: r.left,

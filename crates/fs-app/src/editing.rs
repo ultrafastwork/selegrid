@@ -407,6 +407,8 @@ impl GridModel {
             }
             Input::ToggleFreeze => self.toggle_freeze(),
             Input::Format(action) => self.format_action(action),
+            // Typing does nothing while a picture is selected, as in Excel.
+            Input::Type(_) if self.has_picked_pictures() && self.editor.is_none() => {}
             Input::Type(text) => self.type_text(&text),
             Input::EditKey(key) => self.edit_key(key),
             Input::EditorText { text } => {
@@ -667,6 +669,7 @@ impl GridModel {
         }
         self.message = None;
         self.navigator.end_mode = false;
+        self.unpick_pictures();
         let cell = self.selection.active();
         let content = match self
             .workbook

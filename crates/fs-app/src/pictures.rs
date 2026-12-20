@@ -10,7 +10,7 @@ use std::sync::Arc;
 use fs_calc::Axis;
 use fs_calc::drawing::{Anchor, Drawn, EMU_PER_PT, EMU_PER_PX, Frame, Grid, Placement, free_name};
 use fs_core::navigation::{Direction, NavKey};
-use fs_core::pictures::{SetDrawings, changed, moved, ordered, placed, without};
+use fs_core::pictures::{SetDrawings, changed, moved, ordered, placed, scaled, without};
 use fs_core::{Advance, CellRef};
 use fs_io::picture::{EXTENSIONS, Insert, insert};
 use fs_io::{Kept, Source};
@@ -784,6 +784,18 @@ impl GridModel {
                 true
             }
             GridKey::Advance(_) | GridKey::StartEdit => true,
+            GridKey::Nav(page @ (NavKey::PageUp | NavKey::PageDown)) if !mods.ctrl => {
+                // The view goes on, the pictures stay selected.
+                let [cols, rows] = self.layout.shown_parts(&self.fitted_viewport());
+                let last = |parts: &[(f64, f64)]| parts.last().map_or(0.0, |&(a, z)| z - a);
+                let by = if page == NavKey::PageDown { 1.0 } else { -1.0 };
+                if mods.alt {
+                    self.scroll_by(by * last(&cols), 0.0);
+                } else {
+                    self.scroll_by(0.0, by * last(&rows));
+                }
+                true
+            }
             GridKey::Undo | GridKey::Redo => false,
             _ => {
                 self.unpick_pictures();
@@ -823,8 +835,21 @@ impl GridModel {
         self.reveal(cell);
     }
 
-    /// An arrow key moves the selected pictures a pixel.
-    fn nudge(&mut self, dir: Direction, _mods: Mods) {
+    /// An arrow key moves the selected pictures a pixel; with Shift, they
+    /// grow (right, up) or shrink by a tenth, with Ctrl too by a hundredth.
+    fn nudge(&mut self, dir: Direction, mods: Mods) {
+        if mods.shift {
+            let more = if mods.ctrl { 1.01 } else { 1.1 };
+            let factor = match dir {
+                Direction::Right | Direction::Up => more,
+                Direction::Left | Direction::Down => 1.0 / more,
+            };
+            let grid = LayoutGrid(&self.layout);
+            let ids = &self.pictures.picked;
+            let new = changed(&self.drawn(), ids, |d| scaled(d, factor, &grid));
+            self.set_pictures("Resize Picture", new);
+            return;
+        }
         let step = EMU_PER_PX;
         let (dx, dy) = match dir {
             Direction::Up => (0, -step),
@@ -1295,6 +1320,33 @@ mod tests {
         assert_eq!(m.name_box(), "Picture 1", "Tab goes round");
         key(&mut m, GridKey::Delete);
         assert_eq!(names(&m), ["Picture 2"]);
+        // The view pages on, typing is for no cell, and nothing is lost.
+        let scroll = m.viewport.scroll_y;
+        drag(&mut m, (70.0, 185.0), (70.0, 185.0), NONE);
+        key(&mut m, GridKey::Nav(NavKey::PageDown));
+        assert!(m.viewport.scroll_y > scroll);
+        m.input(Input::Type("x".to_owned()));
+        assert!(m.editor.is_none() && m.has_picked_pictures());
+        assert!(
+            m.selection_view().blocks.is_empty(),
+            "no cell looks selected"
+        );
+        key(&mut m, GridKey::Nav(NavKey::PageUp));
+        m.input(Input::Key(
+            GridKey::Nav(NavKey::Arrow(Direction::Right)),
+            SHIFT,
+        ));
+        assert_eq!(rects(&m)[0], (64.0, 178.0, 22.0, 22.0));
+        m.input(Input::Key(
+            GridKey::Nav(NavKey::Arrow(Direction::Left)),
+            SHIFT,
+        ));
+        assert_eq!(rects(&m)[0], (65.0, 179.0, 20.0, 20.0));
+        key(&mut m, GridKey::Escape);
+        assert!(!m.selection_view().blocks.is_empty());
+        for _ in 0..2 {
+            m.undo();
+        }
         // None selected: the keys are the cells' again.
         key(&mut m, GridKey::Nav(NavKey::Arrow(Direction::Down)));
         assert_eq!(m.selection.active(), CellRef { row: 11, col: 2 });
