@@ -157,6 +157,11 @@ pub enum Input {
     Data(DataAction),
     /// One of Excel's keys that are no button.
     Quick(QuickKey),
+    /// A command of the Page Layout tab, or the Page Setup window's OK.
+    Page(crate::printing::setup::PageAction),
+    /// Work for the engine on its worker (pages to print); what it finds
+    /// out it hands over itself.
+    Engine(Handoff<fs_core::Task>),
     /// Find and Replace.
     Find {
         options: FindOptions,
@@ -505,6 +510,20 @@ impl GridModel {
             Input::Find { options, action } => self.find(&options, action),
             Input::Data(action) => self.data_action(action),
             Input::Quick(key) => self.quick_key(key),
+            Input::Page(action) => self.page_action(action),
+            Input::Engine(task) => {
+                // An entry that is refused drops the task, which says so.
+                let done = self.editor.is_none() || self.commit_for_save();
+                if self.entry_out {
+                    return;
+                }
+                if let Some(task) = task.take().filter(|_| done) {
+                    self.freeze_view();
+                    if let Some(job) = self.workbook.start_task(task) {
+                        self.send_job(job);
+                    }
+                }
+            }
         }
     }
 

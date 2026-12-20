@@ -18,6 +18,8 @@ use crate::find_bar::Panel;
 use crate::format_cells::FormatPage;
 use crate::formatting::FormatAction;
 use crate::model::{GridKey, Mods};
+use crate::printing::page::{FITS, MARGINS};
+use crate::printing::setup::{PageAction, Part};
 use crate::ribbon::functions::Category;
 use crate::ribbon::icons::Icon;
 use crate::rules::{BARS, Quick as QuickRule, RuleAction, SCALES, What, scale};
@@ -27,6 +29,7 @@ use crate::valid::ValidAction;
 use crate::view::ViewAction;
 use fs_calc::chart::{Kind as ChartKind, Side};
 use fs_calc::cond::BarStyle;
+use fs_calc::page::PAPERS;
 use fs_calc::{CondKind, SheetColor};
 
 /// The fonts the font menu offers (Windows 11 has them all).
@@ -126,6 +129,9 @@ pub enum FileCmd {
     Recent(usize),
     /// Insert > Pictures asks for files.
     Pictures,
+    /// The Print page.
+    Print,
+    ExportPdf,
     Exit,
 }
 
@@ -176,6 +182,10 @@ fn quick(key: QuickKey) -> Cmd {
 
 fn format_window() -> Cmd {
     quick(QuickKey::FormatCells(FormatPage::Number))
+}
+
+fn page(action: PageAction) -> Cmd {
+    Cmd::Send(Input::Page(action))
 }
 
 fn view(action: ViewAction) -> Cmd {
@@ -236,6 +246,14 @@ pub enum Menu {
     Pictures,
     ColumnChart,
     ChartElement,
+    Margins,
+    PageWay,
+    Paper,
+    PrintArea,
+    Breaks,
+    PagesWide,
+    PagesTall,
+    PageScale,
 }
 
 /// What a menu entry does.
@@ -638,6 +656,90 @@ impl Menu {
                     chart(ChartAction::Insert(ChartKind::Bar)),
                 ),
             ],
+            Menu::Margins => {
+                let keys = ['N', 'W', 'R'];
+                let named = MARGINS.iter().zip(keys).map(|(&(name, m), k)| {
+                    Entry::new(
+                        format!("{name} ({} in sides, {} in top and bottom)", m.left, m.top),
+                        k,
+                        page(PageAction::Margins(m)),
+                    )
+                    .checked(state.page.margins == m)
+                });
+                let more = Entry::new(
+                    "Custom Margins...",
+                    'A',
+                    page(PageAction::Open(Part::Margins)),
+                );
+                named.chain([Entry::separator(), more]).collect()
+            }
+            Menu::PageWay => [("Portrait", 'P', false), ("Landscape", 'L', true)]
+                .into_iter()
+                .map(|(name, k, on)| {
+                    Entry::new(name, k, page(PageAction::Landscape(on)))
+                        .checked(state.page.landscape == on)
+                })
+                .collect(),
+            Menu::Paper => PAPERS
+                .iter()
+                .map(|p| {
+                    let size = format!(
+                        "{} ({:.1} x {:.1} in)",
+                        p.name,
+                        p.width / 72.0,
+                        p.height / 72.0
+                    );
+                    Entry::new(size, None, page(PageAction::Paper(p.id)))
+                        .checked(state.page.paper == p.id)
+                })
+                .chain([
+                    Entry::separator(),
+                    Entry::new(
+                        "More Paper Sizes...",
+                        'M',
+                        page(PageAction::Open(Part::Page)),
+                    ),
+                ])
+                .collect(),
+            Menu::PrintArea => vec![
+                Entry::new("Set Print Area", 'S', page(PageAction::SetArea)),
+                Entry::new("Clear Print Area", 'C', page(PageAction::ClearArea))
+                    .disabled(!state.page.has_area),
+                Entry::new("Add to Print Area", 'A', page(PageAction::AddArea))
+                    .disabled(!state.page.has_area),
+            ],
+            Menu::Breaks => vec![
+                Entry::new("Insert Page Break", 'I', page(PageAction::InsertBreak)),
+                Entry::new("Remove Page Break", 'R', page(PageAction::RemoveBreak))
+                    .disabled(!state.page.has_breaks),
+                Entry::new("Reset All Page Breaks", 'A', page(PageAction::ResetBreaks))
+                    .disabled(!state.page.has_breaks),
+            ],
+            Menu::PagesWide => pages_entries(state.page.fit.0, PageAction::FitWide),
+            Menu::PagesTall => pages_entries(state.page.fit.1, PageAction::FitTall),
+            Menu::PageScale => {
+                let on = |p: u32| state.page.fit == (0, 0) && state.page.scale == p;
+                let percent = [200, 150, 125, 100, 90, 80, 75, 70, 60, 50, 40, 25];
+                let fits = FITS
+                    .iter()
+                    .zip(['N', 'S', 'C', 'R'])
+                    .map(|(&(name, fit), k)| {
+                        Entry::new(name, k, page(PageAction::Fit(fit)))
+                            .checked(fit.is_some_and(|f| f == state.page.fit))
+                    });
+                percent
+                    .into_iter()
+                    .map(|p| {
+                        Entry::new(format!("{p}%"), None, page(PageAction::Scale(p))).checked(on(p))
+                    })
+                    .chain([Entry::separator()])
+                    .chain(fits)
+                    .chain([
+                        Entry::separator(),
+                        Entry::new("Custom...", 'O', page(PageAction::Open(Part::Page))),
+                    ])
+                    .collect()
+            }
             Menu::ChartElement => chart_element_entries(&state.chart.unwrap_or_default()),
             Menu::Pictures => vec![Entry::sub(
                 "Place over Cells",
@@ -1048,6 +1150,7 @@ pub struct Group {
 pub enum TabId {
     Home,
     Insert,
+    PageLayout,
     Formulas,
     Data,
     View,
@@ -1058,9 +1161,10 @@ pub enum TabId {
 impl TabId {
     /// The tabs that hold something, in Excel's order: name and key tip.
     /// Review (R) comes with its features.
-    pub const ALL: [(TabId, &'static str, &'static str); 5] = [
+    pub const ALL: [(TabId, &'static str, &'static str); 6] = [
         (TabId::Home, "Home", "H"),
         (TabId::Insert, "Insert", "N"),
+        (TabId::PageLayout, "Page Layout", "P"),
         (TabId::Formulas, "Formulas", "M"),
         (TabId::Data, "Data", "A"),
         (TabId::View, "View", "W"),
@@ -1079,6 +1183,7 @@ impl TabId {
             TabId::Chart => CHART,
             TabId::Home => HOME,
             TabId::Insert => INSERT,
+            TabId::PageLayout => PAGE_LAYOUT,
             TabId::Formulas => FORMULAS,
             TabId::Data => DATA,
             TabId::View => VIEW,
@@ -1715,6 +1820,139 @@ const SORT_FILTER: Group = Group {
     ],
 };
 
+/// "Automatic" and numbers of pages.
+fn pages_entries(now: u32, action: fn(u32) -> PageAction) -> Vec<Entry> {
+    let key = |n: u32| char::from_digit(n, 10);
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        .into_iter()
+        .map(|n| {
+            let name = match n {
+                0 => "Automatic".to_owned(),
+                1 => "1 page".to_owned(),
+                n => format!("{n} pages"),
+            };
+            Entry::new(
+                name,
+                if n == 0 { Some('A') } else { key(n) },
+                page(action(n)),
+            )
+            .checked(n == now)
+        })
+        .chain([
+            Entry::separator(),
+            Entry::new("More Pages...", 'M', page(PageAction::Open(Part::Page))),
+        ])
+        .collect()
+}
+
+static PAGE_LAYOUT: &[Group] = &[
+    Group {
+        name: "Page Setup",
+        icon: Icon::PageSetup,
+        keys: "ZP",
+        folds: 2,
+        controls: &[
+            Control::new("Margins", "M", Icon::Margins, Kind::Drop(Menu::Margins))
+                .labelled()
+                .hint("The space around the cells on paper."),
+            Control::new("Orientation", "O", Icon::PageWay, Kind::Drop(Menu::PageWay))
+                .labelled()
+                .hint("Pages upright or on their side."),
+            Control::new("Size", "SZ", Icon::Paper, Kind::Drop(Menu::Paper))
+                .labelled()
+                .hint("The paper pages are printed on."),
+            Control::new(
+                "Print Area",
+                "R",
+                Icon::PrintArea,
+                Kind::Drop(Menu::PrintArea),
+            )
+            .labelled()
+            .hint("Print only the cells selected now.")
+            .on(|s| s.page.has_area),
+            Control::new("Breaks", "B", Icon::Breaks, Kind::Drop(Menu::Breaks))
+                .labelled()
+                .hint("Start a page above and left of the active cell."),
+            Control::new(
+                "Print Titles",
+                "I",
+                Icon::PrintTitles,
+                Kind::Button(|| page(PageAction::Open(Part::Sheet))),
+            )
+            .labelled()
+            .hint("Rows and columns to repeat on every page."),
+            Control::new(
+                "Page Setup",
+                "SP",
+                Icon::PageSetup,
+                Kind::Button(|| page(PageAction::Open(Part::Page))),
+            )
+            .hint("Everything about how the sheet prints, with headers and footers."),
+        ],
+    },
+    Group {
+        name: "Scale to Fit",
+        icon: Icon::PagesWide,
+        keys: "ZF",
+        folds: 1,
+        controls: &[
+            Control::new("Width", "W", Icon::PagesWide, Kind::Drop(Menu::PagesWide))
+                .labelled()
+                .hint("Shrink the sheet to so many pages wide.")
+                .on(|s| s.page.fit.0 > 0),
+            Control::new("Height", "H", Icon::PagesTall, Kind::Drop(Menu::PagesTall))
+                .labelled()
+                .hint("Shrink the sheet to so many pages tall.")
+                .on(|s| s.page.fit.1 > 0),
+            Control::new("Scale", "SC", Icon::PageScale, Kind::Drop(Menu::PageScale))
+                .labelled()
+                .hint("Print the sheet larger or smaller.")
+                .on(|s| s.page.fit == (0, 0) && s.page.scale != 100),
+        ],
+    },
+    Group {
+        name: "Sheet Options",
+        icon: Icon::Gridlines,
+        keys: "ZG",
+        folds: 3,
+        controls: &[
+            Control::new(
+                "Print Gridlines",
+                "PG",
+                Icon::Gridlines,
+                Kind::Button(|| page(PageAction::Gridlines)),
+            )
+            .labelled()
+            .hint("Print the lines between the cells.")
+            .on(|s| s.page.gridlines),
+            Control::new(
+                "Print Headings",
+                "PH",
+                Icon::Headings,
+                Kind::Button(|| page(PageAction::Headings)),
+            )
+            .labelled()
+            .hint("Print the column letters and row numbers.")
+            .on(|s| s.page.headings),
+        ],
+    },
+    Group {
+        name: "Print",
+        icon: Icon::Print,
+        keys: "ZR",
+        folds: 0,
+        controls: &[Control::new(
+            "Print",
+            "V",
+            Icon::Print,
+            Kind::Button(|| Cmd::File(FileCmd::Print)),
+        )
+        .labelled()
+        .shortcut("Ctrl+P")
+        .hint("See the pages, print them or export them to PDF.")],
+    },
+];
+
 static VIEW: &[Group] = &[
     Group {
         name: "Show",
@@ -1975,6 +2213,13 @@ mod tests {
             ("AY", "Reapply"),
             ("AVV", "Data Validation"),
             ("WFF", "Freeze Panes"),
+            ("PMN", "Normal (0.7 in sides, 0.75 in top and bottom)"),
+            ("POL", "Landscape"),
+            ("PRS", "Set Print Area"),
+            ("PBI", "Insert Page Break"),
+            ("PI", "Print Titles"),
+            ("PSP", "Page Setup"),
+            ("PW1", "1 page"),
             ("WVG", "Gridlines"),
             ("WVH", "Headings"),
             ("WQ", "Zoom"),

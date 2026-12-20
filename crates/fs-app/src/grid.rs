@@ -88,6 +88,8 @@ pub struct Grid {
     after_dialog: Stored<Option<Spawned<()>>>,
     /// The canvas, which has the keyboard while no cell is edited.
     pub focus: ElementRef,
+    /// The Print page covers the grid.
+    pub printing: Signal<bool>,
     /// The in-cell editor.
     pub cell_input: ElementRef,
     /// The formula bar's text box.
@@ -484,6 +486,7 @@ impl Grid {
             chart_running: stored(false),
             after_dialog: stored(None),
             focus: element_ref(),
+            printing: signal(false),
             cell_input: element_ref(),
             bar_input: element_ref(),
             editing: stored(false),
@@ -702,7 +705,7 @@ impl Grid {
     ///
     /// A window of ours that is open keeps the keyboard.
     pub fn refocus(self) {
-        if self.dialog.with_untracked(Option::is_some) {
+        if self.dialog.with_untracked(Option::is_some) || self.printing.get_untracked() {
             return;
         }
         let in_bar = self.model.with(|m| match &m.editor {

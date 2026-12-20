@@ -60,6 +60,8 @@ pub enum Role {
     SelectionBorder,
     /// The line between frozen and scrolled panes.
     FrozenLine,
+    /// The line where someone made a page end.
+    PageBreak,
     /// The guide line while resizing a row or column.
     ResizeGuide,
     /// The outline of a reference in the formula being edited: one of a
@@ -534,6 +536,43 @@ pub struct SelectionView {
     pub pictures: Vec<PictureView>,
     /// The sheet shows no gridlines.
     pub hide_gridlines: bool,
+    /// The rows and columns someone made pages start with: sorted.
+    pub breaks: [Arc<[u32]>; 2],
+}
+
+/// Dashes of the line where a page ends.
+const BREAK_DASH: [f64; 2] = [6.0, 3.0];
+
+/// Marks where someone made pages end.
+fn draw_breaks(
+    items: &mut Vec<Item>,
+    pane: &Pane<'_>,
+    [rows, cols]: &[Arc<[u32]>; 2],
+    [right, bottom]: [f64; 2],
+) {
+    if rows.is_empty() && cols.is_empty() {
+        return;
+    }
+    let half = pane.hair / 2.0;
+    let starts = |lines: &[Line], breaks: &[u32]| -> Vec<f64> {
+        let cut = |l: &&Line| breaks.binary_search(&l.index).is_ok();
+        lines.iter().filter(cut).map(|l| l.pos - half).collect()
+    };
+    let mut segments: Vec<[f64; 4]> = Vec::new();
+    for y in starts(pane.rows, rows) {
+        segments.push([pane.area.x, y, right, y]);
+    }
+    for x in starts(pane.cols, cols) {
+        segments.push([x, pane.area.y, x, bottom]);
+    }
+    if !segments.is_empty() {
+        items.push(Item::Strokes {
+            role: Role::PageBreak,
+            width: pane.hair,
+            dash: &BREAK_DASH,
+            segments,
+        });
+    }
 }
 
 /// A button in a filter's header cell.
@@ -1037,6 +1076,7 @@ pub(crate) fn draw_pane(
     }
     borders.push_into(items);
 
+    draw_breaks(items, pane, &selection.breaks, [x1, y1]);
     draw_buttons(items, pane, selection);
     draw_selection(items, pane, selection);
     if !selection.pictures.is_empty() {

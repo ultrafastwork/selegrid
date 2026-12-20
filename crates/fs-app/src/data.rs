@@ -86,6 +86,8 @@ pub enum Dialog {
     Chart(Box<ChartDraft>),
     /// Format Cells.
     Format(Box<crate::format_cells::FormatDraft>),
+    /// Page Setup.
+    Page(Box<crate::printing::setup::PageDraft>),
     /// Insert or Delete: what shifts.
     Cells(crate::shortcuts::CellsChoice),
 }

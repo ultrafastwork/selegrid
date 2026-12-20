@@ -18,6 +18,7 @@ use fs_render::units::{MAX_COLUMN_WIDTH_CHARS, MAX_ROW_HEIGHT_PT, row_points_to_
 
 use crate::chart_edit::ChartState;
 use crate::model::{GridModel, MAX_LINES_PER_RESIZE};
+use crate::printing::setup::PageState;
 use crate::sheets::LineAction;
 
 /// Excel's font size list.
@@ -95,6 +96,8 @@ pub struct RibbonState {
     pub zoom: u32,
     /// The selected chart, if one is that can be edited.
     pub chart: Option<ChartState>,
+    /// How the sheet prints.
+    pub page: PageState,
 }
 
 impl Default for RibbonState {
@@ -126,6 +129,7 @@ impl Default for RibbonState {
             formulas: false,
             zoom: 100,
             chart: None,
+            page: PageState::default(),
         }
     }
 }
@@ -247,6 +251,7 @@ impl GridModel {
             formulas: self.sheet_view().formulas,
             zoom: self.sheet_view().zoom,
             chart: self.chart_state(),
+            page: self.page_state(),
         }
     }
 

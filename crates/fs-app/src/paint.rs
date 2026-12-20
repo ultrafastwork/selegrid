@@ -33,6 +33,7 @@ fn adaptive(role: Role) -> AdaptiveColor {
         }
         Role::SelectionTint => AdaptiveColor::rgb(0x000000, 0xffffff).opacity(0.12),
         Role::FrozenLine => AdaptiveColor::rgb(0x9b9b9b, 0x6a6a6a),
+        Role::PageBreak => AdaptiveColor::rgb(0x5a5a5a, 0xb0b0b0),
         Role::Reference(i) => {
             let (light, dark) = REFERENCE_COLORS[usize::from(i) % REFERENCE_COLORS.len()];
             AdaptiveColor::rgb(light, dark)

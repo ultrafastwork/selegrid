@@ -15,6 +15,7 @@ use crate::editing::Input;
 use crate::filters::{CustomFilter, FilterAction, Relation, TopFilter};
 use crate::format_windows::{cells_window, format_window};
 use crate::grid::{Grid, bind_ok, open_selected};
+use crate::printing::window::page_window;
 use crate::ribbon::icons;
 use crate::ribbon::view::hover;
 use crate::rule_windows::{rule_window, rules_window};
@@ -37,6 +38,7 @@ pub fn dialogs(grid: Grid) -> impl IntoElement {
                 Dialog::Valid(draft) => validation_window(grid, *draft).into_element(),
                 Dialog::Chart(draft) => chart_window(grid, *draft).into_element(),
                 Dialog::Format(draft) => format_window(grid, *draft).into_element(),
+                Dialog::Page(draft) => page_window(grid, *draft).into_element(),
                 Dialog::Cells(choice) => cells_window(grid, choice).into_element(),
             })
             .into_iter()

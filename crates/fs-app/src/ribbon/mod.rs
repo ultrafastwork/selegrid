@@ -26,6 +26,7 @@ use crate::files::Files;
 use crate::find_bar::Panel;
 use crate::formatting::FormatAction;
 use crate::grid::{Grid, Hooks};
+use crate::printing::page::PrintPage;
 use crate::view::ViewAction;
 
 pub mod file_page;
@@ -61,6 +62,7 @@ type LastColor = (Option<Color>, Option<u32>);
 pub struct Ribbon {
     pub grid: Grid,
     files: Files,
+    print: PrintPage,
     panel: Signal<Option<Panel>>,
     /// The sheet tab being renamed (shared with the sheet tabs).
     renaming: Signal<Option<(u32, String)>>,
@@ -95,6 +97,7 @@ impl Ribbon {
     pub fn new(
         grid: Grid,
         files: Files,
+        print: PrintPage,
         panel: Signal<Option<Panel>>,
         renaming: Signal<Option<(u32, String)>>,
     ) -> Self {
@@ -103,6 +106,7 @@ impl Ribbon {
         let ribbon = Self {
             grid,
             files,
+            print,
             panel,
             renaming,
             tab,
@@ -249,6 +253,8 @@ impl Ribbon {
                 }
             }
             FileCmd::Pictures => files.insert_pictures(),
+            FileCmd::Print => self.print.open(),
+            FileCmd::ExportPdf => self.print.export(),
             FileCmd::Exit => files.close(),
         }
     }

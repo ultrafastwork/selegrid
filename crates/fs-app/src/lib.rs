@@ -108,7 +108,7 @@ pub fn open_at_start(path: PathBuf) {
 }
 
 /// Binds an app-wide shortcut: in text boxes too, ahead of their own use.
-fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
+pub(crate) fn shortcut(keystroke: &str, handler: impl Fn() + 'static) {
     on_key_with(
         keystroke,
         KeyOptions {
@@ -166,6 +166,7 @@ pub const APP_TITLE: &str = "FastSpreadsheet";
 /// The application's root component: the main window's content.
 #[component]
 pub fn App() -> impl IntoElement {
+    use printing::page::{PrintPage, print_page};
     let workbook = first_workbook();
     let (engine, bench_header) = match workbook {
         Some(w) => w,
@@ -223,7 +224,10 @@ pub fn App() -> impl IntoElement {
     shortcut("ctrl+f4", move || files.close());
 
     let renaming = signal(None::<(u32, String)>);
-    let ribbon = Ribbon::new(grid, files, panel, renaming);
+    let print = PrintPage::new(grid);
+    shortcut("ctrl+p", move || print.open());
+    shortcut("ctrl+f2", move || print.open());
+    let ribbon = Ribbon::new(grid, files, print, panel, renaming);
     shortcut("ctrl+f1", move || ribbon.toggle_collapsed());
     shortcut("shift+f3", move || ribbon.insert_function());
 
@@ -301,6 +305,7 @@ pub fn App() -> impl IntoElement {
                 .child(tabs::sheet_tabs(grid, renaming))
                 .child(status_bar(grid))
                 .child(ribbon::file_page::file_page(ribbon))
+                .child(print_page(print))
                 .child(dialogs::dialogs(grid))
         })
 }

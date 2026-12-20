@@ -375,8 +375,23 @@ pub fn draw_cells(
             unit: 1.0,
             edge,
         };
+        let from = items.len();
         draw_pane(&mut items, &pane, cells, &selection, layout, &merges);
+        // The neighbours are there for their texts: their fills would show
+        // in the room for the borders.
+        for item in &mut items[from..] {
+            if let Item::Fill {
+                rect,
+                role: Role::Rgb(_),
+            } = item
+            {
+                let right = rect.right().min(last.end());
+                rect.x = rect.x.max(first.pos);
+                rect.w = right - rect.x;
+            }
+        }
     }
+    items.retain(|i| !matches!(i, Item::Fill { rect, .. } if rect.w <= 0.0));
     if look.gridlines {
         // The screen's lines end each cell: the first ones start them.
         items.push(Item::Lines {
@@ -936,6 +951,13 @@ mod tests {
         fn text_width(&mut self, text: &str, _: &crate::scene::TextLook) -> f64 {
             7.0 * text.len() as f64
         }
+
+        fn decor(&self, row: u32, _: u32) -> crate::scene::Decor {
+            crate::scene::Decor {
+                fill: (row == 21).then_some(0x92_d0_50),
+                ..Default::default()
+            }
+        }
     }
 
     #[test]
@@ -967,6 +989,22 @@ mod tests {
         // The long text of A21 goes on on the page to the right.
         let (items, _) = draw_cells(&l, &page((21, 21), (5, 8)), &a, &look, &mut Words, &[]);
         assert!(texts(&items).iter().any(|t| t.len() == 150));
+        // The columns beside the page leave no color at its edges.
+        let fills: Vec<(f64, f64)> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fill {
+                    rect,
+                    role: Role::Rgb(_),
+                } => Some((rect.x, rect.right())),
+                _ => None,
+            })
+            .collect();
+        assert!(!fills.is_empty());
+        assert!(
+            fills.iter().all(|f| f.0 >= 0.0 && f.1 <= 256.5),
+            "{fills:?}"
+        );
         let heads = PageLook {
             headings: Some(Headings {
                 digit: 7.0,

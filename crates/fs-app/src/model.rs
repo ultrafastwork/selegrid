@@ -465,6 +465,8 @@ pub struct GridModel {
     pub(crate) rules_left: RulesLeft,
     /// They can't be read: drawn without them.
     pub(crate) rules_off: bool,
+    /// The page breaks the grid marks.
+    pub(crate) page_marks: Option<crate::printing::setup::PageMarks>,
     /// What the grid showed when the engine went out to recalculate.
     pub(crate) frozen_scene: Option<Scene>,
     /// What the formula bar showed then.
@@ -586,6 +588,7 @@ impl GridModel {
             recalc_measured: false,
             rules_left: RulesLeft::Nothing,
             rules_off: false,
+            page_marks: None,
             frozen_scene: None,
             frozen_content: String::new(),
             alerts: VecDeque::new(),
@@ -686,6 +689,7 @@ impl GridModel {
             filtered: self.filtered_span(),
             pictures: Vec::new(),
             hide_gridlines: !self.view.gridlines,
+            breaks: Default::default(),
         }
     }
 
@@ -724,6 +728,7 @@ impl GridModel {
         self.rules_left = self.ready_rules(&viewport);
         let mut selection = self.selection_view();
         selection.pictures = self.picture_views(&viewport);
+        selection.breaks = self.page_marks();
         let mut cells = SheetCells {
             conds: self.workbook.engine().cond_formats(self.sheet).is_some(),
             engine: self.workbook.engine(),

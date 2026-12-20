@@ -87,6 +87,18 @@ pub enum Icon {
     Zoom100,
     ZoomSelection,
     ShowFormulas,
+    PageSetup,
+    Margins,
+    PageWay,
+    Paper,
+    PrintArea,
+    Breaks,
+    PrintTitles,
+    PagesWide,
+    PagesTall,
+    PageScale,
+    Print,
+    Pdf,
     New,
     Open,
     SaveAs,
@@ -515,6 +527,49 @@ pub fn markup(icon: Icon) -> String {
         Icon::ShowFormulas => {
             line("M2 2.5H14V13.5H2ZM2 5.4H14")
                 + &accent(BLUE, "M4 8.2H6.4M4 10.4H6.4M8.2 7.6L11.8 11.4M11.8 7.6L8.2 11.4")
+        }
+        Icon::PageSetup => {
+            line("M3 1.8H9.4L13 5.4V14.2H3ZM9.2 2V5.6H12.8") + &accent(BLUE, "M5.4 8.2H10.6M5.4 10.2H10.6M5.4 12.2H8.6")
+        }
+        Icon::Margins => {
+            line("M3 1.8H13V14.2H3Z") + &accent(BLUE, "M5.4 1.8V14.2M10.6 1.8V14.2M3 4.4H13M3 11.6H13")
+        }
+        Icon::PageWay => {
+            line("M2 1.8H7.4V9.6H2Z") + &accent(BLUE, "M5.6 12V14.2H14V8.6H9.6")
+        }
+        Icon::Paper => {
+            line("M2.4 5H9.6V14.2H2.4Z") + &accent(BLUE, "M2.4 2H9.6M2.4 1V3M9.6 1V3M13 5V14.2M12 5H14M12 14.2H14")
+        }
+        Icon::PrintArea => {
+            line("M3 1.8H13V14.2H3Z")
+                + &format!(
+                    r#"<path d="M5.2 4.4H10.8V10H5.2Z" fill="{BLUE}" fill-opacity="0.45" stroke="{BLUE}"/>"#
+                )
+        }
+        Icon::Breaks => {
+            line("M3 5.6V1.8H13V5.6M3 10.4V14.2H13V10.4") + &accent(BLUE, "M1.4 8H3.8M5.6 8H8M9.8 8H12.2M13.8 8H14.8")
+        }
+        Icon::PrintTitles => {
+            format!(
+                r#"<path d="M3 1.8H13V5H3Z" fill="{BLUE}" fill-opacity="0.55" stroke="none"/>"#
+            ) + &line("M3 1.8H13V14.2H3ZM3 5H13M3 8H13M3 11H13M8 5V14.2")
+        }
+        Icon::PagesWide => {
+            line("M4 1.8H12V9.4H4Z") + &accent(BLUE, "M2 12.4H14M4 10.8L2 12.4L4 14M12 10.8L14 12.4L12 14")
+        }
+        Icon::PagesTall => {
+            line("M6.4 4H14V12H6.4Z") + &accent(BLUE, "M3.4 2V14M1.8 4L3.4 2L5 4M1.8 12L3.4 14L5 12")
+        }
+        Icon::PageScale => {
+            line("M2.4 5.4H9.4V14H2.4Z") + &accent(BLUE, "M6 2H13.6V11.4M8.4 7.4L13.4 2.2M10.4 2H13.6V5.2")
+        }
+        Icon::Print => {
+            line("M4.4 5.6V1.8H11.6V5.6M4.4 11.4H2V5.6H14V11.4H11.6")
+                + &accent(BLUE, "M4.4 9.2H11.6V14.2H4.4Z")
+        }
+        Icon::Pdf => {
+            line("M3 1.8H9.4L13 5.4V14.2H3ZM9.2 2V5.6H12.8")
+                + &accent(RED, "M5 12C7 11 8.4 8.6 8 7C7.4 6.6 7 8 8.4 10C9.4 11.2 11 11.4 11.2 10.8C11 10 7.4 10.6 5 12")
         }
         Icon::New => {
             line("M3 1.8H9.4L13 5.4V14.2H3ZM9.2 2V5.6H12.8") + &accent(GREEN, "M8 7.4V12M5.7 9.7H10.3")

@@ -12,16 +12,18 @@ use crate::ribbon::spec::{Cmd, FileCmd};
 use crate::ribbon::view::{self, TITLE_HEIGHT};
 
 /// The page's commands: name, icon, key tip and what it does.
-pub const COMMANDS: [(&str, Icon, &str, FileCmd); 5] = [
+pub const COMMANDS: [(&str, Icon, &str, FileCmd); 7] = [
     ("New", Icon::New, "N", FileCmd::New),
     ("Open...", Icon::Open, "O", FileCmd::Open),
     ("Save", Icon::Save, "S", FileCmd::Save),
     ("Save As...", Icon::SaveAs, "A", FileCmd::SaveAs),
+    ("Print...", Icon::Print, "P", FileCmd::Print),
+    ("Export to PDF...", Icon::Pdf, "E", FileCmd::ExportPdf),
     ("Exit", Icon::Exit, "X", FileCmd::Exit),
 ];
 
 /// Its shortcuts, as shown at the right of each command.
-const SHORTCUTS: [&str; 5] = ["Ctrl+N", "Ctrl+O", "Ctrl+S", "F12", "Alt+F4"];
+const SHORTCUTS: [&str; 7] = ["Ctrl+N", "Ctrl+O", "Ctrl+S", "F12", "Ctrl+P", "", "Alt+F4"];
 
 /// The background of row `index`, when the arrows are on it.
 fn marked(ribbon: Ribbon, index: usize) -> AdaptiveColor {

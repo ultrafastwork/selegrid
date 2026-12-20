@@ -525,6 +525,17 @@ impl Printout {
         self.sheets.get(*at).map(|s| s.scale)
     }
 
+    /// The page's paper, as it is turned, in points.
+    pub fn size_of(&self, i: usize) -> (f64, f64) {
+        let at = self.pages.get(i).and_then(|(at, _)| self.sheets.get(*at));
+        at.map_or((612.0, 792.0), |s| s.setup.paper_size())
+    }
+
+    /// The fonts, by the numbers the pages' texts have.
+    pub fn faces(&self) -> Vec<Face> {
+        self.looks.borrow().faces().to_vec()
+    }
+
     /// The fonts' names, by the numbers the pages' texts have.
     pub fn fonts(&self) -> Vec<FontName> {
         self.looks.borrow().faces().iter().map(font_name).collect()
