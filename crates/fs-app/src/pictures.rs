@@ -418,19 +418,23 @@ impl GridModel {
                 selected,
             })
         };
+        // From the top down, so the images on top are asked for first: in a
+        // filtered list those of the hidden rows pile up under them.
         let mut views: Vec<PictureView> = Vec::new();
-        for p in &self.pictures.placed {
-            let selected = self.pictures.picked.contains(&p.id);
-            let to = if copying { None } else { dragged(p.id) };
-            views.extend(view(p, to.unwrap_or(p.rect), selected && !copying));
-        }
         if copying {
-            for p in self.picked() {
+            let picked: Vec<&Placed> = self.picked().collect();
+            for p in picked.into_iter().rev() {
                 if let Some(to) = dragged(p.id) {
                     views.extend(view(p, to, true));
                 }
             }
         }
+        for p in self.pictures.placed.iter().rev() {
+            let selected = self.pictures.picked.contains(&p.id);
+            let to = if copying { None } else { dragged(p.id) };
+            views.extend(view(p, to.unwrap_or(p.rect), selected && !copying));
+        }
+        views.reverse();
         views
     }
 
@@ -1446,6 +1450,22 @@ mod tests {
         assert_eq!(views[0].pieces[0].images.len(), 1);
         m.show_pictures(false);
         assert!(m.picture_views(&vp).is_empty());
+    }
+
+    #[test]
+    fn the_images_on_top_come_first() {
+        let mut m = with_one();
+        insert_at(&mut m, 1, 1, (0..12).map(|_| image(30, 30)).collect());
+        m.scroll_by(0.0, -1e9);
+        let vp = m.fitted_viewport();
+        let views = m.picture_views(&vp);
+        let asked: Vec<bool> = views
+            .iter()
+            .map(|v| !v.pieces[0].images.is_empty())
+            .collect();
+        assert_eq!(asked.len(), 13);
+        assert!(asked[12] && !asked[0], "{asked:?}");
+        assert!(asked.is_sorted(), "{asked:?}");
     }
 
     #[test]
