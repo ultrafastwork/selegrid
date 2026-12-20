@@ -1236,6 +1236,18 @@ pub fn wrap_lines(text: &str, room: f64, width: &mut dyn FnMut(&str) -> f64) -> 
     lines
 }
 
+/// Whether Excel still shows a number `w` wide, with digits `digit` wide, in
+/// `room` view points (the column less the indent) instead of `####`: it
+/// counts digits in whole pixels and keeps `2 * ceil(digit / 4) + 1` free
+/// (asked of Excel for 8 fonts and sizes, 2 to 7 digits).
+fn number_fits(w: f64, digit: f64, room: f64) -> bool {
+    if digit <= 0.0 {
+        return w <= room;
+    }
+    let whole = digit.round().max(1.0);
+    w * whole / digit + 2.0 * (whole / 4.0).ceil() + 1.0 <= room
+}
+
 /// Lays out `cell`'s text in `rect` (a cell or a merged area).
 fn lay_out_text(
     cells: &mut dyn CellSource,
@@ -1325,6 +1337,10 @@ fn lay_out_text(
         let surely = width_bound(&text, &look) <= room;
         w = if surely { 0.0 } else { width(cells, &text) };
         too_wide = !surely && w > room;
+        if too_wide && cell.number {
+            let digit = width(cells, "0");
+            too_wide = !number_fits(w, digit, rect.w - look.indent);
+        }
     }
 
     let mut spill = false;
@@ -1333,13 +1349,14 @@ fn lay_out_text(
             // A General number takes fewer digits; any other is ####.
             let mut fitted = None;
             let mut chars = text.chars().count();
+            let digit = width(cells, "0");
             while chars > 1 {
                 chars -= 1;
                 let Some(shorter) = cells.fit_number(row, col, chars) else {
                     break;
                 };
                 let sw = width(cells, &shorter);
-                if sw <= room {
+                if number_fits(sw, digit, rect.w - look.indent) {
                     fitted = Some((shorter, sw));
                     break;
                 }
@@ -1363,7 +1380,15 @@ fn lay_out_text(
             spill = true;
         }
     }
-    let (x, align) = anchor(rect, align, look.indent, room, w);
+    let (mut x, align) = anchor(rect, align, look.indent, room, w);
+    if cell.number && w > room && align != Align::Center {
+        // It just fits: what is left is shared between its sides.
+        let free = ((rect.w - 1.0 - look.indent - w) / 2.0).max(0.0);
+        x = match align {
+            Align::Right => rect.right() - 1.0 - look.indent - free,
+            _ => rect.x + look.indent + free,
+        };
+    }
     let y = em_bottom(rect, look.v_align, 1, 0, size);
     let left = text_left(x, align, w);
     decorate(&mut out, &look, size, role, left, w, y);
@@ -2397,6 +2422,50 @@ mod tests {
         l.cols.set_size(1, 15.0);
         let scene = build(&l, &vp(), &mut cells, &one_cell(5, 5), None);
         assert_eq!(texts(&scene)[0].0, "#");
+    }
+
+    #[test]
+    fn numbers_fit_where_excel_still_shows_them() {
+        // Digit width, digits, the narrowest column (px) in which Excel
+        // shows the number: Arial 9, 10, 11, 16, Times New Roman 12.
+        for (digit, n, column) in [
+            (6.67, 2, 19.0),
+            (6.67, 5, 40.0),
+            (7.41, 4, 34.0),
+            (7.41, 5, 40.0),
+            (7.41, 7, 54.0),
+            (8.16, 4, 37.0),
+            (8.16, 7, 61.0),
+            (11.86, 2, 31.0),
+            (11.86, 7, 91.0),
+            (8.0, 5, 45.0),
+        ] {
+            let w = digit * f64::from(n);
+            assert!(number_fits(w, digit, column), "{digit} x {n} in {column}");
+            assert!(!number_fits(w, digit, column - 2.0), "{digit} x {n}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_just_fits_stays_inside_its_cell() {
+        struct Arial10;
+        impl CellSource for Arial10 {
+            fn cell(&self, row: u32, col: u32) -> Option<CellText> {
+                let mut number = CellText::plain("1194", Align::Right);
+                number.number = true;
+                (row == 1 && col == 1).then_some(number)
+            }
+            fn text_width(&mut self, text: &str, _: &TextLook) -> f64 {
+                text.len() as f64 * 7.41
+            }
+        }
+        let mut l = layout();
+        l.cols.set_size(1, 35.0);
+        let scene = build(&l, &vp(), &mut Arial10, &one_cell(5, 5), None);
+        let shown = texts(&scene);
+        assert_eq!(shown[0].0, "1194");
+        let (right, hw) = (shown[0].1, scene.header_width);
+        assert!(right <= hw + 34.0 && right - 4.0 * 7.41 >= hw, "{right}");
     }
 
     #[test]
