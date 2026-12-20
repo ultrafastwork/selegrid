@@ -153,7 +153,11 @@ As built in M1:
 - `fs-render` draws a cell's look (`TextLook`, `Decor`): fonts and sizes, colors, underline and strikethrough, fills,
   Excel's 13 line styles (double as two lines), alignment, indent, wrap, shrink, rotation, merged areas. Borders are
   grouped by style and color and touching segments joined, one stroke per group. Numbers are measured from cached
-  per-character widths (tabular digits), so scrolling new numbers doesn't call DirectWrite.
+  per-character widths (tabular digits), so scrolling new numbers doesn't call DirectWrite. A number shows as `###` only
+  where Excel's would: its digits in whole pixels plus `2 * ceil(digit / 4) + 1` have to fit (`number_fits`, asked of
+  Excel in 8 fonts and sizes).
+- In dark mode a dark font color on a cell without a fill is lightened on screen until it reads (`paint.rs`,
+  `readable_on_dark`); the file keeps its color.
 - Rows without a height of their own fit their text after a font size, wrap, style or painter change and after typing
   (Excel's "auto" height; `Engine::set_auto_row_height`), undone with the edit that caused it (`History::attach`).
 - The ribbon (`fs-app/src/ribbon/`) and shortcuts send `FormatAction`s through the input queue
@@ -249,6 +253,26 @@ As built in M1:
   `Validation.Value` does. `GridModel::takes_entry` (`fs-app/src/valid.rs`) asks before an entry is made: here when the answer
   is cheap, else on the worker while input waits. The list and the message are drawn by `valid_windows.rs`.
 - **Typed times** (`filter.rs`, `typed_moment`) become numbers in our `set_input`, before IronCalc sees them.
+
+## Pictures (M9)
+
+- **The model** (`fs-calc/src/drawing.rs`): each sheet has a list of `Drawn` in drawing order: pictures, and the charts and
+  shapes the file has (kept and moved with their cells, not shown before M10). Lengths are EMU, the file's unit. An
+  `Anchor` is one of Excel's three placements: two cells (move and size), one cell (move only), or a place on the sheet. The
+  list lives beside the sheet's filters and rules, goes to the worker and back with them, and follows inserted, deleted,
+  hidden, sorted, copied and cut cells as the installed Excel does.
+- **Edits** (`fs-core/src/pictures.rs`): one undoable command, `SetDrawings`, puts a whole list in place of another (the lists
+  share their images, so this is small). The changes themselves are plain functions of a list.
+- **Files**: drawings are read when the file opens, without their images: those stay in the held-open file and are read
+  when they come into view. A new image is kept in memory until the workbook closes.
+- **Image formats** (`fs-io/src/picture.rs`), as Excel stores them: PNG, JPEG and GIF byte for byte, WebP as a PNG, SVG as it
+  is beside a PNG of it. The `image` crate decodes; NSH draws SVGs.
+- **Showing them** (`fs-app/src/shelf.rs`): NSH's canvas draws images by address only and loads them off the UI thread, so the
+  shelf gives each size of each image an address and answers the loader itself. Only pictures in view are asked for, at
+  most 8 at once, the top ones first, shrunk to the size shown. Past 96 MB those longest out of view are forgotten (and
+  NSH's own cache holds at most 128 MB).
+- **On the sheet**: places, handles and hit tests are plain maths in `fs-render/src/pictures.rs`; selecting, dragging and keys
+  are in `fs-app/src/pictures.rs`, on `GridModel`, tested without a window.
 
 ## Commands and undo
 

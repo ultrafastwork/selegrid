@@ -344,3 +344,21 @@ by Claude afterwards, at the owner's request; what they found is in `progress.md
 - [x] Sort or filter your biggest sheet: the window goes on drawing, and what you type meanwhile comes in afterwards.
   (A made file of 11.3 million cells. The picture workbook was opened on screen and its sort compared with Excel by script.)
 - [x] Scroll a sheet with color scales or data bars: it looks as smooth as one without. (Measured: 60 fps both ways.)
+
+## M9 — Images
+
+Checked on screen by Claude beside Excel (computer use, 2026-12-20, dev-release build, light and dark mode), except the
+unticked lines.
+
+- [x] The picture workbook shows the same pictures on the same rows as Excel: scrolled, sorted by category, filtered to one
+      category (121 rows), with a row hidden and a row inserted, and after saving twice.
+- [x] Insert > Pictures (Alt, N, P, O, D) with an SVG, a WebP and a turned JPEG together.
+- [x] Files dropped on the sheet (from a small test window that offers files as Explorer does) are inserted; a dropped workbook opens, after asking about unsaved changes.
+- [x] Ctrl+V of copied files, of a bitmap, of a picture copied in Excel; a picture copied here pastes in Excel.
+- [x] Select, drag, corner and side handles, arrows, Shift+arrows, Delete, cut and paste, several at once, the right-click menu
+      with the three placements; Ctrl+Z for each, also after saving.
+- [x] The numbers of 1,000 and more in the picture workbook's first column show, not `###`.
+- [ ] Drag a picture from a real File Explorer window onto the sheet, and copy one there and press Ctrl+V here. Control of
+      Explorer can only be approved at the computer, and the owner was away from it.
+- [ ] Hold Ctrl while dragging a picture (it copies), Shift (it moves straight), Alt (it snaps to the cells). The tool can't hold
+      a key while it drags; unit tests cover the result.

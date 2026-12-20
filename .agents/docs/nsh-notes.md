@@ -278,6 +278,20 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **`Percentage` is a fraction**: `Percentage(0.5)` is 50%, also for `scroll_to_index`'s position.
 - **A `stored` value goes with its owner**: read it before closing the window that made it. The memo is called `computed`.
 
+## Learned while building pictures (M9, 0.10.1; seen on screen 2026-12-20)
+
+- **The canvas draws images by URI only**: there is no call that takes pixels. Its `loader` fetches them through a
+  `Transport`, and ours (`shelf.rs`) answers addresses of our own, so nothing touches the network. Only the first
+  `set_transport` counts: call it before any image is drawn.
+- The loader reads on 6 threads, 4 per host, and remembers a failure for 30 s. `load_bitmap` runs to its end once started.
+  `prefetch_image` only reads the bytes. A picture that isn't there yet simply isn't drawn, and nothing says when it is: we ask
+  for another frame ourselves.
+- The canvas holds on to the frames it draws, besides the image budget (`nsh_core::image::budget().set_limit`).
+- **`measure_text` rounds up to a whole point** (`width.ceil()` in the Windows text engine). Adding up single characters counts
+  a 7.41 px digit as 8: measure a run of 16 and divide.
+- `ElementRef::measure()` is a future giving `Option<Measurement { frame, page }>`. `MouseEvent` has `modifiers`, `PanEvent` has
+  none. Dropped files: `FileDropEvent.page_position`.
+- `svg::rasterize` gives premultiplied pixels.
 ## Background work and reporting to the UI
 
 - `spawn(future)`: runs on the engine thread (may hold signals); ends with its owner. **Keep the returned `Spawned`

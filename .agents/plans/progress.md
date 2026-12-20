@@ -3,9 +3,31 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M8 — Data tools is done (2026-12-20), its four remaining on-screen checks too; waiting for the owner. The next one is
-M9 (images).
+M9 — Images is done (2026-12-20), seen on screen in light and dark mode beside Excel; waiting for the owner. The next one is
+M10 (charts).
 
+## M9 — Images (2026-12-20)
+- Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. New crate: `image` 0.25 (PNG,
+  JPEG, GIF, WebP only), to decode and shrink pictures on worker threads.
+- **Pictures in files show** at Excel's place and size (`fs-calc/src/drawing.rs`), cropped, turned and mirrored ones too.
+- **Insert** PNG, JPEG, GIF, SVG and WebP: Insert > Pictures (Alt, N, P, O, D), Ctrl+V, or dropping files on the sheet.
+  Select (Shift or Ctrl adds), move, resize by 8 handles (corners keep the proportions), arrows (1 px), Shift+arrows (a
+  tenth), Ctrl+Shift+arrows (a hundredth), Delete, copy, cut and paste (with Excel both ways), order, and the three
+  placements on the right-click menu. Everything is undone with Ctrl+Z.
+- **They follow their cells** through inserting, deleting, hiding, sorting, filtering, copying and deleting sheets, and
+  through saving, saving again and undo after saving.
+- **Compared with Excel** (`excel-pictures.ps1`): every picture of 14 copies of the real workbooks (1,844 in the picture workbook)
+  and of the made files is where Excel has it; `excel-insert.ps1`: 22 inserted pictures of every kind, the same; our
+  saved files open without repairs.
+- **What Excel stores**: PNG, JPEG and GIF as they are; WebP becomes a PNG; SVG is stored with a PNG beside it. Ours does the same.
+- **Found by comparing with Excel, and fixed**:
+  - Columns were counted in Calibri's digits whatever the workbook's font: new workbooks (Aptos Narrow) had columns, and
+    so pictures, a little off. Excel's digit widths for 24 fonts are a table now (`fs-calc/src/widths.rs`).
+  - Row heights are rounded to whole pixels as Excel does.
+  - Numbers showed as `###` in columns where Excel still shows them: the 1,062 numbers of 1,000 and more in the picture workbook's
+    first column. The limit is Excel's now, and digits are measured finer than whole points.
+  - Dark font colors on cells without a fill were almost invisible in dark mode: they are lightened on screen only.
+  - In a filtered list, rows first showed another row's picture: the top pictures load first now.
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
 - **Sort (done)**: A to Z, Z to A and a Sort window with levels (values, cell color, font color, case, headers), on the
@@ -405,6 +427,15 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 (nothing)
 
 ## Known gaps
+- (M9) No rotating with the mouse (turned pictures show and keep their angle), no crop tool, no Picture Format tab, no Alt
+  text window, no renaming in the name box, no Tab key to the next picture, and no "Place in Cell".
+- (M9) Charts and shapes from the file are kept and move with their cells, but aren't drawn before M10.
+- (M9) Formatting buttons still act on the cells while a picture is selected.
+- (M9) An inserted image stays in memory until the workbook is closed, also after it is deleted (Undo may need it).
+- (M9) The default digit width of a font outside the table (24 fonts, 11 sizes) is taken as Arial's.
+- (M9) In a filtered list, pictures of hidden rows with "Move but don't size" pile up on the next visible row. Excel does the
+  same; "Move and size with cells" avoids it in both.
+- (M9) Copying only a list of files and pasting it inserts the pictures; Excel pasted nothing in that test.
 - (M8) After deleting a sheet with pictures and saving, its pictures stay in memory until the file is closed, so that Undo
   can bring them back.
 - (M8) Icon sets are kept in the file but not drawn or made here. A rule whose limit is a formula for a scale or bar isn't
@@ -444,27 +475,25 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   screen (the code has it), no format search. The name box and Go To don't define names; Go To Special is missing.
 - (M6) Pointing at another sheet while typing a formula doesn't insert `Sheet2!A1` (switching sheets commits the
   formula).
-- (M6) Pictures anchored "move but don't size" (`oneCellAnchor`) grow with inserted rows like `twoCellAnchor` ones.
 - (M6) A column inserted inside a table gets a `ColumnN` name that may differ from the one Excel picks.
 - (M6) Dragging a tab moves it on release; there's no drop marker while dragging. Ctrl+End doesn't skip
   hidden lines (the other keys do).
 - (M6) A structure edit on a sheet of over 50,000 cells, a new sheet in a big workbook and searches over 100,000 cells
   run on the worker: the window keeps drawing but input waits for them (about 1 s for a row in a 1,000,000-row sheet,
   3 to 4 s on an 11.3M-cell sheet with a formula in every row, 3.7 s for the worst Find). The size check uses an estimate of the cells.
-- (M6) Excel's own sheet-delete prompt appears only for sheets with something on them, and can't be undone; ours can.- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
+- (M6) Excel's own sheet-delete prompt appears only for sheets with something on them, and can't be undone; ours can.
+- (M5) A few M5 lines weren't seen on screen (`onscreen-checks.md`, unticked): the crosshair pointer, Ctrl-drag, web
   tables, the Cut/Copy buttons.
 - (M5) Transposing another program's copy can't pin a mixed reference (`$B3`) where it pointed, as Excel does with its
   own copy: the clipboard doesn't say where the cells came from. It keeps its distance instead.
 - (M5) Paste Special is a menu of Excel's common choices, not its dialog: no operations (add, multiply...), comments,
   validation, column widths, Paste Link or Paste as Picture. No Paste Options / Auto Fill Options buttons after a paste
   or fill, no right-drag fill menu, no Fill Series dialog, no Flash Fill, no custom lists of one's own.
-- (M5) A cut doesn't move what is kept positionally from the file (data validation, conditional formats, notes,
-  pictures) and doesn't update defined names; formulas on every sheet that point into the cut cells do follow (also
+- (M5) A cut doesn't move what is kept positionally from the file (data validation, notes) and doesn't update defined names; formulas on every sheet that point into the cut cells do follow (also
   between sheets since M6). Inserting and deleting lines does move all of those (M6).
 - (M5) From other programs: "(5)" stays text (Excel reads -5, IronCalc's typing doesn't); a web table's own font
   isn't applied (only bold/italic/underline/colors on cells); Excel's richer formats (Biff12: comments, conditional
-  formats, validation) aren't read, only XML Spreadsheet, HTML and text. Pictures and files on the clipboard paste
-  nothing ("nothing on the clipboard to paste"); images are M9.
+  formats, validation) aren't read, only XML Spreadsheet, HTML and text.
 - (M5) Copying more than 1,000,000 cells puts only text on the clipboard (HTML and XML Spreadsheet would be about
   130 MB and take seconds more); pasting it in Excel then types the values (no formulas or formats).
 - (M5) Ctrl+C itself takes about 0.12 s on the UI thread for 1,000,000 cells (the engine's copy of the cells and
@@ -521,7 +550,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   the used range's corner, dropping blank leading rows and columns); the delimiter comes from the first 20 lines.
 - (M3) Ctrl+S while editing a cell commits the edit, then saves (Excel ignores Ctrl+S in Edit mode). Picked as the
   friendlier one; easy to switch.
-- (M3) Drag and drop opens the first file dropped only.
+- (M3) Dropping several workbooks opens the first only (pictures are all inserted, M9).
 - (M2) Ctrl+Enter fills at most 100,000 cells (0.6 s on the UI thread: IronCalc re-parses the formula for each
   cell); a bigger selection fills only the active cell and says so. Fix: shift references ourselves from one parse,
   or do the shifting on the worker thread.
@@ -670,9 +699,21 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 | 2026-12-20 | M8 typing with 10,000 dependents (target < 100 ms) | median 2.3 ms (2.1–3.5) |
 | 2026-12-20 | M8, after the four checks: scroll 1,000,000 × 10 at 1200 × 800, plain (3 runs) / with rules (4 runs): frame gap mean | 16.7 / 16.7–17.1 ms in every phase; jumping 25,000 rows per frame with rules paused once for 65 ms in 2 of the 4 runs |
 | 2026-12-20 | Ctrl+Up over 50,000 hidden rows / Down one row in a filtered 1,000,000-row sheet | 9 ms / 22 µs |
+| 2026-12-20 | M9 cold start to first frame, dev-release (target < 500 ms), 7 runs each, M8's build and M9's in turn | median 217 / 215 ms |
+| 2026-12-20 | M9 the picture workbook (217.6 MB, 1,844 pictures), launch to its title, 3 runs, M8 / M9 | 704, 397, 392 / 427, 403, 400 ms |
+| 2026-12-20 | Same, once open: private memory / highest working set, M8, then M9 | 53–56 / 79–80, then 57–59 / 85–86 MB |
+| 2026-12-20 | Same, opened / written by `open_file`, M8, then M9 | 0.07–0.09 / 0.38–0.53, then 0.07–0.08 / 0.43–0.57 s |
+| 2026-12-20 | M9 scrolling the picture workbook, 1200 × 600 pt view, 2 runs: frame gap mean / grid code mean | wheel 16.7–16.8 / 1.21–1.24, fast 16.7–17.0 / 2.26–2.28, jumps 16.6–16.7 / 0.42–0.43 ms; 3 late frames in all (27–61 ms) |
+| 2026-12-20 | Same, highest private memory with pictures / without drawing them (`--bench-no-pictures`) | 145 / 60 MB |
+| 2026-12-20 | M9 scroll 1,000,000 × 10 plain cells, 2 runs, M8 / M9: grid code mean (frame gap 16.7 ms in all) | wheel 1.15–1.19 / 1.10–1.24, fast 2.73–3.82 / 2.69–3.76, jumps 1.73–2.19 / 1.58–1.99 ms |
+| 2026-12-20 | Same with a format on every cell, M8 / M9 | wheel 1.29–1.30 / 1.27–1.28, fast 2.91–3.03 / 2.91–2.95, jumps 1.94–2.40 / 1.89–1.99 ms |
 
 ## Decisions made without the owner
 
+- (M9) Several pictures inserted at once lie 16 px apart, as pasted ones do (Excel: 15.75).
+- (M9) In dark mode, a dark font color on a cell without a fill is lightened on screen until it reads (contrast 4.5); the
+  file keeps its color. Excel keeps its cells white instead.
+- (M9) Decoded pictures out of view take at most 96 MB here and 128 MB in NSH's cache.
 - (M8) A check that has to calculate runs on the worker when calculating takes 30 ms or more; input waits, and if the entry is
   refused, what was typed after it is dropped.
 - (M8) "No" to "extend Data Validation to these cells?" opens an empty window.
@@ -799,8 +840,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M8.
+1. Wait for the owner after M9.
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
-4. M9 (images) from `.agents/plans/roadmap.md`.
+4. M10 (charts) from `.agents/plans/roadmap.md`.
