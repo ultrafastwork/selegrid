@@ -9,13 +9,12 @@ use nsh_core::element::list;
 use nsh_core::prelude::*;
 
 use crate::data::DataAction;
-use crate::dialogs::{button, check, choice, field, window};
+use crate::dialogs::{button, check, choice, field, page_tabs, window};
 use crate::editing::Input;
 use crate::grid::{Grid, open_selected};
-use crate::ribbon::view::hover;
 use crate::valid::{ListChoice, PROMPT_WIDTH, Prompt, ValidAction, ValidDraft, value_names};
 
-const PAGES: [&str; 3] = ["Settings", "Input Message", "Error Alert"];
+const PAGES: [(&str, usize); 3] = [("Settings", 0), ("Input Message", 1), ("Error Alert", 2)];
 
 fn label(t: &'static str) -> impl IntoElement {
     text(t).text_sm().whitespace_nowrap()
@@ -71,28 +70,6 @@ pub fn validation_window(grid: Grid, start: ValidDraft) -> impl IntoElement {
             sure: false,
         })));
     };
-    let mut tabs = view().flex_row().gap_1();
-    for (i, name) in PAGES.into_iter().enumerate() {
-        tabs = tabs.child(
-            view()
-                .px_2()
-                .h(px(26.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .bg(move || {
-                    if page.get() == i {
-                        theme().accent
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|s| s.bg(hover()))
-                .label(name)
-                .on_press(move || page.set(i))
-                .child(text(name).text_sm()),
-        );
-    }
     let shown = dynamic(move || {
         vec![match page.get() {
             0 => settings(grid, draft, first.replace(false)).into_element(),
@@ -103,8 +80,8 @@ pub fn validation_window(grid: Grid, start: ValidDraft) -> impl IntoElement {
     let body = view()
         .flex_col()
         .gap_3()
-        .child(tabs)
-        .child(view().flex_col().h(px(210.0)).child(shown))
+        .child(page_tabs(page, &PAGES))
+        .child(view().flex_col().min_h(px(210.0)).child(shown))
         .child(view().flex_row().child(button("Clear All", move || {
             draft.update(ValidDraft::clear);
         })));

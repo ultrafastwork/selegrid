@@ -10,7 +10,7 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::data::DataAction;
-use crate::dialogs::{button, check, choice, field, radio, window_with};
+use crate::dialogs::{button, check, choice, column, field, radio, window_with};
 use crate::editing::Input;
 use crate::grid::{Grid, open_selected};
 use crate::ribbon::icons;
@@ -30,6 +30,11 @@ fn label(t: &'static str) -> impl IntoElement {
 }
 
 fn line() -> View {
+    cells().flex_wrap()
+}
+
+/// A row of columns, which stays one when the window is narrow.
+fn cells() -> View {
     view().flex_row().items_center().gap_2()
 }
 
@@ -106,7 +111,7 @@ pub(crate) fn color_choice(
         items.extend(STANDARD_COLORS.map(|(name, v)| item(name, Color::rgb(v))));
         items
     };
-    line()
+    cells()
         .gap_1()
         .child(
             view()
@@ -139,8 +144,7 @@ fn preview(grid: Grid, format: impl Fn() -> Option<Dxf> + Copy + 'static, width:
         let line = f.underline.is_some_and(|u| u != Underline::None);
         (on(f.bold), on(f.italic), line, on(f.strike))
     };
-    view()
-        .w(px(width))
+    column(width)
         .h(px(24.0))
         .items_center()
         .justify_center()
@@ -714,16 +718,15 @@ pub fn rules_window(grid: Grid, start: RuleList) -> impl IntoElement {
                 })),
         )
         .child(
-            line()
+            cells()
                 .child(
-                    view()
-                        .w(px(240.0))
+                    column(240.0)
                         .pl(px(6.0))
                         .child(text("Rule (applied in order shown)").text_xs()),
                 )
-                .child(view().w(px(110.0)).child(text("Format").text_xs()))
-                .child(view().w(px(200.0)).child(text("Applies to").text_xs()))
-                .child(text("Stop If True").text_xs()),
+                .child(column(110.0).child(text("Format").text_xs()))
+                .child(column(200.0).child(text("Applies to").text_xs()))
+                .child(text("Stop If True").text_xs().whitespace_nowrap()),
         )
         .child(
             scroll()
@@ -752,7 +755,7 @@ fn rule_row(grid: Grid, list: Signal<RuleList>, l: &RuleList, i: usize) -> impl 
     let format = row.format.clone();
     let select = move || list.update(|l| l.at = i);
     let format = stored(format);
-    line()
+    cells()
         .h(px(34.0))
         .rounded(px(4.0))
         .bg(move || {
@@ -765,19 +768,16 @@ fn rule_row(grid: Grid, list: Signal<RuleList>, l: &RuleList, i: usize) -> impl 
         .label(title.clone())
         .on_press(select)
         .child(
-            view()
-                .w(px(240.0))
+            column(240.0)
                 .pl(px(6.0))
-                .overflow_hidden()
                 .child(text(title).text_sm().whitespace_nowrap()),
         )
         .child(if strip.is_empty() {
             preview(grid, move || format.with(|f| f.clone()), 110.0)
         } else {
             // A scale's colors, lowest first, or a bar's.
-            let mut colors = view()
+            let mut colors = column(110.0)
                 .flex_row()
-                .w(px(110.0))
                 .h(px(24.0))
                 .border(px(1.0))
                 .border_color(move || theme().border);

@@ -7,7 +7,7 @@ use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 
 use crate::chart_edit::{ChartAction, ChartDraft, ChartPage, SeriesDraft, TitleDraft};
-use crate::dialogs::{button, check, choice, field, page_tabs, window};
+use crate::dialogs::{button, check, choice, column, field, page_tabs, window};
 use crate::editing::Input;
 use crate::grid::{Grid, open_selected};
 
@@ -64,7 +64,7 @@ pub fn chart_window(grid: Grid, start: ChartDraft) -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(page_tabs(page, &PAGES))
-        .child(view().flex_col().h(px(300.0)).child(shown));
+        .child(view().flex_col().min_h(px(300.0)).child(shown));
     window(grid, "Edit Chart", 560.0, false, ok, body)
 }
 
@@ -94,7 +94,7 @@ fn title_line(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(view().w(px(180.0)).child(check(
+        .child(column(180.0).child(check(
             name,
             move || draft.with(|d| get(d).is_some_and(|t| t.on)),
             move || draft.update(|d| change(d, &|title| title.on = !title.on)),
@@ -150,7 +150,7 @@ fn titles_page(grid: Grid, draft: Signal<ChartDraft>, opening: bool) -> View {
             .flex_row()
             .items_center()
             .gap_2()
-            .child(view().w(px(180.0)).child(label("Legend")))
+            .child(column(180.0).child(label("Legend")))
             .child(choice(grid, 130.0, side, sides)),
     )
     .child(note(
@@ -225,6 +225,7 @@ fn data_page(draft: Signal<ChartDraft>, opening: bool) -> View {
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .gap_2()
                 .child(button("Add", move || draft.update(ChartDraft::add)))
                 .child(button("Remove", move || draft.update(ChartDraft::remove)))
@@ -255,13 +256,7 @@ fn series_row(draft: Signal<ChartDraft>, i: usize) -> impl IntoElement {
         let vals = draft.with(|d| d.series.get(i).map(|s| s.vals.clone()));
         SharedString::from(vals.unwrap_or_default())
     };
-    let cell = |width: f32, shown: AnyElement| {
-        view()
-            .w(px(width))
-            .pl(px(6.0))
-            .overflow_hidden()
-            .child(shown)
-    };
+    let cell = |width: f32, shown: AnyElement| column(width).pl(px(6.0)).child(shown);
     view()
         .flex_row()
         .items_center()

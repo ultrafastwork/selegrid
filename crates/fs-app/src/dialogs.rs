@@ -89,6 +89,7 @@ pub fn window_with(
         view()
             .absolute()
             .inset(px(0.0))
+            .p_2()
             .items_center()
             .justify_center()
             .bg(AdaptiveColor::rgb(0x000000, 0x000000).opacity(0.25))
@@ -96,6 +97,10 @@ pub fn window_with(
                 view()
                     .flex_col()
                     .w(px(width))
+                    // In a small app window it narrows, and its body
+                    // scrolls, so OK and Cancel always show.
+                    .max_w(Percentage(1.0))
+                    .max_h(Percentage(1.0))
                     .p_4()
                     .gap_3()
                     .rounded(px(8.0))
@@ -105,10 +110,16 @@ pub fn window_with(
                     .text_color(move || theme().foreground)
                     .shadow_md()
                     .child(text(title).font_weight(FontWeight::SEMIBOLD))
-                    .child(body)
+                    .child(
+                        scroll()
+                            .flex_shrink(1.0)
+                            .min_h(px(0.0))
+                            .child(view().flex_col().p(px(2.0)).child(body)),
+                    )
                     .child(
                         view()
                             .flex_row()
+                            .flex_shrink_0()
                             .justify_end()
                             .gap_2()
                             .child(button("OK", ok).element_ref(&ok_button))
@@ -227,6 +238,16 @@ pub fn radio(
         .child(text(label).text_sm().whitespace_nowrap())
 }
 
+/// A cell of a row of columns: `width` points, less when the window is
+/// narrow (all of a row's in proportion).
+pub fn column(width: f32) -> View {
+    view()
+        .w(px(width))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden()
+}
+
 /// A box showing a choice, with a menu of the others.
 pub fn choice(
     grid: Grid,
@@ -237,6 +258,9 @@ pub fn choice(
     let at = element_ref();
     framed()
         .w(px(width))
+        .max_w(Percentage(1.0))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .element_ref(&at)
         .on_press(move |e: &PressEvent| grid.show_menu_by(&at, e, (0.0, 28.0), items()))
         .child(
@@ -261,6 +285,9 @@ pub fn color_name(color: Option<u32>, font: bool) -> String {
 pub fn field(width: f32) -> nsh_core::element::Input {
     nsh_core::element::input()
         .w(px(width))
+        .max_w(Percentage(1.0))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .h(px(26.0))
         .px_1()
         .border(px(1.0))
@@ -446,6 +473,7 @@ fn sort_window(grid: Grid, start: SortSpec) -> impl IntoElement {
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(button("Add Level", add))
@@ -463,10 +491,10 @@ fn sort_window(grid: Grid, start: SortSpec) -> impl IntoElement {
             view()
                 .flex_row()
                 .gap_2()
-                .child(view().w(px(70.0)).child(text("")))
-                .child(view().w(px(220.0)).child(text("Column").text_xs()))
-                .child(view().w(px(130.0)).child(text("Sort On").text_xs()))
-                .child(view().w(px(190.0)).child(text("Order").text_xs())),
+                .child(column(70.0).child(text("")))
+                .child(column(220.0).child(text("Column").text_xs()))
+                .child(column(130.0).child(text("Sort On").text_xs()))
+                .child(column(190.0).child(text("Order").text_xs())),
         )
         .child(view().flex_col().gap_2().child(rows))
         .child(check(
@@ -611,8 +639,7 @@ fn sort_level(
         })
         .on_press(move || at.set(i))
         .child(
-            view()
-                .w(px(70.0))
+            column(70.0)
                 .pl(px(6.0))
                 .child(text(if i == 0 { "Sort by" } else { "Then by" }).text_sm()),
         )
