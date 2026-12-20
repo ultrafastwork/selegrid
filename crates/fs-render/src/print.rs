@@ -8,8 +8,8 @@
 
 use crate::pictures::PictureView;
 use crate::scene::{
-    Align, Block, CellRoom, CellSource, DEFAULT_FONT_SIZE, Item, Pane, Rect, Role, SelectionView,
-    draw_pane,
+    Align, Block, CellRoom, CellSource, DEFAULT_FONT_SIZE, Item, LineKind, Pane, Rect, Role,
+    SelectionView, draw_pane,
 };
 use crate::viewport::{Line, SheetLayout};
 
@@ -247,6 +247,16 @@ impl Paging<'_> {
     }
 }
 
+/// How wide Excel prints a thin border, in points of the sheet: the others
+/// are as much wider than on the screen.
+const BORDER: f64 = 1.28;
+/// How wide it prints the thinnest lines (gridlines, "hair" borders), in
+/// points of the sheet at 100%: one dot, at any scale.
+const HAIR: f64 = 0.16;
+/// Lines and fills are this far right of and below the cells' edges, in
+/// points of the sheet at 100%: 4 dots, at any scale.
+const ASIDE: f64 = 0.64;
+
 /// How a page's cells are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PageLook {
@@ -255,6 +265,60 @@ pub struct PageLook {
     pub black_and_white: bool,
     pub title_rows: Option<(u32, u32)>,
     pub title_cols: Option<(u32, u32)>,
+    /// Percent; 0 is 100.
+    pub scale: u32,
+}
+
+impl PageLook {
+    /// A line that stays as wide at any scale.
+    fn fixed(&self, width: f64) -> f64 {
+        match self.scale {
+            0 => width,
+            scale => width * 100.0 / f64::from(scale),
+        }
+    }
+}
+
+/// A line or fill of the cells as it is on paper.
+fn line_on_paper(item: &mut Item, look: &PageLook) {
+    let aside = look.fixed(ASIDE);
+    let segments = match item {
+        Item::Fill {
+            rect,
+            role: Role::Rgb(_),
+        }
+        | Item::Fade { rect, .. } => {
+            rect.x += aside;
+            rect.y += aside;
+            return;
+        }
+        Item::Lines {
+            role: Role::Gridline,
+            width,
+            segments,
+        } => {
+            *width = look.fixed(HAIR);
+            segments
+        }
+        Item::Strokes {
+            width,
+            dash,
+            segments,
+            ..
+        } => {
+            if *dash == LineKind::Hair.dash() {
+                (*width, *dash) = (look.fixed(HAIR), &[]);
+            } else {
+                *width *= BORDER;
+            }
+            segments
+        }
+        _ => return,
+    };
+    for at in segments.iter_mut().flatten() {
+        // The screen's lines are half a point before the edge.
+        *at += 0.5 + aside;
+    }
 }
 
 /// The shown lines `first..=last`, the first at `pos`.
@@ -346,7 +410,8 @@ pub fn draw_cells(
         ..SelectionView::default()
     };
     // A point of room for the borders at the top and the left.
-    let edge = 1.5;
+    let aside = look.fixed(ASIDE);
+    let edge = 1.0 + aside;
     let panes = [
         (&rows, &around, &cols, y, h),
         (&title_rows, &around, &cols, top, y),
@@ -389,6 +454,7 @@ pub fn draw_cells(
                 rect.x = rect.x.max(first.pos);
                 rect.w = right - rect.x;
             }
+            line_on_paper(item, look);
         }
     }
     items.retain(|i| !matches!(i, Item::Fill { rect, .. } if rect.w <= 0.0));
@@ -396,17 +462,25 @@ pub fn draw_cells(
         // The screen's lines end each cell: the first ones start them.
         items.push(Item::Lines {
             role: Role::Gridline,
-            width: 1.0,
+            width: look.fixed(HAIR),
             segments: vec![
-                [side - 0.5, top - 0.5, w, top - 0.5],
-                [side - 0.5, top - 0.5, side - 0.5, h],
+                [side + aside, top + aside, w + aside, top + aside],
+                [side + aside, top + aside, side + aside, h + aside],
             ],
+        });
+        // And a box goes around the page.
+        let width = look.fixed(BORDER);
+        let at = aside - width / 2.0;
+        items.push(Item::Outline {
+            rect: Rect::new(at, at, w + width, h + width),
+            role: Role::Gridline,
+            width,
         });
     }
     if look.headings.is_some() {
         let all_rows: Vec<Line> = title_rows.iter().chain(&rows).copied().collect();
         let all_cols: Vec<Line> = title_cols.iter().chain(&cols).copied().collect();
-        draw_headings(&mut items, &all_rows, &all_cols, (side, top), (w, h));
+        draw_headings(&mut items, &all_rows, &all_cols, (side, top), (w, h), aside);
     }
     items.retain(
         |i| !matches!(i, Item::Fill { role: Role::Background, rect } if rect.w > w && rect.h > h),
@@ -459,10 +533,11 @@ fn draw_headings(
     cols: &[Line],
     (side, top): (f64, f64),
     (w, h): (f64, f64),
+    aside: f64,
 ) {
-    let mut segments = vec![[0.0, 0.5, w, 0.5], [0.5, 0.0, 0.5, h]];
-    segments.push([0.0, top - 0.5, w, top - 0.5]);
-    segments.push([side - 0.5, 0.0, side - 0.5, h]);
+    let mut segments = vec![[0.0, 0.0, w, 0.0], [0.0, 0.0, 0.0, h]];
+    segments.push([0.0, top, w, top]);
+    segments.push([side, 0.0, side, h]);
     let mut text = |text: String, x: f64, y: f64| {
         items.push(Item::Text {
             text,
@@ -479,15 +554,16 @@ fn draw_headings(
             c.pos + c.size / 2.0,
             top / 2.0 + DEFAULT_FONT_SIZE * 0.62,
         );
-        segments.push([c.end() - 0.5, 0.0, c.end() - 0.5, top]);
+        segments.push([c.end(), 0.0, c.end(), top]);
     }
     for r in rows {
         text(r.index.to_string(), side / 2.0, r.end() - 1.0);
-        segments.push([0.0, r.end() - 0.5, side, r.end() - 0.5]);
+        segments.push([0.0, r.end(), side, r.end()]);
     }
+    segments.iter_mut().flatten().for_each(|at| *at += aside);
     items.push(Item::Lines {
         role: Role::Gridline,
-        width: 1.0,
+        width: BORDER,
         segments,
     });
 }
@@ -1002,7 +1078,7 @@ mod tests {
             .collect();
         assert!(!fills.is_empty());
         assert!(
-            fills.iter().all(|f| f.0 >= 0.0 && f.1 <= 256.5),
+            fills.iter().all(|f| f.0 >= 0.0 && f.1 <= 257.0),
             "{fills:?}"
         );
         let heads = PageLook {

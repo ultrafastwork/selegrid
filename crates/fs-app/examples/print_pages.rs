@@ -1,7 +1,8 @@
 //! Where our pages break, and their PDF, to compare with Excel's:
 //! `cargo run -p fs-app --example print_pages -- <out-folder> a.xlsx ...`
 //! prints a line per visible sheet (the first row and column of each page
-//! after the first) and writes `<name>.pdf`.
+//! after the first) and writes `<name>.pdf` and `<name>.saved.xlsx`, a copy
+//! saved twice (`scripts/excel-print.ps1` compares both with Excel).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,13 +11,20 @@ use std::time::Instant;
 use fs_app::printing::pages::{Order, Printout};
 use fs_calc::{Engine, Views};
 
+/// Opens `from` and saves it as `to`.
+fn save(from: &Path, to: &Path) -> Result<(), String> {
+    let opened = fs_io::open(from, &mut |_| {})?;
+    let exported = (fs_io::exporter(opened.format, 0))(&opened.engine as &dyn Engine)?;
+    let (kept, source) = (Some(&opened.kept), opened.source.as_ref());
+    fs_io::write_file(to, opened.format, exported, kept, source).map(|_| ())
+}
+
 fn run(file: &Path, out: &Path) -> Result<(), String> {
     let opened = fs_io::open(file, &mut |_| {})?;
     let mut engine = opened.engine;
     engine.evaluate();
     let sheets = 0..u32::try_from(engine.sheet_names().len()).unwrap_or(0);
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
-    let started = Instant::now();
     let order = Order {
         sheets: sheets.filter(|s| !engine.sheet_hidden(*s)).collect(),
         selection: None,
@@ -31,6 +39,11 @@ fn run(file: &Path, out: &Path) -> Result<(), String> {
         kept: Arc::new(opened.kept),
         source: opened.source.map(Arc::new),
     };
+    let once = out.join(format!("{name}.once.xlsx"));
+    save(file, &once)?;
+    save(&once, &out.join(format!("{name}.saved.xlsx")))?;
+    std::fs::remove_file(&once).map_err(|e| e.to_string())?;
+    let started = Instant::now();
     let mut printout = Printout::new(&mut engine, order);
     let cut = started.elapsed();
     for (sheet, scale, pages) in printout.outline() {

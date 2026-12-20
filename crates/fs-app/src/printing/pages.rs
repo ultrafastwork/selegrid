@@ -14,6 +14,7 @@ use fs_calc::style::{Color, LineStyle};
 use fs_calc::{CellArea, Engine, SheetView, ValueKind, Views};
 use fs_io::picture::{self, OnPaper};
 use fs_io::{Kept, Source};
+use fs_render::axis::Axis;
 use fs_render::pdf::{FontName, Fonts, Pdf, Picture};
 use fs_render::pictures::{ChartView, PictureView, PieceView, Turn, turned_bounds};
 use fs_render::print::{
@@ -353,12 +354,15 @@ impl Printout {
         let shown = layout_shown(engine, index, view.formulas);
         let layout = on_paper(&shown, paper.row, paper.col);
         let drawn = engine.drawings(index).unwrap_or_default();
-        let grid = LayoutGrid(&layout);
+        let grid = LayoutGrid(&shown);
         let placed = drawn.iter().enumerate().filter(|(_, d)| d.is_shown());
         let placed = placed
             .map(|(index, d)| Placed {
                 index,
-                rect: rect_of(&d.frame(&grid)),
+                rect: {
+                    let r = with_cells(&rect_of(&d.anchor.frame(&grid)), &shown, &layout);
+                    if d.turn.sideways() { lying(&r) } else { r }
+                },
                 turn: turn_of(&d.turn),
             })
             .filter(|p| p.rect.w > 0.0 && p.rect.h > 0.0)
@@ -651,6 +655,7 @@ impl Printout {
             black_and_white: setup.black_and_white,
             title_rows: setup.title_rows,
             title_cols: setup.title_cols,
+            scale: sheet.scale,
         };
         let area = &sheet.areas[page.area];
         let mut cells = paper_cells(engine, sheet, &self.looks, &mut self.cell_widths, &merges);
@@ -770,6 +775,38 @@ impl Printout {
         }
         pdf.finish().map(Some)
     }
+}
+
+/// Where what is at `r` on the screen is on paper: Excel stretches every
+/// object with its cells there.
+fn with_cells(r: &Rect, screen: &SheetLayout, paper: &SheetLayout) -> Rect {
+    let moved = |from: &Axis, to: &Axis, at: f64| {
+        let Some(line) = from.index_at(at.max(0.0)) else {
+            return to.total() + at - from.total();
+        };
+        let size = from.size(line);
+        let share = if size > 0.0 {
+            (at - from.start(line)) / size
+        } else {
+            0.0
+        };
+        to.start(line) + share * to.size(line)
+    };
+    let (x, right) = (
+        moved(&screen.cols, &paper.cols, r.x),
+        moved(&screen.cols, &paper.cols, r.right()),
+    );
+    let (y, bottom) = (
+        moved(&screen.rows, &paper.rows, r.y),
+        moved(&screen.rows, &paper.rows, r.bottom()),
+    );
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// A box on its side, around the same middle.
+fn lying(r: &Rect) -> Rect {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    Rect::new(x - r.h / 2.0, y - r.w / 2.0, r.h, r.w)
 }
 
 /// The objects that show on a page.
