@@ -8,15 +8,14 @@ Status (2026-12-19): Claude went through M0, M1 and M2 with the computer-use too
 fixed what broke (listed in `progress.md`, "On-screen check by Claude"). `[x]` = Claude saw it work; `[ ]` = still
 for the owner, with a note on what is left. The owner hasn't checked anything yet.
 
-What the tools can't judge, so the owner still checks: light/dark switching, smoothness, wheel notch size and
-touchpads, IME and non-ASCII typing (the tool types those through the clipboard, and paste comes later).
+What the tools can't judge, so the owner still checks: smoothness, touchpads, IME and non-ASCII typing (the tool types those through the clipboard, and paste comes later).
 
 ## M0 — Skeleton
 
 - [x] The app opens a window of about 1200 × 800 within half a second, with no console errors (dev build shows logs).
       (First frame 196 ms in the debug build.)
 - [x] The window can be moved, resized, minimized, maximized, and closed with the X and with Alt+F4.
-- [ ] Switching Windows between light and dark mode recolors the window. (Owner: needs a system setting.)
+- [x] Switching Windows between light and dark mode recolors the window. (Seen in M11.)
 - [x] The taskbar shows one FastSpreadsheet button (app id `dev.fastspreadsheet.app`). (One process, one window;
       the title was empty until the 2026-12-19 fix.)
 
@@ -27,7 +26,7 @@ touchpads, IME and non-ASCII typing (the tool types those through the clipboard,
 - [x] The grid looks like Excel's: Calibri 11, column letters and row numbers, light gridlines, A1 with a green
       border, the toolbar's Freeze Panes button and the status bar. (Checked in dark mode.)
 - [ ] Wheel scrolls three rows per notch; Shift+wheel scrolls sideways; a touchpad scrolls smoothly both ways.
-      (Claude: wheel and sideways scrolling move the grid; the notch size and touchpads are for the owner.)
+      (Claude, M11: a notch scrolled nine rows, now three. Touchpads are for the owner.)
 - [x] Click selects a cell; drag selects a block (status/name box shows "3R x 2C" while dragging); dragging past
       any edge, or out of the window, keeps scrolling that way until you come back or let go. (Was broken; fixed.
       Owner: try letting go outside the window while it scrolls, which the tool can't do.)
@@ -377,3 +376,16 @@ unless it says both.
 - [x] A chart copied here pastes in Excel as a picture, and Excel's here.
 - [x] Typing, a hidden row, sorting and filtering change the chart at once, with 100,000 points too (typing).
 - [x] The file saved from the window opens in Excel without repairs, with the same 36 charts.
+
+## M11 — Polish
+
+Checked on screen by Claude (computer use, 2026-12-20, dev-release build), on copies.
+
+- [x] Ctrl+wheel (15% a notch), slider, buttons, percent menu, View tab; typing, selecting, filter buttons and frozen rows at 150%.
+- [x] Both modes, switched while open: cells, charts, right-click menu, Format Cells, Page Layout tab, Print page.
+- [x] 125, 150 and 200%, changed while open: text and lines sharp; at 200% Format Cells and the Print page fit.
+- [x] A narrow window: the ribbon folds; Edit Chart, Sort, Manage Rules, Page Setup, Format Cells and Print page fit.
+- [x] Installed: "Open with" for .xlsx and .csv, icon in the taskbar; installing and uninstalling wait while the app is open.
+- [x] Saved at 90% with the cursor in the frozen rows: Excel opens it without repairs.
+- [ ] Moving the window between two screens with different scales stays sharp. (Owner: needs a second screen.)
+- [ ] One page on a real printer looks like its preview. (Owner: only PDFs were made.)

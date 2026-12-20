@@ -3,8 +3,8 @@
 Keep this current. A new session should be able to pick up from this file alone.
 
 ## Current milestone
-M10 — Charts is done (2026-12-20), seen on screen in light and dark mode beside Excel; waiting for the owner. The next one is
-M11 (polish).
+M11 — Polish is done (2026-12-20), seen on screen in light and dark mode and at 100, 125, 150 and 200%. It was the last
+milestone in the roadmap; waiting for the owner to choose what comes next.
 
 ## M11 — Polish (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. The owner's workbooks folder has no
@@ -25,6 +25,11 @@ M11 (polish).
 - **Found by testing, and fixed**: an installer or Windows shutting down closed the app without asking, and unsaved changes were
   gone (the AutoRecover copy too, as the exit counted as clean). Now Windows is held while the app asks; where nobody can
   be asked a copy is kept and offered at the next start; and our installer refuses to run while the app is open.
+- **Seen on screen** (Claude): the open window follows Windows from dark to light and back, charts and the print page too;
+  it stays sharp when the display scale changes while it is open (100, 125, 150, 200%). This computer has one screen, so
+  moving between two screens with different scales was not tried.
+- **Also fixed**: a wheel notch scrolled nine rows since M1 (Excel: three, or what Windows is set to), and Ctrl+wheel zoomed
+  45% at first; the cell editor writes in the cell's own font and size.
 - **Fixed on the way**: print titles of rows and columns (a name listing two areas) were cut at the first comma on
   opening and saving.
 
@@ -484,6 +489,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   F9 on a part of a formula. Their features don't exist yet: Ctrl+E, Ctrl+T, Ctrl+K, Shift+F2, F7, Ctrl+Q.
 - (M11) The installer isn't signed, so Windows SmartScreen warns on other computers. No automatic updates yet: NSH has an updater
   (`nsh-updater`), see "Open questions".
+- (M11) The cell editor doesn't show bold, italic or the cell's vertical alignment while typing.
+- (M11) Moving the window between screens with different scales: untried (one screen here).
 - (M11) A half-typed entry (still in the editor) isn't in the copy kept when Windows ends the app.
 - (M9) No rotating with the mouse (turned pictures show and keep their angle), no crop tool, no Picture Format tab, no Alt
   text window, no renaming in the name box, no Tab key to the next picture, and no "Place in Cell".
@@ -494,8 +501,6 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M10) No Change Chart Type, Switch Row/Column, Quick Layout, chart styles, colors or formatting windows, no chart sheets (F11).
 - (M10) The chart window's cells are typed, not picked with the mouse; typed-in values ({1,2,3}) are kept but can't be entered.
 - (M10) A chart goes to and comes from other programs, Excel too, as a picture.
-- (M10) In a very narrow app window (about 460 px) the wide windows (Edit Chart, Sort, Manage Rules) are cut off at the
-  sides; Enter and Escape still work. All our windows have fixed widths: for M11.
 - (M9) Formatting buttons still act on the cells while a picture is selected.
 - (M9) An inserted image stays in memory until the workbook is closed, also after it is deleted (Undo may need it).
 - (M9) The default digit width of a font outside the table (24 fonts, 11 sizes) is taken as Arial's.
@@ -928,7 +933,7 @@ Earlier answers (2026-12-19):
 3. Opening while a file is open: no answer, so the recommendation stands (replace it in the same window).
 
 The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The lines left unticked in
-`onscreen-checks.md` (light/dark, smoothness, wheel notch, touchpad, IME and non-ASCII typing, a few untried
+`onscreen-checks.md` (smoothness, touchpad, IME and non-ASCII typing, a few untried
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
@@ -941,8 +946,8 @@ corners) are the owner's when convenient.
 - `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. Wait for the owner after M10.
+1. Wait for the owner after M11. Suggested, most useful first: keep formatting of parts of a cell's text on saving; keep
+   PivotTables on saving; automatic updates (two decisions, "Open questions"); draw shapes and text boxes; Move or Copy Sheet.
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs); with a newer IronCalc, typed times and `SHEET`.
-4. M11 (polish) from `.agents/plans/roadmap.md`.

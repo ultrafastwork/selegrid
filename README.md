@@ -4,14 +4,14 @@ A fast, native spreadsheet editor for Windows 11, aiming at Excel-level features
 multiple sheets, and faithful `.xlsx` round-tripping. Written in Rust, with an [NSH (Native Shell)](https://nsh.dev)
 UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 
-> **Status: early development.** Milestones M0–M3 are built: a fast grid (a million rows at 60 fps), editing and
-> formulas with background recalculation, and opening and saving .xlsx and .csv (keeping the parts the engine
-> doesn't handle). No formatting yet. See [the roadmap](.agents/plans/roadmap.md) and
+> **Status: early development.** All milestones of the first roadmap (M0–M11) are built: a fast grid (a million rows at
+> 60 fps), formulas, .xlsx and .csv files, formatting, sheets, sorting and filtering, pictures, charts, zoom, printing
+> and PDF export, and an installer. See [the roadmap](.agents/plans/roadmap.md) and
 > [current progress](.agents/plans/progress.md).
 
 ## Goals
 
-- **Speed first.** Under 500 ms to an editable sheet (currently about 240 ms to the first frame), smooth scrolling through
+- **Speed first.** Under 500 ms to an editable sheet (currently about 190 ms to the first frame), smooth scrolling through
   a million rows, recalculation off the UI thread.
 - **Excel habits.** Excel's shortcuts, fill series, paste rules and error values.
 - **No silent data loss.** Opening and saving never drops content without warning first.
@@ -28,6 +28,7 @@ UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 ```powershell
 cargo run -p fs-app                      # dev build; $env:RUST_LOG='info' for logs
 cargo build --profile dev-release        # optimized build for performance checks
+./scripts/build-installer.ps1            # installer (needs Inno Setup)
 ./scripts/check.ps1                      # fmt, clippy -D warnings, tests (run before every commit)
 ```
 
