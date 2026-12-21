@@ -365,6 +365,11 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   two-toned, so we draw the items (`menu_paint.rs`): `MFT_OWNERDRAW` at `WM_INITMENUPOPUP`, then `WM_MEASUREITEM` and `WM_DRAWITEM`.
   NSH sets an item's bitmap (our color swatches) after the menu opened: we take it over at `WM_ENTERIDLE` and clear it, as an item
   with a bitmap keeps Windows' size. The edge is redrawn there too.
+- **A menu that fades in gets no `WM_NCPAINT` or `WM_PAINT`** (seen 2026-12-21): Windows sends it `WM_PRINT` once (frame,
+  then `WM_PRINTCLIENT`), fades that picture in and keeps showing it, so the frame `WM_ENTERIDLE` draws during the fade is
+  lost and Windows' bright edge stayed until the next idle after it (a mouse move; a screenshot key hid it too, so pictures
+  never caught it). A thread `WH_CBT` hook subclasses each `#32768` window as it is made and draws our edge after its
+  `WM_PRINT` (and `WM_NCPAINT`). To check without eyes: `PrintWindow` on the open menu's window and read its edge pixels.
 - **A menu opened while our window isn't in front gets none of these messages**: it shows in Windows' colors with our letter
   marks as small signs (M11 did the same). Clicks and keys always bring the window to the front first, so only a program driving
   the app from behind sees it.

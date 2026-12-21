@@ -97,6 +97,7 @@ pub fn listen() -> bool {
         return false;
     };
     let works = subclass(window);
+    menu_paint::watch();
     LISTENING.store(works, Ordering::Relaxed);
     works
 }

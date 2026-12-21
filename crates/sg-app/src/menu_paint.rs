@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use nsh_platform_windows::windows::Win32::Foundation::{
     COLORREF, HWND, LPARAM, RECT, SIZE, WPARAM,
@@ -39,8 +39,14 @@ use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
 };
 use nsh_platform_windows::windows::core::PWSTR;
 
+use nsh_platform_windows::windows::Win32::Foundation::LRESULT;
+use nsh_platform_windows::windows::Win32::System::Threading::GetCurrentThreadId;
+use nsh_platform_windows::windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
+};
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, MN_GETHMENU, SendMessageW,
+    CallNextHookEx, GetClassNameW, HCBT_CREATEWND, IsWindowVisible, MN_GETHMENU, PRF_NONCLIENT,
+    SendMessageW, SetWindowsHookExW, WH_CBT, WM_NCDESTROY, WM_NCPAINT, WM_PRINT,
 };
 
 use crate::colors::{self, Pair};
@@ -198,15 +204,32 @@ pub fn edge(wparam: WPARAM, lparam: LPARAM) {
 }
 
 fn frame_window(menu: HWND) {
-    // SAFETY: plain drawing calls on the window's own context, given back
-    // here; they fail for a window that is gone.
+    // SAFETY: a plain call; it fails for a window that is gone.
+    if unsafe { IsWindowVisible(menu) }.as_bool() {
+        frame_now(menu);
+    }
+}
+
+/// Draws the frame round a menu's window, shown or about to be.
+fn frame_now(menu: HWND) {
+    // SAFETY: plain calls on the window's own context, given back here;
+    // they fail for a window that is gone.
     unsafe {
-        let mut place = RECT::default();
-        if !IsWindowVisible(menu).as_bool() || GetWindowRect(menu, &mut place).is_err() {
-            return;
-        }
         let dc = GetWindowDC(Some(menu));
         if dc.is_invalid() {
+            return;
+        }
+        frame_on(menu, dc);
+        ReleaseDC(Some(menu), dc);
+    }
+}
+
+/// Draws the frame of `menu` on `dc`, which covers the whole window.
+fn frame_on(menu: HWND, dc: HDC) {
+    let mut place = RECT::default();
+    // SAFETY: plain calls; the context is the caller's, the brush ours.
+    unsafe {
+        if GetWindowRect(menu, &mut place).is_err() {
             return;
         }
         let around = RECT {
@@ -218,8 +241,79 @@ fn frame_window(menu: HWND) {
         let brush = CreateSolidBrush(color(colors::HEADER_LINE));
         FrameRect(dc, &around, brush);
         let _ = DeleteObject(brush.into());
-        ReleaseDC(Some(menu), dc);
     }
+}
+
+/// Our subclass's id on a menu's window.
+const MENU_SUBCLASS: usize = 0x5348;
+
+/// Watches this thread's new windows, so that each menu's window draws our
+/// frame whenever Windows draws its own. A menu that fades in gets no
+/// `WM_NCPAINT` and no `WM_PAINT`: Windows asks it once for a picture of
+/// itself (`WM_PRINT`, frame included), fades that in and keeps showing it.
+/// The frame `edge` draws during the fade is lost, so without this the
+/// bright frame stays until the next `WM_ENTERIDLE` after the fade, often a
+/// second or two later (a mouse move). Run it on the window's thread, once.
+pub fn watch() {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: a hook on this thread only, for the life of the app; its
+    // procedure hands every call on.
+    let hooked = unsafe { SetWindowsHookExW(WH_CBT, Some(new_window), None, GetCurrentThreadId()) };
+    if let Err(err) = hooked {
+        log::warn!("could not watch for menus; their frames show late: {err}");
+    }
+}
+
+/// Whether `window` is a popup menu's (class `#32768`).
+fn is_menu(window: HWND) -> bool {
+    let mut name = [0u16; 16];
+    // SAFETY: a plain call with a buffer whose size is passed along.
+    let length = unsafe { GetClassNameW(window, &mut name) };
+    let length = usize::try_from(length).unwrap_or(0).min(name.len());
+    String::from_utf16_lossy(&name[..length]) == "#32768"
+}
+
+unsafe extern "system" fn new_window(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HCBT_CREATEWND as i32 && LOOK.load(Ordering::Relaxed) != 0 {
+        let window = HWND(wparam.0 as *mut _);
+        if is_menu(window) {
+            // SAFETY: a window of this thread, just made; `menu_proc`
+            // removes itself when it goes.
+            let _ = unsafe { SetWindowSubclass(window, Some(menu_proc), MENU_SUBCLASS, 0) };
+        }
+    }
+    // SAFETY: the arguments the hook was called with.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn menu_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        // SAFETY: removes the subclass `new_window` installed; a failure
+        // means it is gone already.
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(menu_proc), id) };
+    }
+    // SAFETY: the default handling of a subclassed window, with the
+    // arguments Windows passed.
+    let answer = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if LOOK.load(Ordering::Relaxed) != 0 {
+        if msg == WM_NCPAINT {
+            frame_now(hwnd);
+        } else if msg == WM_PRINT && lparam.0 & PRF_NONCLIENT as isize != 0 {
+            // A picture of the window, as for its fade as it opens.
+            frame_on(hwnd, HDC(wparam.0 as *mut _));
+        }
+    }
+    answer
 }
 
 /// Paints what lies around the items of `menu`.
