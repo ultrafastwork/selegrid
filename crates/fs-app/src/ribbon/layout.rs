@@ -9,70 +9,19 @@ use crate::ribbon::spec::{Control, Group, Kind};
 /// A button's side, and the width its ▾ adds.
 pub const BUTTON: f32 = 24.0;
 pub const ARROW: f32 = 11.0;
-/// One spacing scale, on a 4 px grid: buttons 2 apart, 8 inside a
-/// group's edge, 16 between groups. Space between groups is always more
-/// than space inside them, so the eye sees where one ends.
+/// One spacing scale, on a 4 px grid: buttons 2 apart, 8 from a group's
+/// edge, so 16 between two groups' buttons. Space between groups is
+/// always more than space inside them, so the eye sees where one ends.
+/// Groups meet edge to edge, and a thin line, as Excel's, marks where.
 pub const BUTTON_GAP: f32 = 2.0;
-/// From a group's edge to its first and last button.
+/// From a group's edge (its line) to its first and last button.
 pub const GROUP_PAD: f32 = 8.0;
-/// Between one group's box and the next one's (frames and panels).
-pub const GROUP_GAP: f32 = 16.0;
 /// A folded group's button.
 const FOLDED: f32 = BUTTON + ARROW;
 /// Space before the first group and after the last.
 pub const EDGE: f32 = 4.0;
-/// A group's name keeps this much from its box's sides.
+/// A group's name keeps this much from its sides.
 const NAME_PAD: f32 = 4.0;
-
-/// How the ribbon marks its groups. `FS_RIBBON_STYLE` picks one (`frame`,
-/// `line` or `panel`), so the owner can compare them in the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Style {
-    /// A thin rounded frame around each group.
-    #[default]
-    Frame,
-    /// A thin vertical line between groups, as Excel's.
-    Line,
-    /// A soft panel behind each group.
-    Panel,
-}
-
-impl Style {
-    pub const ALL: [Style; 3] = [Style::Frame, Style::Line, Style::Panel];
-
-    /// The style `FS_RIBBON_STYLE` asks for, read once; anything else is
-    /// the frame.
-    pub fn current() -> Style {
-        static STYLE: std::sync::OnceLock<Style> = std::sync::OnceLock::new();
-        *STYLE.get_or_init(|| {
-            let wanted = std::env::var("FS_RIBBON_STYLE").unwrap_or_default();
-            Style::parse(&wanted).unwrap_or_else(|| {
-                if !wanted.is_empty() {
-                    log::warn!("FS_RIBBON_STYLE={wanted:?} is not frame, line or panel");
-                }
-                Style::Frame
-            })
-        })
-    }
-
-    pub fn parse(name: &str) -> Option<Style> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "frame" => Some(Style::Frame),
-            "line" => Some(Style::Line),
-            "panel" => Some(Style::Panel),
-            _ => None,
-        }
-    }
-
-    /// Between two groups' boxes: lines sit where two boxes meet, so the
-    /// line has a group's padding on both sides.
-    pub fn gap(self) -> f32 {
-        match self {
-            Style::Line => 0.0,
-            Style::Frame | Style::Panel => GROUP_GAP,
-        }
-    }
-}
 
 /// The width of `text` in the ribbon's 12 px font, near enough to lay it
 /// out (a test keeps it honest by letters, the labels are ours).
@@ -174,9 +123,9 @@ fn shows(reduced: &Reduced, group: usize, control: &Control) -> bool {
 
 /// Places the groups as far as they are `reduced`; the second result is
 /// the width they take.
-fn place(groups: &[Group], reduced: &Reduced, style: Style) -> (Layout, f32) {
+fn place(groups: &[Group], reduced: &Reduced) -> (Layout, f32) {
     let mut layout = Layout::default();
-    // Where the next group's box starts.
+    // Where the next group starts.
     let mut x = EDGE;
     for (g, group) in groups.iter().enumerate() {
         if reduced.gone[g] {
@@ -225,7 +174,7 @@ fn place(groups: &[Group], reduced: &Reduced, style: Style) -> (Layout, f32) {
             width,
             folded: reduced.folded[g],
         });
-        x = start + width + style.gap();
+        x = start + width;
     }
     // The last group's right edge.
     let mut end = layout.groups.last().map_or(EDGE, |g| g.x + g.width);
@@ -233,7 +182,7 @@ fn place(groups: &[Group], reduced: &Reduced, style: Style) -> (Layout, f32) {
         let at = if layout.groups.is_empty() {
             EDGE
         } else {
-            end + style.gap() + GROUP_PAD
+            end + GROUP_PAD
         };
         layout.overflow_x = Some(at);
         end = at + BUTTON;
@@ -241,14 +190,8 @@ fn place(groups: &[Group], reduced: &Reduced, style: Style) -> (Layout, f32) {
     (layout, end + EDGE)
 }
 
-/// The tab's `groups` in a window `width` points wide, in the style
-/// `FS_RIBBON_STYLE` picks.
+/// The tab's `groups` in a window `width` points wide.
 pub fn lay_out(groups: &[Group], width: f32) -> Layout {
-    lay_out_in(groups, width, Style::current())
-}
-
-/// The tab's `groups` in a window `width` points wide, in `style`.
-pub fn lay_out_in(groups: &[Group], width: f32, style: Style) -> Layout {
     let n = groups.len();
     let mut reduced = Reduced {
         labels: vec![true; n],
@@ -256,7 +199,7 @@ pub fn lay_out_in(groups: &[Group], width: f32, style: Style) -> Layout {
         gone: vec![false; n],
         rare_hidden: false,
     };
-    let (mut layout, mut needs) = place(groups, &reduced, style);
+    let (mut layout, mut needs) = place(groups, &reduced);
     for step in steps(groups) {
         if needs <= width {
             break;
@@ -267,7 +210,7 @@ pub fn lay_out_in(groups: &[Group], width: f32, style: Style) -> Layout {
             Step::HideRare => reduced.rare_hidden = true,
             Step::Remove(g) => reduced.gone[g] = true,
         }
-        (layout, needs) = place(groups, &reduced, style);
+        (layout, needs) = place(groups, &reduced);
     }
     layout
 }
@@ -302,7 +245,7 @@ mod tests {
     use crate::ribbon::spec::TabId;
 
     fn home(width: f32) -> Layout {
-        lay_out_in(TabId::Home.groups(), width, Style::Frame)
+        lay_out(TabId::Home.groups(), width)
     }
 
     fn folded(layout: &Layout) -> Vec<&'static str> {
@@ -327,15 +270,10 @@ mod tests {
     fn never_wider_than_the_window_and_nothing_is_lost() {
         for (tab, name, _) in TabId::every() {
             let groups = tab.groups();
-            for (style, width) in Style::ALL
-                .into_iter()
-                .flat_map(|s| (120..2600).step_by(7).map(move |w| (s, w as f32)))
-            {
-                let layout = lay_out_in(groups, width, style);
-                assert!(
-                    ends(&layout) + EDGE <= width,
-                    "{name} at {width} in {style:?}"
-                );
+            for width in (120..2600).step_by(7) {
+                let width = width as f32;
+                let layout = lay_out(groups, width);
+                assert!(ends(&layout) + EDGE <= width, "{name} at {width}");
                 for (g, group) in groups.iter().enumerate() {
                     for c in 0..group.controls.len() {
                         assert!(layout.place_of(g, c).is_some(), "{name} at {width}: {c}");
@@ -352,40 +290,33 @@ mod tests {
     #[test]
     fn one_spacing_scale_and_more_space_between_groups_than_inside() {
         for (tab, name, _) in TabId::every() {
-            for style in Style::ALL {
-                let layout = lay_out_in(tab.groups(), 2600.0, style);
-                for pair in layout.slots.windows(2) {
-                    let space = pair[1].x - (pair[0].x + pair[0].width);
-                    if pair[0].group == pair[1].group {
-                        assert!((space - BUTTON_GAP).abs() < 0.01, "{name} {style:?}");
-                    } else {
-                        assert!(space >= 2.0 * GROUP_PAD - 0.01, "{name} {style:?}");
-                    }
-                }
-                for g in &layout.groups {
-                    let inside: Vec<&Slot> =
-                        layout.slots.iter().filter(|s| s.group == g.group).collect();
-                    if let Some(first) = inside.first() {
-                        assert!((first.x - g.x - GROUP_PAD).abs() < 0.01, "{name} {style:?}");
-                    }
-                    if let Some(last) = inside.last() {
-                        assert!(g.x + g.width - (last.x + last.width) >= GROUP_PAD - 0.01);
-                    }
-                }
-                for pair in layout.groups.windows(2) {
-                    let space = pair[1].x - (pair[0].x + pair[0].width);
-                    assert!((space - style.gap()).abs() < 0.01, "{name} {style:?}");
+            let layout = lay_out(tab.groups(), 2600.0);
+            for pair in layout.slots.windows(2) {
+                let space = pair[1].x - (pair[0].x + pair[0].width);
+                if pair[0].group == pair[1].group {
+                    assert!((space - BUTTON_GAP).abs() < 0.01, "{name}");
+                } else {
+                    assert!(space >= 2.0 * GROUP_PAD - 0.01, "{name}");
                 }
             }
+            for g in &layout.groups {
+                let inside: Vec<&Slot> =
+                    layout.slots.iter().filter(|s| s.group == g.group).collect();
+                if let Some(first) = inside.first() {
+                    assert!((first.x - g.x - GROUP_PAD).abs() < 0.01, "{name}");
+                }
+                if let Some(last) = inside.last() {
+                    assert!(g.x + g.width - (last.x + last.width) >= GROUP_PAD - 0.01);
+                }
+            }
+            // Groups meet where their line is drawn.
+            for pair in layout.groups.windows(2) {
+                assert!(
+                    (pair[1].x - (pair[0].x + pair[0].width)).abs() < 0.01,
+                    "{name}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn the_style_comes_from_its_name() {
-        assert_eq!(Style::parse("line"), Some(Style::Line));
-        assert_eq!(Style::parse(" Panel "), Some(Style::Panel));
-        assert_eq!(Style::parse("FRAME"), Some(Style::Frame));
-        assert_eq!(Style::parse("boxes"), None);
     }
 
     #[test]
@@ -428,32 +359,24 @@ mod tests {
 
     #[test]
     fn the_default_window_keeps_clipboard_font_and_alignment_open() {
-        // With the 2/8/16 spacing the 1200 px window also folds Number
-        // (it needs 1376 px in frames, 1264 in lines to stay open): the
-        // owner is weighing that against the airier look.
-        for style in Style::ALL {
-            let layout = lay_out_in(TabId::Home.groups(), 1184.0, style);
-            let folded = folded(&layout);
-            assert!(
-                folded.len() <= 3
-                    && !folded
-                        .iter()
-                        .any(|g| ["Clipboard", "Font", "Alignment"].contains(g)),
-                "{style:?}: {folded:?} and {} behind ⋯",
-                layout.overflow.len()
-            );
-        }
+        // With the 2/8/16 spacing the 1200 px window also folds Number (it
+        // stays open from 1264 px): the owner took that for the airier look.
+        let layout = home(1184.0);
+        let folded = folded(&layout);
+        assert!(
+            folded.len() <= 3
+                && !folded
+                    .iter()
+                    .any(|g| ["Clipboard", "Font", "Alignment"].contains(g)),
+            "{folded:?} and {} behind ⋯",
+            layout.overflow.len()
+        );
     }
 
     #[test]
     fn wide_windows_fold_nothing() {
-        // A maximized 1920 px window shows the whole Home tab in any style.
-        for style in Style::ALL {
-            let layout = lay_out_in(TabId::Home.groups(), 1904.0, style);
-            assert!(
-                folded(&layout).is_empty() && layout.overflow.is_empty(),
-                "{style:?}"
-            );
-        }
+        // A maximized 1920 px window shows the whole Home tab.
+        let layout = home(1904.0);
+        assert!(folded(&layout).is_empty() && layout.overflow.is_empty());
     }
 }

@@ -9,9 +9,7 @@ use nsh_core::prelude::*;
 use crate::colors;
 use crate::ribbon::icons::{self, Icon};
 use crate::ribbon::keys::Level;
-use crate::ribbon::layout::{
-    ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, Slot, Style, control_width,
-};
+use crate::ribbon::layout::{ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, Slot, control_width};
 use crate::ribbon::spec::{
     Cmd, Control, FILE_KEYS, Kind, Menu, OVERFLOW_KEYS, Prompt, QUICK, TabId,
 };
@@ -21,14 +19,14 @@ use crate::ribbon::{Flyout, Ribbon};
 pub const TITLE_HEIGHT: f32 = 34.0;
 /// The tab names.
 const TABS_HEIGHT: f32 = 30.0;
-/// Above the buttons, with the frame's line in it.
+/// Above the buttons.
 const ROW_TOP: f32 = 3.0;
 /// The row of buttons, with the space above and under it.
 const ROW_HEIGHT: f32 = ROW_TOP + BUTTON + 1.0;
-/// The group names under it, and the frame's line under them.
+/// The group names under it.
 const NAMES_HEIGHT: f32 = 15.0;
-/// Between the groups' frames and the ribbon's lower edge.
-const FRAME_GAP: f32 = 4.0;
+/// Under the group names, before the ribbon's lower edge.
+const NAMES_GAP: f32 = 4.0;
 /// Where the row of buttons ends in the window: menus open here.
 pub const ROW_BOTTOM: f32 = TITLE_HEIGHT + TABS_HEIGHT + ROW_HEIGHT;
 
@@ -455,7 +453,7 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
     )
 }
 
-/// A thin vertical line at `x`, between two groups (the line style).
+/// A thin vertical line at `x`, where two groups meet, as Excel's.
 fn group_line(x: f32) -> View {
     view()
         .absolute()
@@ -466,58 +464,35 @@ fn group_line(x: f32) -> View {
         .bg(move || theme().border)
 }
 
-/// A group's frame or panel, with its name under the buttons.
-fn group_frame(slot: GroupSlot, name: &'static str, style: Style) -> View {
-    let mark = view()
-        .absolute()
-        .left(px(0.0))
-        .right(px(0.0))
-        .top(px(1.0))
-        .bottom(px(0.0))
-        .rounded(px(6.0));
-    let mark = match style {
-        Style::Frame => Some(mark.border(px(1.0)).border_color(move || theme().border)),
-        Style::Panel => Some(mark.bg(AdaptiveColor::from(colors::PANEL))),
-        Style::Line => None,
-    };
-    let mut frame = view()
+/// A group's name, under its buttons.
+fn group_name(slot: GroupSlot, name: &'static str) -> View {
+    view()
         .absolute()
         .left(px(slot.x))
-        .top(px(0.0))
+        .top(px(ROW_HEIGHT))
         .w(px(slot.width))
-        .h(px(ROW_HEIGHT + NAMES_HEIGHT))
-        .flex_col()
-        .pt(px(ROW_HEIGHT));
-    if let Some(mark) = mark {
-        frame = frame.child(mark);
-    }
-    frame.child(
-        view()
-            .flex_row()
-            .h(px(NAMES_HEIGHT))
-            .justify_center()
-            .child(
-                text(name)
-                    .text_size(px(10.0))
-                    .whitespace_nowrap()
-                    .text_color(move || theme().muted_foreground),
-            ),
-    )
+        .h(px(NAMES_HEIGHT))
+        .flex_row()
+        .justify_center()
+        .child(
+            text(name)
+                .text_size(px(10.0))
+                .whitespace_nowrap()
+                .text_color(move || theme().muted_foreground),
+        )
 }
-
 /// The active tab's groups.
 fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
     let level = Level::Tab(tab);
     let specs = tab.groups();
     let top = px(ROW_TOP);
-    let style = Style::current();
     let mut out: Vec<AnyElement> = Vec::new();
     for (i, &slot) in layout.groups.iter().enumerate() {
         let group = &specs[slot.group];
-        if style == Style::Line && i > 0 {
+        if i > 0 {
             out.push(group_line(slot.x).into_element());
         }
-        out.push(group_frame(slot, group.name, style).into_element());
+        out.push(group_name(slot, group.name).into_element());
         if slot.folded {
             let g = slot.group;
             out.push(
@@ -561,7 +536,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
         );
     }
     if let Some(x) = layout.overflow_x {
-        if style == Style::Line && !layout.groups.is_empty() {
+        if !layout.groups.is_empty() {
             out.push(group_line(x - GROUP_PAD).into_element());
         }
         out.push(
@@ -589,7 +564,7 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
 fn body(ribbon: Ribbon) -> View {
     view()
         .relative()
-        .h(px(ROW_HEIGHT + NAMES_HEIGHT + FRAME_GAP + 1.0))
+        .h(px(ROW_HEIGHT + NAMES_HEIGHT + NAMES_GAP + 1.0))
         .bg(AdaptiveColor::from(colors::CHROME))
         .border_b(px(1.0))
         .border_color(move || theme().border)

@@ -402,6 +402,5 @@ and pressed by a script or the computer-use tool.
       list, deleting a sheet; arrows, Tab, Enter and Escape in message boxes, with the button that has the keyboard marked.
 - [x] Windows switched to light and back while open: the window and its menus follow.
 - [ ] The look itself: whether the greens, the groups' frames and the icons please. (Owner: a matter of taste.)
-- [ ] The ribbon's group style: start the app with `$env:FS_RIBBON_STYLE` set to `frame`, `line` and `panel` in turn, in dark
-  and light, maximized and at the default size; keep one. Buttons are 2 px apart, groups 16.
+- [x] The ribbon's group style: the owner kept Excel's line (frames and panels were the other two).
 - [x] The hint under a resting pointer, in dark mode (light: the same tokens, tested for contrast).

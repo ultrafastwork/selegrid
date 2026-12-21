@@ -11,14 +11,12 @@ M13 (Nothing lost on saving) is next and hasn't started.
 - **Icons**: Microsoft's Fluent UI System Icons (20 px regular) in the ribbon, windows, File page, strips, formula bar and Quick
   Access Toolbar; only those in use are in the repository, with their license, which the installer ships too. Four are ours, in
   the same style (`icons/own`): Top, Middle and Bottom Align, and Headings.
-- **Ribbon groups** have a thin rounded frame, with 4 px free under it (2026-12-21, the owner's choice; they were soft panels at
-  first, which touched the ribbon's lower edge); the ribbon is as tall as before.
-- **Ribbon spacing** (2026-12-21, owner agreed): one scale on a 4 px grid, 2 px between buttons, 8 inside a group's edge,
-  16 between groups, so space between groups is always more than inside them (it was 0, ~4 and 4). Being compared:
-  `FS_RIBBON_STYLE` = `frame` (default), `line` (Excel's vertical line, the 8 px padding on each side) or `panel` (the soft
-  panels again, now clear of the lower edge). The owner keeps one; then the setting goes. **Trade-off**: Home is wider. In the
-  default 1200 px window Number folds too, besides Cells and Editing (it stays open from 1376 px with frames or panels, 1264
-  with lines; a maximized 1920 px window shows everything in any style).
+- **Ribbon groups** are marked by a thin vertical line where two meet, as Excel's (2026-12-21, the owner's choice after
+  comparing it in the app with frames and soft panels), 4 px free under the names; the ribbon is as tall as before.
+- **Ribbon spacing** (2026-12-21, owner agreed): one scale on a 4 px grid, 2 px between buttons, 8 from a group's line, so
+  16 between two groups' buttons: more between groups than inside them (it was 0, ~4 and 4). **Trade-off**: Home is wider.
+  In the default 1200 px window Number folds too, besides Cells and Editing (it stays open from 1264 px; a maximized 1920 px
+  window shows everything).
 - **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
 - **Message boxes and menus** are drawn by us now, as NSH and Windows gave them colors of their own.
 - **Files and paper are untouched**: 25 PDFs of the owner's copies and the chart files are byte for byte the same as before.
@@ -968,8 +966,8 @@ The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The l
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
-- (M12, 2026-12-21) **Ribbon spacing scale** 2 / 8 / 16 px (buttons / inside a group / between groups), and three group
-  styles behind `FS_RIBBON_STYLE` until the owner picks one. Costs width: Number folds in the default window.
+- (M12, 2026-12-21) **Ribbon groups get a vertical line between them**, as Excel's, instead of frames or panels, with one
+  spacing scale: 2 px between buttons, 8 from a group's line. Costs width: Number folds in the default 1200 px window.
 - (M12, 2026-12-21) **Ribbon groups get a border instead of a background**, and a gap under them. Replaces the soft panels below.
 - (After M11, 2026-12-20) **New look**: Fluent icons instead of our own drawings, soft panels for the ribbon's groups instead of
   lines or outlined boxes, and Supabase's colors (not its layout, name, logo or fonts) in dark and light mode.
