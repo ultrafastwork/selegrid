@@ -555,6 +555,12 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   applies to it (checked with NSH's own `delta::base`/`apply`). Not yet seen: a patch downloaded by the app from a real
   release (the next one).
 - Not yet seen: an update put in on quitting (rather than by Restart Now), and a check failing for want of a network.
+- (2026-12-21, owner's ask) **Help tab** (key tip Y2, as Excel's) with What's New and Check for Updates (whose outcome
+  shows in a box; a copy that wasn't installed says it doesn't update and offers the releases page). **What's new after
+  an update**: the update's notes are kept when it downloads (`update-notes.md` in the app's data folder), and the first
+  run of a newer version (`last_run` in `updates.txt`) shows "Selegrid is updated to X" with them, or points to the
+  release page when none were kept. What's New shows them again, else opens the release page. A copy updated from 0.2.0
+  (which kept no notes) gets the release page.
 
 ## Known gaps
 - (M12) A menu opened while our window isn't in front shows in Windows' own colors, with small signs before its letters; only a

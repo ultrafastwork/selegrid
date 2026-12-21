@@ -17,6 +17,10 @@
 //! and the title bar shows a button for it ("Update available", "Restart to
 //! update"), as VS Code does. The HTTP is ours too ([`fetch`]), so a check
 //! that finds nothing can tell "up to date" from "couldn't check".
+//!
+//! The update's notes are kept when it downloads; the first run of the new
+//! version shows them ("Selegrid is updated to …"), and Help > What's New
+//! shows them again (else the release's page).
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -28,7 +32,7 @@ use nsh_core::runtime::{
     UpdatePrompt, UpdatePromptOptions, UpdaterSink, prompt_for_update, set_update_presenter,
     set_updater_transport,
 };
-use sg_io::updates::UpdateSettings;
+use sg_io::updates::{KeptNotes, UpdateSettings, plain_notes};
 
 use crate::files::Files;
 use crate::grid::Grid;
@@ -59,6 +63,41 @@ pub fn update_assets() -> Option<PathBuf> {
 /// The update settings' file.
 fn settings_file() -> Option<PathBuf> {
     sg_io::app_data_dir().map(|dir| dir.join("updates.txt"))
+}
+
+/// The notes of the update downloaded, for the version they're about.
+fn notes_file() -> Option<PathBuf> {
+    sg_io::app_data_dir().map(|dir| dir.join("update-notes.md"))
+}
+
+/// The releases' page.
+const RELEASES: &str = "https://github.com/ultrafastwork/selegrid/releases";
+
+/// The page of `version`'s release.
+fn release_page(version: &str) -> String {
+    format!("{RELEASES}/tag/v{version}")
+}
+
+/// Keeps `version`'s notes for when it runs (none: what an older update
+/// kept goes).
+fn keep_notes(version: &str, notes: Option<&str>) {
+    let Some(file) = notes_file() else {
+        return;
+    };
+    let kept = KeptNotes {
+        version: version.to_owned(),
+        notes: notes.unwrap_or_default().to_owned(),
+    };
+    if let Err(err) = kept.save(&file) {
+        log::warn!("could not keep the notes of {version}: {err}");
+    }
+}
+
+/// The notes kept for the version that runs, as plain text.
+fn notes_for_this_version() -> Option<String> {
+    let kept = KeptNotes::load(&notes_file()?)?;
+    let notes = plain_notes(&kept.notes);
+    (kept.version == VERSION && !notes.is_empty()).then_some(notes)
 }
 
 fn now() -> u64 {
@@ -261,12 +300,16 @@ pub struct Updates {
     prompt: Stored<Option<UpdatePrompt>>,
     /// The check running was asked for (not a background one).
     asked: Stored<bool>,
+    /// It was asked for from Help: what it finds shows in a box.
+    tell: Stored<bool>,
     /// NSH found something during the check running.
     found_one: Stored<bool>,
     /// The running tasks, each in its own place: one may start another.
     check_task: Stored<Option<Spawned<()>>>,
     ask_task: Stored<Option<Spawned<()>>>,
     download_task: Stored<Option<Spawned<()>>>,
+    /// A box that only tells (what's new, a check's outcome).
+    news_task: Stored<Option<Spawned<()>>>,
     timer: Stored<Option<Spawned<()>>>,
 }
 
@@ -283,10 +326,12 @@ impl Updates {
             note: signal(None),
             prompt: stored(None),
             asked: stored(false),
+            tell: stored(false),
             found_one: stored(false),
             check_task: stored(None),
             ask_task: stored(None),
             download_task: stored(None),
+            news_task: stored(None),
             timer: stored(None),
         }
     }
@@ -320,12 +365,18 @@ impl Updates {
             return;
         }
         show_version_in_apps_list();
+        let updated = self.settings().updated(VERSION);
+        self.change_settings(|s| s.last_run = Some(VERSION.to_owned()));
+        if updated {
+            log::info!("updates: updated to {VERSION}");
+            self.whats_new(true);
+        }
         let timer = self.grid.spawn_task(async move {
             timer(FIRST_CHECK_AFTER).await;
             loop {
                 let idle = self.phase.get_untracked() == Phase::Idle;
                 if idle && self.settings().check_due(now()) {
-                    self.check(false).await;
+                    self.check(false, false).await;
                 }
                 timer(LOOK_EVERY).await;
             }
@@ -344,13 +395,86 @@ impl Updates {
         ) {
             return;
         }
-        let task = self.grid.spawn_task(async move { self.check(true).await });
+        let task = self
+            .grid
+            .spawn_task(async move { self.check(true, false).await });
         self.check_task.replace(Some(task));
     }
 
+    /// Help > Check for Updates: as File > Account's, but what it finds
+    /// shows in a box, since nothing else on the Help tab would show it.
+    pub fn check_and_tell(self) {
+        if !self.can_update() {
+            let task = self.grid.spawn_task(async move {
+                let answer = message("This copy doesn't update itself")
+                    .text(format!(
+                        "Only an installed copy of {APP} updates itself. You have {VERSION}; newer versions are on the releases page."
+                    ))
+                    .cancel("ok", "OK")
+                    .action("page", "Open Releases Page")
+                    .show(self.grid)
+                    .await;
+                if answer == Some("page") {
+                    open_url(RELEASES).await;
+                }
+            });
+            self.news_task.replace(Some(task));
+            return;
+        }
+        match self.phase.get_untracked() {
+            // Already found: ask about it as the title bar's button does.
+            Phase::Available(_) | Phase::Ready(_) => self.pressed(),
+            // The title bar shows how it goes.
+            Phase::Checking | Phase::Downloading(..) => {}
+            Phase::Idle => {
+                let task = self
+                    .grid
+                    .spawn_task(async move { self.check(true, true).await });
+                self.check_task.replace(Some(task));
+            }
+        }
+    }
+
+    /// What's new in the version that runs: its notes, kept when it was
+    /// downloaded, else its release page. `after_update`: the first run
+    /// after an update put it in, which says so.
+    pub fn whats_new(self, after_update: bool) {
+        let notes = notes_for_this_version();
+        if notes.is_none() && !after_update {
+            let task = self.grid.spawn_task(async move {
+                open_url(release_page(VERSION)).await;
+            });
+            self.news_task.replace(Some(task));
+            return;
+        }
+        let title = if after_update {
+            format!("{APP} is updated to {VERSION}")
+        } else {
+            format!("What's new in {APP} {VERSION}")
+        };
+        let text = match notes {
+            Some(notes) if after_update => format!("What's new:\n\n{notes}"),
+            Some(notes) => notes,
+            None => "What's new in this version is on its release page.".to_owned(),
+        };
+        let task = self.grid.spawn_task(async move {
+            let answer = message(title)
+                .text(text)
+                .action("page", "View Release Page")
+                .action("ok", "OK")
+                .show(self.grid)
+                .await;
+            if answer == Some("page") {
+                open_url(release_page(VERSION)).await;
+            }
+        });
+        self.news_task.replace(Some(task));
+    }
+
     /// Looks for a newer version. NSH hands what it finds to [`found`].
-    async fn check(self, asked: bool) {
+    async fn check(self, asked: bool, tell: bool) {
         self.asked.replace(asked);
+        self.tell.replace(tell);
         self.found_one.replace(false);
         if asked {
             self.note.set(None);
@@ -375,11 +499,36 @@ impl Updates {
         }
         if asked {
             self.phase.set(Phase::Idle);
-            self.note.set(Some(match why {
-                None => format!("You're up to date: {VERSION} is the newest version."),
-                Some(why) => format!("Couldn't check for updates: {why}"),
-            }));
+            let (title, text, note) = match why {
+                None => (
+                    "You're up to date",
+                    format!("{APP} {VERSION} is the newest version."),
+                    format!("You're up to date: {VERSION} is the newest version."),
+                ),
+                Some(why) => (
+                    "Couldn't check for updates",
+                    why.clone(),
+                    format!("Couldn't check for updates: {why}"),
+                ),
+            };
+            self.note.set(Some(note));
+            if tell {
+                self.tell_box(title.to_owned(), text);
+            }
         }
+    }
+
+    /// A box that only tells, in its own task: another check may start
+    /// while it shows.
+    fn tell_box(self, title: String, text: String) {
+        let task = self.grid.spawn_task(async move {
+            let _ = message(title)
+                .text(text)
+                .action("ok", "OK")
+                .show(self.grid)
+                .await;
+        });
+        self.news_task.replace(Some(task));
     }
 
     /// NSH found a newer version.
@@ -401,7 +550,10 @@ impl Updates {
         if automatic {
             self.download();
         } else {
-            self.phase.set(Phase::Available(version));
+            self.phase.set(Phase::Available(version.clone()));
+            if self.tell.with(|t| *t) {
+                self.offer(version);
+            }
         }
     }
 
@@ -433,6 +585,7 @@ impl Updates {
             }
         };
         let downloaded = prompt.download(progress);
+        let notes = prompt.notes.clone();
         let task = self.grid.spawn_task(async move {
             let result = match downloaded.await {
                 Ok(()) => prompt.install_on_quit().await,
@@ -441,6 +594,7 @@ impl Updates {
             match result {
                 Ok(()) => {
                     log::info!("updates: {version} goes in when the app quits");
+                    keep_notes(&version, notes.as_deref());
                     self.phase.set(Phase::Ready(version));
                 }
                 Err(why) => {

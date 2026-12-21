@@ -41,7 +41,7 @@ pub mod view;
 use file_page::FilePane;
 use keys::{KeyTips, Level, Step, Target};
 use layout::Layout;
-use spec::{Cmd, Does, Entry, FileCmd, Menu, MenuContext, Prompt, QUICK, TabId};
+use spec::{Cmd, Does, Entry, FileCmd, HelpCmd, Menu, MenuContext, Prompt, QUICK, TabId};
 
 /// A key that came before its key tips or menu took the keyboard is
 /// followed by its character: dropped if it comes this soon.
@@ -215,6 +215,13 @@ impl Ribbon {
             Cmd::File(file) => return self.run_file(file),
             Cmd::Prompt(prompt) => return self.ask(prompt),
             Cmd::Panel(panel) => return self.panel.set(Some(panel)),
+            Cmd::Help(help) => {
+                grid.refocus();
+                return match help {
+                    HelpCmd::WhatsNew => self.updates.whats_new(false),
+                    HelpCmd::CheckForUpdates => self.updates.check_and_tell(),
+                };
+            }
             Cmd::RenameSheet => {
                 let tab = grid.model.with(|m| {
                     m.tabs()

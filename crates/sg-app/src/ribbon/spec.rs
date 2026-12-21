@@ -168,6 +168,14 @@ pub enum Cmd {
     Panel(Panel),
     /// Renames the active sheet in its tab.
     RenameSheet,
+    Help(HelpCmd),
+}
+
+/// The Help tab's commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpCmd {
+    WhatsNew,
+    CheckForUpdates,
 }
 
 fn act(action: Action) -> Cmd {
@@ -1156,6 +1164,7 @@ pub enum TabId {
     Formulas,
     Data,
     View,
+    Help,
     /// Only while a chart is selected.
     Chart,
 }
@@ -1163,13 +1172,14 @@ pub enum TabId {
 impl TabId {
     /// The tabs that hold something, in Excel's order: name and key tip.
     /// Review (R) comes with its features.
-    pub const ALL: [(TabId, &'static str, &'static str); 6] = [
+    pub const ALL: [(TabId, &'static str, &'static str); 7] = [
         (TabId::Home, "Home", "H"),
         (TabId::Insert, "Insert", "N"),
         (TabId::PageLayout, "Page Layout", "P"),
         (TabId::Formulas, "Formulas", "M"),
         (TabId::Data, "Data", "A"),
         (TabId::View, "View", "W"),
+        (TabId::Help, "Help", "Y2"),
     ];
 
     /// The tab that comes with a selected chart.
@@ -1189,6 +1199,7 @@ impl TabId {
             TabId::Formulas => FORMULAS,
             TabId::Data => DATA,
             TabId::View => VIEW,
+            TabId::Help => HELP,
         }
     }
 }
@@ -2031,6 +2042,31 @@ static VIEW: &[Group] = &[
         ],
     },
 ];
+
+static HELP: &[Group] = &[Group {
+    name: "Help",
+    icon: Icon::WhatsNew,
+    keys: "ZH",
+    folds: 0,
+    controls: &[
+        Control::new(
+            "What's New",
+            "N",
+            Icon::WhatsNew,
+            Kind::Button(|| Cmd::Help(HelpCmd::WhatsNew)),
+        )
+        .labelled()
+        .hint("See what changed in this version."),
+        Control::new(
+            "Check for Updates",
+            "U",
+            Icon::Update,
+            Kind::Button(|| Cmd::Help(HelpCmd::CheckForUpdates)),
+        )
+        .labelled()
+        .hint("Look for a newer version of Selegrid now."),
+    ],
+}];
 
 #[cfg(test)]
 mod tests {
