@@ -15,8 +15,10 @@ M13 (Nothing lost on saving) is next and hasn't started.
   comparing it in the app with frames and soft panels), 4 px free under the names; the ribbon is as tall as before.
 - **Ribbon spacing** (2026-12-21, owner agreed): one scale on a 4 px grid, 2 px between buttons, 8 from a group's line, so
   16 between two groups' buttons: more between groups than inside them (it was 0, ~4 and 4). **Trade-off**: Home is wider.
-  In the default 1200 px window Number folds too, besides Cells and Editing (it stays open from 1264 px; a maximized 1920 px
-  window shows everything).
+  In the default 1200 px window Number folds too, besides Cells and Editing (it stays open from 1264 px). A maximized 1920 px
+  window folds nothing, but Cells and Editing show icons without labels (before, only Editing). Measured: every label of Home
+  needs 2212 px (2114 before); 6 px or 4 px beside the lines still needs 2184 or 2156, so tightening the scale wouldn't bring
+  Cells' labels back. Kept 2 / 8; their tooltips name them.
 - **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
 - **Message boxes and menus** are drawn by us now, as NSH and Windows gave them colors of their own.
 - **Files and paper are untouched**: 25 PDFs of the owner's copies and the chart files are byte for byte the same as before.

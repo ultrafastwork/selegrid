@@ -375,7 +375,8 @@ mod tests {
 
     #[test]
     fn wide_windows_fold_nothing() {
-        // A maximized 1920 px window shows the whole Home tab.
+        // A maximized 1920 px window folds nothing of Home (Cells and
+        // Editing show icons without labels: every label needs 2212 px).
         let layout = home(1904.0);
         assert!(folded(&layout).is_empty() && layout.overflow.is_empty());
     }
