@@ -1004,7 +1004,7 @@ corners) are the owner's when convenient.
   `=0.10.1`). Each milestone starts by checking for a newer release; steps in `nsh-notes.md` ("Version").
 - (Start of M1, recommended answers applied because the owner gave none.) Keep wrapping IronCalc's `Model`, not
   `UserModel`: our `Command`s own undo. Keep the app id `dev.selegrid.app`.
-- Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of
+- Repository: private, `github.com/ultrafastwork/selegrid`, remote `origin` over SSH. Push at the end of
   each milestone (part of the `milestone-checkpoint` skill).
 - `crates/sg-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
