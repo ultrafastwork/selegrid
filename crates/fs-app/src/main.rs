@@ -22,6 +22,9 @@ fn main() -> std::process::ExitCode {
         }
     };
     let fps = options.scroll_bench.is_some();
+    if options.window_size.is_some() {
+        fs_app::fix_window_size();
+    }
     let size = options.window_size.unwrap_or((1200, 800));
     match &options.scroll_bench {
         // The benchmark logs NSH's per-second frame report (`nsh::fps`) to
@@ -65,6 +68,10 @@ fn main() -> std::process::ExitCode {
             app_id: "dev.fastspreadsheet.app".to_owned(),
             size,
             fps,
+            // NSH's storage (the window's kept place) beside our own files:
+            // without it NSH uses `%APPDATA%\default`, shared by any app
+            // that leaves its id unset.
+            data_dir: fs_io::app_data_dir(),
             ..Default::default()
         },
     )

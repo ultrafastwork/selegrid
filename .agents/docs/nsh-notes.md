@@ -373,6 +373,11 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - **`.focus(..)`** styles an element whenever it has the keyboard, **`.focus_visible(..)`** only once a key put it there. NSH draws
   no focus mark of its own on a pressable view.
 - **`modal()` slides in**: a picture taken at once shows it halfway.
+- **Opening where the user left it**: `window().restore_bounds(true)` keeps the placement (mode and normal bounds) in NSH's
+  storage under `nsh.window:<id>` whenever the platform reports a change, not only on close, and fits it onto the displays at the
+  next open; a kept placement wins over `default_mode` / `default_position`, which only shape the first launch. **Without
+  `AppOptions::data_dir` that storage is `%APPDATA%\default\storage.json`** (the run_app Rust root has no id of its own), shared
+  with any app that also leaves it unset: set it (we use `%APPDATA%\FastSpreadsheet`).
 - **Checking without the mouse**: a script can press buttons through UI Automation (`InvokePattern`), post `WM_SYSCOMMAND` /
   `SC_KEYMENU` and `WM_KEYDOWN` for key tips, and take pictures with `PrintWindow`, also behind other windows. Menus need the window
   in front, so one window at a time. Popups (the filter's list) are windows of their own. The ribbon's tabs have no press action

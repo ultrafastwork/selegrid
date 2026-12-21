@@ -10,7 +10,9 @@ use std::time::Instant;
 
 use fs_calc::IronCalcEngine;
 use nsh_base::theme;
-use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
+use nsh_core::desktop::{
+    TitleBarOptions, TitleBarStyle, WindowAttributes, WindowMode, WindowPosition,
+};
 use nsh_core::element::desktop::{quit, window as app_window};
 use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
@@ -100,6 +102,16 @@ static CHART_IMAGES: OnceLock<PathBuf> = OnceLock::new();
 /// `folder`, then quit.
 pub fn write_chart_images(folder: PathBuf) {
     let _ = CHART_IMAGES.set(folder);
+}
+
+/// `--window-size` was given: the window opens at that size, not where
+/// the user left it, and its place isn't kept.
+static FIXED_SIZE: OnceLock<()> = OnceLock::new();
+
+/// Opens the window at the size `--window-size` gives, ignoring (and not
+/// changing) the place kept from the last run.
+pub fn fix_window_size() {
+    let _ = FIXED_SIZE.set(());
 }
 
 /// The file named on the command line (double-click in Explorer).
@@ -297,8 +309,18 @@ pub fn App() -> impl IntoElement {
     title_bar.style = TitleBarStyle::Hidden;
     title_bar.height = Some(px(ribbon::view::TITLE_HEIGHT));
     attributes.title_bar = Some(title_bar);
-    app_window()
-        .id("main")
+    // Opens where the user left it, maximized or not, as Excel does: NSH
+    // keeps the place in the app's storage and moves it onto a screen if
+    // that one is gone. The first time, maximized (un-maximized: 1200 x 800
+    // in the middle). Benchmarks and `--window-size` keep their size.
+    let restore = !benchmarking && FIXED_SIZE.get().is_none();
+    let mut window = app_window().id("main").restore_bounds(restore);
+    if restore {
+        window = window
+            .default_mode(WindowMode::Maximized)
+            .default_position(WindowPosition::Center);
+    }
+    window
         .title(move || grid.read(|m| m.title()))
         .attributes(attributes)
         .on_close_press(move |reason| files.close_pressed(reason))

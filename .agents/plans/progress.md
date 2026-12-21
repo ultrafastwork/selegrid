@@ -19,6 +19,10 @@ M13 (Nothing lost on saving) is next and hasn't started.
   window folds nothing, but Cells and Editing show icons without labels (before, only Editing). Measured: every label of Home
   needs 2212 px (2114 before); 6 px or 4 px beside the lines still needs 2184 or 2156, so tightening the scale wouldn't bring
   Cells' labels back. Kept 2 / 8; their tooltips name them.
+- **The window opens where it was left** (2026-12-21, owner agreed), maximized or not, as Excel: NSH's `restore_bounds` keeps
+  the place in `%APPDATA%\FastSpreadsheet\storage.json` whenever it changes and moves it onto a screen if that one is gone
+  (checked: a place at 5000, 3000 came back centered). The first launch opens maximized, and 1200 x 800 in the middle when
+  un-maximized. `--window-size` and the benchmarks ignore the kept place and leave it as it was.
 - **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
 - **Message boxes and menus** are drawn by us now, as NSH and Windows gave them colors of their own.
 - **Files and paper are untouched**: 25 PDFs of the owner's copies and the chart files are byte for byte the same as before.
@@ -912,6 +916,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M3) AutoRecover: every 10 minutes (Excel's default) while there are unsaved changes, at a pause in typing; in
   `%LOCALAPPDATA%\FastSpreadsheet\Recovery`. A recovered workbook opens unsaved under its name; Save asks where.
   Recent files: 10, in `%APPDATA%\FastSpreadsheet\recent.txt`.
+- (M12) The window's place: NSH's storage in `%APPDATA%\FastSpreadsheet\storage.json` (`AppOptions::data_dir`).
 - (M3) Opening replaces the workbook in the window (one window for now). The File menu is a native popup menu
   (no Backstage until the ribbon, M7).
 - (M3 pass) Saved files are deflated at level 6 (Excel's size; the 50.6 MB file saves as 48.8 MB), on every core.
@@ -968,6 +973,7 @@ The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The l
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
+- (M12, 2026-12-21) **The window reopens where it was left**, maximized the first time, as Excel does.
 - (M12, 2026-12-21) **Ribbon groups get a vertical line between them**, as Excel's, instead of frames or panels, with one
   spacing scale: 2 px between buttons, 8 from a group's line. Costs width: Number folds in the default 1200 px window.
 - (M12, 2026-12-21) **Ribbon groups get a border instead of a background**, and a gap under them. Replaces the soft panels below.
