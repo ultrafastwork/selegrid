@@ -118,6 +118,7 @@ Update this list when commands change.
 
 - Work one milestone at a time. Stop at the end of each milestone and wait for the owner.
 - Ask before choices that would be costly to undo: a new major dependency, an architecture change, or file-format behavior. For small choices, pick what's closest to Excel, note it in `progress.md`, and keep going.
-- Commit after each working step with a clear message. Never rewrite git history, force-push, or delete the owner's files without asking.
+- Commit after each working step with a clear message. No AI attribution: no `Co-Authored-By` line for an AI and no
+  "Generated with" line, in commits or pull requests (the owner's rule, 2026-12-21). Never rewrite git history, force-push, or delete the owner's files without asking.
 - The repository is private on GitHub (`ultrafastwork/selegrid`, remote `origin` over SSH). Push after every commit, without asking (the owner's standing rule, 2026-12-21);
   never force-push.
