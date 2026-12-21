@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sg-calc = { version = "0.1.0", path = "../sg-calc" }
+sg-calc = { path = "../sg-calc" }
 log = "0.4.35"
 
 [dev-dependencies]

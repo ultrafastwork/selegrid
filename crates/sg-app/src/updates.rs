@@ -659,6 +659,42 @@ mod tests {
         assert!(why_nothing(&read).is_some());
     }
 
+    /// An installed copy's settings (as `scripts/app-folder.ps1` writes
+    /// them) take a manifest only when it's signed with the release key.
+    #[test]
+    fn only_manifests_signed_with_our_key_are_taken() {
+        let nsh = include_str!("../nsh.json");
+        let key = nsh
+            .split("\"publicKey\": \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("nsh.json names the public key");
+        let config = format!(
+            r#"{{"id":"dev.selegrid.app","version":"0.1.0","name":"Selegrid","github":"ultrafastwork/selegrid","publicKey":"{key}"}}"#
+        );
+        let config = nsh_updater::Config::parse(config.as_bytes()).unwrap();
+        assert_eq!(
+            config.manifest_url(),
+            "https://github.com/ultrafastwork/selegrid/releases/latest/download/latest.json"
+        );
+        let manifest = br#"{"id":"dev.selegrid.app","version":"0.2.0","platforms":{"windows-x86_64":{"url":"Selegrid-0.2.0-windows-x86_64.zip","sha256":"00","size":1}}}"#;
+        // Someone else's key, and none.
+        let theirs = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let signature = nsh_updater::sign(theirs, manifest).unwrap();
+        assert!(
+            config
+                .check(manifest, Some(signature.as_bytes()), "windows-x86_64")
+                .is_err()
+        );
+        assert!(config.check(manifest, None, "windows-x86_64").is_err());
+        let seen = Seen {
+            manifest: Some(manifest.to_vec()),
+            signature: Some(signature.into_bytes()),
+            failure: None,
+        };
+        assert!(why_nothing(&seen).is_some());
+    }
+
     /// `nsh update-manifest` takes the version from `nsh.json`: it must be
     /// the program's.
     #[test]

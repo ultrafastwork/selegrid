@@ -1,7 +1,9 @@
 # Builds the installer: ./scripts/build-installer.ps1
-# An optimized build of the app (the `release` profile), packed by Inno Setup
+# An optimized build of the app (the `release` profile), laid out as it is
+# installed (scripts/app-folder.ps1) and packed by Inno Setup
 # (`scoop install extras/inno-setup`) into <target>\installer. Signing is up
 # to whoever has a certificate: without one Windows warns on other computers.
+# Writes the installer's and the app folder's paths.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
@@ -14,9 +16,13 @@ try {
     if ($LASTEXITCODE) { throw 'the build failed' }
     $program = Join-Path $meta.target_directory 'release\sg-app.exe'
     $out = Join-Path $meta.target_directory 'installer'
-    & $iscc /Qp "/DAppVersion=$version" "/DProgram=$program" "/DOutDir=$out" installer\Selegrid.iss
+    $app = & (Join-Path $PSScriptRoot 'app-folder.ps1') $program $version $out
+    & $iscc /Qp "/DAppVersion=$version" "/DAppDir=$app" "/DOutDir=$out" installer\Selegrid.iss
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
-    Get-Item (Join-Path $out "Selegrid-$version-setup.exe") |
-        Select-Object FullName, @{ n = 'MB'; e = { [Math]::Round($_.Length / 1MB, 1) } }
+    [pscustomobject]@{
+        Installer = (Join-Path $out "Selegrid-$version-setup.exe")
+        App       = $app
+        Version   = $version
+    }
 }
 finally { Pop-Location }

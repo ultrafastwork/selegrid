@@ -1,8 +1,12 @@
 {
   "name": "Selegrid",
   "id": "dev.selegrid.app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "build": 1,
   "rust": ".",
-  "root": "App"
+  "root": "App",
+  "updater": {
+    "github": "ultrafastwork/selegrid",
+    "publicKey": "fTH23ga0ElrpiDu5NmXL6+/xfXTlGI6fYNoU0ZL8h+Q="
+  }
 }

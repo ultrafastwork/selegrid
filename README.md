@@ -39,9 +39,16 @@ light and clarity to your numbers.
 
 ## Install
 
-Build the installer (see below) and run `Selegrid-<version>-setup.exe`. It installs for the current user only, so it
-needs no administrator rights. It adds Selegrid to "Open with" for `.xlsx` and `.csv` files, but doesn't make it the
-default app: Excel stays the default. Uninstall it from Windows' Settings > Apps.
+Download `Selegrid-<version>-setup.exe` from the [latest release](https://github.com/ultrafastwork/selegrid/releases/latest)
+and run it (or build it, see below). It installs for the current user only, so it needs no administrator rights. It adds
+Selegrid to "Open with" for `.xlsx` and `.csv` files, but doesn't make it the default app: Excel stays the default.
+Uninstall it from Windows' Settings > Apps. The installer isn't code-signed yet, so Windows SmartScreen may warn the first
+time: choose "More info", then "Run anyway".
+
+An installed copy keeps itself up to date: once a day it looks for a newer release, downloads it in the background and
+puts it in when you close the app. "Restart to update" in the title bar does it at once. File > Account has the version,
+Check for Updates, and "Install updates automatically" (turn it off to be asked first). Every update is signed, and
+the app refuses one that isn't.
 
 ## Requirements for building
 
@@ -57,6 +64,7 @@ default app: Excel stays the default. Uninstall it from Windows' Settings > Apps
 cargo run -p sg-app                      # dev build; $env:RUST_LOG='info' for logs
 cargo build --profile dev-release        # optimized build for performance checks
 ./scripts/build-installer.ps1            # installer (release build, 10+ minutes)
+./scripts/release.ps1                    # publish a release installed copies update to (needs the signing key)
 ./scripts/check.ps1                      # fmt, clippy -D warnings, tests (run before every commit)
 ```
 
@@ -73,7 +81,7 @@ about 270 crates. Rebuilds after an edit take 3–4 seconds.
 | `crates/sg-render` | Grid layout math. No UI types. |
 | `crates/sg-app` | The NSH application. The only crate that imports NSH. |
 | `installer/` | The Inno Setup script and the app icon |
-| `scripts/` | `check.ps1` (run before every commit), `build-installer.ps1`, and the `excel-*.ps1` scripts that compare our results with the installed Excel's |
+| `scripts/` | `check.ps1` (run before every commit), `build-installer.ps1`, `release.ps1`, and the `excel-*.ps1` scripts that compare our results with the installed Excel's |
 | `.agents/` | Plans, design docs and procedures for the AI agents that build this project ([AGENTS.md](AGENTS.md)) |
 
 Design notes: [architecture](.agents/docs/architecture.md), [performance targets](.agents/docs/performance.md),

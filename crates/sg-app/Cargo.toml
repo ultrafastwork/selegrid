@@ -11,10 +11,10 @@ workspace = true
 
 [dependencies]
 env_logger = { version = "0.11.13", default-features = false }
-sg-calc = { version = "0.1.0", path = "../sg-calc" }
-sg-core = { version = "0.1.0", path = "../sg-core" }
-sg-io = { version = "0.1.0", path = "../sg-io" }
-sg-render = { version = "0.1.0", path = "../sg-render" }
+sg-calc = { path = "../sg-calc" }
+sg-core = { path = "../sg-core" }
+sg-io = { path = "../sg-io" }
+sg-render = { path = "../sg-render" }
 log = "0.4.35"
 nsh-base = "=0.10.1"
 nsh-core = "=0.10.1"

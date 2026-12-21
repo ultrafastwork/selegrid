@@ -102,9 +102,11 @@ First, so that the buttons and windows of the later milestones get the new look 
 - Formatting of parts of a cell's text is kept, shown in the cell and printed.
 - PivotTables stay in the file (kept as they are, not edited here).
 
-## M14 — Automatic updates
-- NSH's updater: check, download, verify, install on quit. Waits for two decisions of the owner ("Open questions" in
-  `progress.md`): where the downloads live, and who keeps the signing key.
+## M14 — Automatic updates (built 2026-12-21, before M13, at the owner's request)
+- NSH's updater: check, download, verify, install on quit. The downloads are this repository's GitHub releases (made
+  public); the signing key stays on the owner's laptop (`%USERPROFILE%\.selegrid\keys`).
+- **Done when**: an installed copy finds a newer release, downloads it, and runs the new version after quitting or
+  "Restart to update"; a manifest with a wrong signature is refused.
 
 ## M15 — Shapes and text boxes
 - Shapes and text boxes of a file show and print where Excel has them.

@@ -83,7 +83,14 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   Scrolling at a zoom: `--bench-zoom N` with `--scroll-bench`.
 - App icon: `./scripts/make-icon.ps1` redraws `installer/icon.svg` and `installer/icon.ico` from the logo's polygons.
 - Installer (M11): `./scripts/build-installer.ps1` (needs Inno Setup: `scoop install extras/inno-setup`) writes
-  `D:\cargo-target\installer\Selegrid-<version>-setup.exe`. The `release` build in it takes over 10 minutes.
+  `D:\cargo-target\installer\Selegrid-<version>-setup.exe`, and the app's folder as installed beside it
+  (`scripts/app-folder.ps1`). The `release` build in it takes over 10 minutes.
+- Releases and updates (M14): raise the version in `Cargo.toml` and `crates/sg-app/nsh.json` (a test checks they agree),
+  commit and push, then `./scripts/release.ps1 [-Notes notes.md] [-Draft]`: builds, zips the app's folder, signs
+  `latest.json` with the key in `%USERPROFILE%\.selegrid\keys` (never in the repo) and makes the GitHub release
+  `v<version>`, which installed copies update to. Releasing is the owner's call: ask before running it. Try an update
+  without installing: unzip a release's zip anywhere, lower `version` in its `nsh\assets\nsh-updater.json`, and start
+  its `Selegrid.exe` from the Terminal panel; it checks 15 s after opening.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

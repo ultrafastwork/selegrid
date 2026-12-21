@@ -557,8 +557,11 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M11) Format Cells has no Protection page, and no Merge box on Alignment (it is on the Home tab).
 - (M11) No Move or Copy Sheet, no Select All Sheets. Left out as rare: Ctrl+[ and ], Ctrl+\, Ctrl+6, Ctrl+Shift+U, Ctrl+F3, F11,
   F9 on a part of a formula. Their features don't exist yet: Ctrl+E, Ctrl+T, Ctrl+K, Shift+F2, F7, Ctrl+Q.
-- (M11) The installer isn't signed, so Windows SmartScreen warns on other computers. No automatic updates yet: NSH has an updater
-  (`nsh-updater`), see "Open questions".
+- (M11) The installer isn't signed, so Windows SmartScreen warns on other computers (a code-signing certificate costs money:
+  the owner's call). Updates aren't affected: the app checks their own signature.
+- (M14) Updates download the whole zip (17 MB; the installer is 13 MB): NSH's patches hash the installed folder, Inno Setup's `unins000.*`
+  included, so they would never match.
+- (M14) A release build has no log, so a failed background check shows nowhere; File > Account > Check for Updates says why.
 - (M11) The cell editor doesn't show bold, italic or the cell's vertical alignment while typing.
 - (M11) Moving the window between screens with different scales: untried (one screen here).
 - (M11) A half-typed entry (still in the editor) isn't in the copy kept when Windows ends the app.
@@ -997,12 +1000,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M5) The fill handle answers within 4 pt of the selection's corner; Ctrl while dragging turns one number into a
   series and anything else into copies, as in Excel.
 ## Open questions for the owner
-1. **Automatic updates** (asked by the owner, 2026-12-20). `nsh-updater` 0.10.1 works for Rust apps: the app reads a signed
-   `latest.json`, downloads, checks and swaps its own files. It needs two decisions: where the downloads live (this
-   repository is private, so its releases can't be read without signing in: a public repository for releases only, or a
-   web address), and who keeps the secret signing key (`nsh keygen`; whoever has it can update every installed app). Our own
-   folder is put there by Inno Setup, so try first whether the swap leaves `unins000.*` alone, or let the updater fetch the
-   installer instead.
+(none)
 
 Earlier answers (2026-12-19):
 1. Real files: the owner gave `<owner's workbooks folder>` (copy, never edit in place). Done above.
@@ -1015,6 +1013,11 @@ The owner hasn't done the on-screen checks; Claude did them on 2026-12-19. The l
 corners) are the owner's when convenient.
 
 ## Decisions made with the owner
+- (M14, 2026-12-21) **Automatic updates, before M13.** The repository goes public and its GitHub releases serve the
+  updates; the signing key stays on the owner's laptop (`%USERPROFILE%\.selegrid\keys`, to back up in a password
+  manager). Updates download by themselves and go in on quitting; a "Restart to update" button in the title bar (as VS
+  Code's), and File > Account (as Excel's) with Check for Updates and "Install updates automatically". No button that is
+  always there.
 - (M12, 2026-12-21) **The window reopens where it was left**, maximized the first time, as Excel does.
 - (M12, 2026-12-21) **Ribbon groups get a vertical line between them**, as Excel's, instead of frames or panels, with one
   spacing scale: 2 px between buttons, 8 from a group's line. Costs width: Number folds in the default 1200 px window.
@@ -1030,8 +1033,7 @@ corners) are the owner's when convenient.
 - `crates/sg-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
-1. M13 (Nothing lost on saving) from `roadmap.md`, when the owner says to start. M14 (automatic updates) needs two decisions first ("Open
-   questions").
+1. M13 (Nothing lost on saving) from `roadmap.md`, when the owner says to start. M14 (automatic updates) is built (above).
 2. Apply the owner's notes, if any, from the on-screen checks.
 3. Check for a newer NSH and IronCalc ("Version" in `nsh-notes.md`); with a newer NSH, recheck the workarounds
    (`Grid::show_menu`, `alt_key.rs`, the missing text field in dialogs, `message.rs`, `menu_paint.rs`); with a newer IronCalc, typed times and `SHEET`.

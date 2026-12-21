@@ -320,6 +320,17 @@ and the open window share one taskbar button. Installing over an install from be
 same `AppId`) moves it from a `FastSpreadsheet` folder to a `Selegrid` one beside it and removes the old program,
 uninstaller, shortcuts, ProgIds (`FastSpreadsheet.xlsx`, `.csv`) and Default apps entry.
 
+## Updates (M14)
+
+The installer and an update install the same folder (`scripts/app-folder.ps1`): `Selegrid.exe`, `licenses\`, and what
+NSH's updater reads, `nsh\app.json` and `nsh\assets\nsh-updater.json` (the GitHub repository and the public key).
+`scripts/release.ps1` zips it, signs `latest.json` with the owner's key (kept off the repository) and makes the GitHub
+release. `sg-app/src/updates.rs` drives NSH's updater: a background check 15 s after the window opens and then once a day
+(`sg-io/updates.rs` keeps the settings and the last check), the download, and the swap of the folder's files when the app
+quits or restarts. Our HTTP (ureq) and our title-bar button and message boxes replace NSH's, which have Windows' colors and
+can't say why a check found nothing. A copy that wasn't installed has no `nsh\` folder and never checks. Settings > Apps
+shows the version the installer wrote, so the app writes its own there (`reg`, as the workspace allows no `unsafe`).
+
 ## Commands and undo
 
 Every edit is a `Command` that can apply and revert itself. Undo/redo, tests, and later macros all build on this.

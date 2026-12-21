@@ -337,9 +337,26 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   3 by default. Until M11 we multiplied by 3 again, so a notch scrolled 9 rows.
 - A UI test in the real window (`--target windows`) can't turn the wheel ("headless only for now"), and the computer-use tool's
   scroll can't hold a key: check Ctrl+wheel with real input sent while our test window is in front.
-- **Updater**: `nsh-updater` has the parts without network or UI (config, signed manifest, checked download, install); the
-  ready-made prompt is in `nsh_base::updater_prompt`. `nsh keygen` and `nsh update-manifest` make the key and the manifest.
-  Not used yet (see "Open questions" in `progress.md`).
+- **Updater** (used since M14, `updates.rs`): `nsh-updater` has the parts without network or UI (config, signed manifest,
+  checked download, install); `nsh-core`'s `runtime::prompt_for_update` runs them for a Rust app. What it takes:
+  - Features `updater` and `net` of `nsh-platform-windows` (off with `default-features = false`). Without `net` the
+    engine has no network and NSH never makes an updater host: nothing checks, with no error.
+  - `AppOptions::asset_base` naming a folder with `nsh-updater.json` (what `nsh package` writes: `id`, `version`, `name`,
+    `github` or `url`, `publicKey`); NSH reads it as `asset:/nsh-updater.json`. Without it, no updates (a dev run).
+  - `Installation::current` finds the app only if beside the program are `nsh\app.json` with the same `id` and
+    `nsh\assets\nsh-updater.json` with the very bytes read. Else `canInstall` is false.
+  - The archive (`<name>-<version>-windows-x86_64.zip`) holds one folder; its entries replace the app folder's one by one
+    (Windows can't rename the folder of a running program). What is in use is renamed `.nsh-updater-old-<pid>-<name>` and
+    removed at the next check. Inno Setup's `unins000.*` stay.
+  - Patches (`update-manifest --previous`) hash the whole installed folder, `unins000.*` included, so with Inno Setup
+    they never match and the full zip is downloaded (17 MB). We don't make them.
+  - `set_update_presenter(|prompt| ..)` replaces NSH's prompt window; `UpdatePrompt` has `download`,
+    `install_on_quit`, `install_and_restart`. With `quiet(true)` NSH shows nothing itself (no "up to date" or error box,
+    which would be Windows' message boxes) and `prompt_for_update` says nothing of how the check went: we keep the
+    manifest our transport (`set_updater_transport`) read and check it again with `nsh_updater::Config::check`.
+  - NSH keeps "skip" and "automatic" in `<data dir>\updates\prompt.json`; NSH's automatic installs without calling the
+    presenter, so we keep ours (`updates.txt`) and never set NSH's.
+  - `install_and_restart` quits as `quit()` does (no quit request), then starts the program again with its arguments.
 
 ## Verified on this machine (2026-12-18, nsh 0.9.0)
 

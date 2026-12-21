@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "sg-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clipboard-win",
  "env_logger",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "sg-calc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "crc32fast",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "sg-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "sg-calc",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "sg-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "log",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "sg-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "krilla",

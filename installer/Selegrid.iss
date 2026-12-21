@@ -1,5 +1,6 @@
 ; The installer (Inno Setup). Build it with ./scripts/build-installer.ps1,
-; which passes the version, the program and the folder to write to.
+; which passes the version, the app's folder (scripts\app-folder.ps1) and the
+; folder to write to.
 ;
 ; It installs for this user only, without an administrator, and offers the app
 ; under "Open with" for .xlsx and .csv. It never makes the app the default:
@@ -58,11 +59,20 @@ Type: files; Name: "{autoprograms}\{#OldName}.lnk"
 Type: files; Name: "{autodesktop}\{#OldName}.lnk"
 
 [Files]
-Source: "{#Program}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
-; Selegrid's own license (PolyForm Strict 1.0.0).
-Source: "..\LICENSE.md"; DestDir: "{app}\licenses"; DestName: "Selegrid.txt"; Flags: ignoreversion
-; The icons are Microsoft's, under the MIT license, which goes with them.
-Source: "..\crates\sg-app\icons\fluent\LICENSE"; DestDir: "{app}\licenses"; DestName: "Fluent UI System Icons.txt"; Flags: ignoreversion
+; The app's folder as scripts\app-folder.ps1 lays it out: the program, the
+; licenses (Selegrid's, PolyForm Strict 1.0.0; the icons', Microsoft's MIT) and
+; what NSH's updater reads (nsh\app.json, nsh\assets\nsh-updater.json). An
+; update's zip holds the same, and replaces these files in place.
+Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+; An update replaces the files above with its own, and may bring new ones,
+; which the uninstaller's list doesn't name; and the updater leaves what was
+; in use (.nsh-updater-old-*) for the next start to remove.
+Type: filesandordirs; Name: "{app}\nsh"
+Type: filesandordirs; Name: "{app}\licenses"
+Type: filesandordirs; Name: "{app}\.nsh-updater-*"
+Type: dirifempty; Name: "{app}"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"
