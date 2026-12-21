@@ -9,10 +9,10 @@ if (-not $iscc) { throw 'Inno Setup is not here: scoop install extras/inno-setup
 Push-Location $root
 try {
     $meta = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
-    $version = ($meta.packages | Where-Object name -eq 'fs-app').version
-    cargo build --release -p fs-app
+    $version = ($meta.packages | Where-Object name -eq 'sg-app').version
+    cargo build --release -p sg-app
     if ($LASTEXITCODE) { throw 'the build failed' }
-    $program = Join-Path $meta.target_directory 'release\fs-app.exe'
+    $program = Join-Path $meta.target_directory 'release\sg-app.exe'
     $out = Join-Path $meta.target_directory 'installer'
     & $iscc /Qp "/DAppVersion=$version" "/DProgram=$program" "/DOutDir=$out" installer\Selegrid.iss
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }

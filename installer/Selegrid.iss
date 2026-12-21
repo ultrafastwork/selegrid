@@ -60,7 +60,7 @@ Type: files; Name: "{autodesktop}\{#OldName}.lnk"
 [Files]
 Source: "{#Program}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 ; The icons are Microsoft's, under the MIT license, which goes with them.
-Source: "..\crates\fs-app\icons\fluent\LICENSE"; DestDir: "{app}\licenses"; DestName: "Fluent UI System Icons.txt"; Flags: ignoreversion
+Source: "..\crates\sg-app\icons\fluent\LICENSE"; DestDir: "{app}\licenses"; DestName: "Fluent UI System Icons.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"

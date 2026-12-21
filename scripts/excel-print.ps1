@@ -9,7 +9,7 @@
 param([Parameter(ValueFromRemainingArguments)][string[]]$Files, [string]$Out)
 $ErrorActionPreference = 'Stop'
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-app --profile dev-release --example print_pages
+cargo build -q -p sg-app --profile dev-release --example print_pages
 if ($LASTEXITCODE) { exit 1 }
 $run = Join-Path $target 'dev-release\examples\print_pages.exe'
 if (-not $Out) { $Out = Join-Path $target 'excel-print' }

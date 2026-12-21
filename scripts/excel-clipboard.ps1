@@ -6,18 +6,18 @@
 #       xmlss.xml) into <folder>: what our reader must understand.
 #   ./scripts/excel-clipboard.ps1 paste <folder>
 #       Puts <folder>'s text.txt, html.html and xmlss.xml (written by our
-#       writer: `cargo run -p fs-io --example clipboard_out -- <folder>`) on
+#       writer: `cargo run -p sg-io --example clipboard_out -- <folder>`) on
 #       the clipboard, pastes it into Excel and checks every cell against
 #       <folder>/expected.tsv (row, column, formula, value as Excel shows it,
 #       bold, number format). Fails on any difference.
 #       -Only xml|html|text puts just that format on the clipboard (with the
 #       text, as programs always do) and checks expected-<format>.tsv.
 #       -AsIs pastes what is on the clipboard already (put there by the app's
-#       own code: `cargo run -p fs-app --example clipboard_live -- put <folder>`).
+#       own code: `cargo run -p sg-app --example clipboard_live -- put <folder>`).
 #   ./scripts/excel-clipboard.ps1 dump <folder> -Run '<command>'
 #       Runs <command> while Excel's copy is still on the clipboard (Excel
 #       renders its formats on request), e.g. the app's reader:
-#       -Run 'cargo run -q -p fs-app --example clipboard_live -- get <folder>'.
+#       -Run 'cargo run -q -p sg-app --example clipboard_live -- get <folder>'.
 param(
     [Parameter(Mandatory)][ValidateSet('dump', 'paste')][string]$Mode,
     [Parameter(Mandatory)][string]$Folder,

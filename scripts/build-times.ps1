@@ -32,18 +32,18 @@ foreach ($linker in $Linkers) {
     foreach ($profileName in $Profiles) {
         if (Test-Path $timingDir) { Remove-Item -Recurse -Force $timingDir }
         $clean = Measure-Cargo $profileName
-        Update-Mtime 'crates/fs-app/src/lib.rs'
+        Update-Mtime 'crates/sg-app/src/lib.rs'
         $appEdit = Measure-Cargo $profileName
-        Update-Mtime 'crates/fs-calc/src/lib.rs'
+        Update-Mtime 'crates/sg-calc/src/lib.rs'
         $calcEdit = Measure-Cargo $profileName
         $results += [pscustomobject]@{
             Linker              = $linker
             Profile             = $profileName
             'Clean (s)'         = $clean
-            'Edit fs-app (s)'   = $appEdit
-            'Edit fs-calc (s)'  = $calcEdit
+            'Edit sg-app (s)'   = $appEdit
+            'Edit sg-calc (s)'  = $calcEdit
         }
-        Write-Host "$linker / $profileName : clean $clean s, fs-app edit $appEdit s, fs-calc edit $calcEdit s"
+        Write-Host "$linker / $profileName : clean $clean s, sg-app edit $appEdit s, sg-calc edit $calcEdit s"
     }
 }
 Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER -ErrorAction SilentlyContinue

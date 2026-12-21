@@ -6,9 +6,9 @@
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files)
 $ErrorActionPreference = 'Stop'
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-io --example cond_looks
+cargo build -q -p sg-io --example cond_looks
 if ($LASTEXITCODE) { exit 1 }
-$out = Join-Path ([IO.Path]::GetTempPath()) "fs-excel-cond-$PID"
+$out = Join-Path ([IO.Path]::GetTempPath()) "sg-excel-cond-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 function Rgb($bgr) { $b = [int]$bgr; '{0:X2}{1:X2}{2:X2}' -f ($b -band 255), (($b -shr 8) -band 255), (($b -shr 16) -band 255) }

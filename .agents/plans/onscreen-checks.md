@@ -1,7 +1,7 @@
 # On-screen checks
 
-What only a person can check, per milestone. Run the app with `cargo run -p fs-app` (or the `dev-release` build in
-`D:\cargo-target\dev-release\fs-app.exe`). Tick a line when it behaves as described; write down anything that
+What only a person can check, per milestone. Run the app with `cargo run -p sg-app` (or the `dev-release` build in
+`D:\cargo-target\dev-release\sg-app.exe`). Tick a line when it behaves as described; write down anything that
 doesn't, with what you saw. The owner's results go into `progress.md`.
 
 Status (2026-12-19): Claude went through M0, M1 and M2 with the computer-use tools on the `dev-release` build and
@@ -112,7 +112,7 @@ Keyboard focus (NSH wiring we couldn't test without a window)
 
 Claude went through this list on screen on 2026-12-19 (dev-release, computer-use with full-screen control) and fixed
 what broke (`progress.md`, "On-screen check of M3 by Claude"). Test files: make any workbook in Excel, or use
-`C:\Users\<you>\AppData\Local\Temp\fs-io-tests-*\rich.xlsx` (left by `cargo test -p fs-io`: a picture, a chart, a
+`C:\Users\<you>\AppData\Local\Temp\sg-io-tests-*\rich.xlsx` (left by `cargo test -p sg-io`: a picture, a chart, a
 note, a drop-down list, AutoFilter, a table, landscape page setup, a red tab, grouped rows, a mixed-format text).
 
 Title, New, Open
@@ -124,7 +124,7 @@ Title, New, Open
       sheet with values, column widths, frozen panes. While a big file opens, the status bar says
       "Opening name (45%)", counting up to 100%, and the window stays responsive (it can be moved; typing waits).
       D:\cargo-target\big-files\big-50mb.xlsx (11.3M cells) opens in about 3 s. (Claude: about 2 s.)
-- [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `fs-app.exe C:\path\file.xlsx` opens it too.
+- [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `sg-app.exe C:\path\file.xlsx` opens it too.
       (Owner: dragging from Explorer; the command line works, it's how the measurements open files.)
 - [x] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
 - [x] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
@@ -159,7 +159,7 @@ Save, Save As, unsaved changes
 Recent files and AutoRecover
 - [x] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a
       file that no longer exists shows an error and leaves the list. (It asked to save first; now it checks first.)
-- [x] AutoRecover: start with `$env:FS_AUTOSAVE_SECONDS='20'; cargo run -p fs-app`, type a few cells, wait 30 s
+- [x] AutoRecover: start with `$env:SG_AUTOSAVE_SECONDS='20'; cargo run -p sg-app`, type a few cells, wait 30 s
       without typing, then end the app in Task Manager. The next start offers "FastSpreadsheet didn't close
       properly" with Open / Delete It / Not Now; Open shows the typed cells, unsaved under the old name.
 - [x] A clean exit (or Don't Save) leaves nothing to recover on the next start.
@@ -168,8 +168,8 @@ Recent files and AutoRecover
 
 ## M4 — Formatting
 
-Nothing of M4 has been seen on screen yet: the formatting logic is tested (fs-calc, fs-core, `GridModel`), the
-toolbar's NSH wiring and the drawing are not. Start with `cargo run -p fs-app`; type a few numbers and words first.
+Nothing of M4 has been seen on screen yet: the formatting logic is tested (sg-calc, sg-core, `GridModel`), the
+toolbar's NSH wiring and the drawing are not. Start with `cargo run -p sg-app`; type a few numbers and words first.
 
 Toolbar (since M7 the ribbon's Home tab) and shortcuts
 - [x] A second strip under File / Freeze Panes shows Format Painter, the font (Calibri ▾), the size (11 ▾), B, I, U,
@@ -215,7 +215,7 @@ Merge, painter, styles
 Files and speed
 - [ ] Open one of the owner's formatted workbooks: fonts, fills, borders, merged cells, number formats, wrapped and
       rotated text look like Excel's. Save, open the copy in Excel: the formatting is all still there.
-- [ ] `fs-app.exe --scroll-bench out.txt --bench-formatted` on the dev-release build scrolls a formatted sheet
+- [ ] `sg-app.exe --scroll-bench out.txt --bench-formatted` on the dev-release build scrolls a formatted sheet
       smoothly (numbers in progress.md), also with the window maximized. Long texts cut off by a neighbour still stop at the cell edge.
 
 ## M5 — Clipboard and fill
@@ -223,7 +223,7 @@ Files and speed
 Checked on screen by Claude (computer use, 2026-12-19, dev-release build, dark mode) except where a line says
 "Left:". Excel was a hidden instance driven by a script (its copy held on the clipboard while pasting here). Found and
 fixed: Transpose kept relative references' distances instead of swapping them (`=F9*10` where Excel gives `=G8*10`);
-pastes from Excel had the same fault. Start with `cargo run -p fs-app`, type 1, 2 in A1:A2, `=A1*10` in B1, and a
+pastes from Excel had the same fault. Start with `cargo run -p sg-app`, type 1, 2 in A1:A2, `=A1*10` in B1, and a
 word in C1.
 
 Inside the app
@@ -269,7 +269,7 @@ Speed
 
 Checked on screen by Claude (computer use, 2026-12-19, dev-release build, dark mode) except where a line says
 "Left:". Found and fixed: Escape, arrows or Enter in any popup menu froze the app with the menu open (all menus, also
-M4's and M5's); the delete-sheet warning had an extra OK button. Start with `fs-app.exe` on a copy of a workbook with
+M4's and M5's); the delete-sheet warning had an extra OK button. Start with `sg-app.exe` on a copy of a workbook with
 two sheets (or add one with +), with numbers in A2:A6 and `=SUM(A2:A6)` in A7.
 
 Sheets
@@ -360,7 +360,7 @@ it.
 - [x] The numbers of 1,000 and more in the picture workbook's first column show, not `###`.
 - [x] A picture file copied as Explorer copies it (Windows' own file object) pastes with Ctrl+V. Excel pastes nothing.
 - [x] Dragging a picture with Ctrl held copies it, with Shift it moves straight, with Alt it goes to the cells' edges. (By
-      `nsh test` in the app's own window, `crates/fs-app/ui-tests`: the computer-use tool can't hold a key while it drags.)
+      `nsh test` in the app's own window, `crates/sg-app/ui-tests`: the computer-use tool can't hold a key while it drags.)
 
 ## M10 — Charts
 

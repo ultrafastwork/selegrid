@@ -8,11 +8,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
 
 ## Rebrand: FastSpreadsheet is now Selegrid (2026-12-21, the owner's decision; not part of a milestone)
 - Display name **Selegrid**, slug `selegrid`, crates `sg-*`, installed as `Selegrid.exe`, app id `dev.selegrid.app`.
-- Every name the user sees comes from one constant, `APP_NAME` in `fs-calc` (the app's `document::APP_NAME` and
-  `APP_TITLE`, and `fs-io`'s, are it): titles, messages, the PDF creator, the clipboard HTML's `Generator`, the print
+- Every name the user sees comes from one constant, `APP_NAME` in `sg-calc` (the app's `document::APP_NAME` and
+  `APP_TITLE`, and `sg-io`'s, are it): titles, messages, the PDF creator, the clipboard HTML's `Generator`, the print
   folder. `nsh.json`, `build.rs` and the installer can't read it and name the app themselves.
 - **Saved data moves, nothing lost**: `%APPDATA%\FastSpreadsheet` (recent files, NSH's storage with the window's place)
-  and `%LOCALAPPDATA%\FastSpreadsheet` (AutoRecover) become `...\Selegrid` at the first start (`fs-io`'s `folders.rs`,
+  and `%LOCALAPPDATA%\FastSpreadsheet` (AutoRecover) become `...\Selegrid` at the first start (`sg-io`'s `folders.rs`,
   logged). Old only: renamed; if that fails (a running older version holds its AutoRecover lock) the old folder stays in
   use. Both: what the new one lacks is moved in, a file both have stays in the old folder, which goes once empty. NSH keeps
   nothing else under the old id `dev.fastspreadsheet.app` (looked through its sources and this machine; `nsh-notes.md`).
@@ -21,6 +21,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
   its `RegisteredApplications` value, `Applications\FastSpreadsheet.exe`, the old Start menu and desktop shortcuts, and
   moves out of a `FastSpreadsheet` folder (program, uninstaller and license deleted, the folder too once empty). New: the
   shortcuts carry the app id, so a pinned one groups with the open window. The icon (a bolt over a grid) has no lettering.
+- **Crates** `fs-*` are `sg-*` (`sg-app`, `sg-core`, `sg-calc`, `sg-io`, `sg-render`; `sg_core` in code), folders, examples,
+  tests, `ui-tests`, scripts and every command. The program Cargo builds is `sg-app.exe` (the installer names it
+  `Selegrid.exe`). Also renamed, as "FS" stood for the old name: the env vars `FS_*` are `SG_*` (`SG_APPEARANCE`,
+  `SG_AUTOSAVE_SECONDS`, `SG_BIG_DIR`, `SG_*_OUT`, `SG_CHART_FILES`), test temp folders `sg-*`, two in-memory markers and the
+  Alt key subclass id. The old `fs-*` build output stays in `D:\cargo-target` (shared: no `cargo clean`).
 
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
@@ -79,7 +84,7 @@ M13 (Nothing lost on saving) is next and hasn't started.
 - **Charts in files show** at Excel's place and size: column, bar, line, pie and scatter, also stacked, on two axes, with
   dates, log scales and data labels. Any other kind shows a placeholder that names it and stays in the file as it was.
 - **Insert** from a selection: Insert tab (Alt, N, then C1 column or bar, N1 line, Q pie, D scatter) or Alt+F1. Headers,
-  categories and series are picked by rules read off the installed Excel (`fs-core/src/charts.rs`).
+  categories and series are picked by rules read off the installed Excel (`sg-core/src/charts.rs`).
 - **Edit**: the Chart Design tab (Alt, J, C) with Add Chart Element and Select Data, a double-click, or the right-click menu. One
   window holds the titles (text, or a cell), legend, and the series: name, values, categories, order, add, remove.
 - **Like pictures**: select, move, resize, arrows, Delete, copy, cut, paste, order and the three placements. Everything is undone
@@ -99,7 +104,7 @@ M13 (Nothing lost on saving) is next and hasn't started.
 ## M9 — Images (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. New crate: `image` 0.25 (PNG,
   JPEG, GIF, WebP only), to decode and shrink pictures on worker threads.
-- **Pictures in files show** at Excel's place and size (`fs-calc/src/drawing.rs`), cropped, turned and mirrored ones too.
+- **Pictures in files show** at Excel's place and size (`sg-calc/src/drawing.rs`), cropped, turned and mirrored ones too.
 - **Insert** PNG, JPEG, GIF, SVG and WebP: Insert > Pictures (Alt, N, P, O, D), Ctrl+V, or dropping files on the sheet.
   Select (Shift or Ctrl adds), move, resize by 8 handles (corners keep the proportions), arrows (1 px), Shift+arrows (a
   tenth), Ctrl+Shift+arrows (a hundredth), Delete, copy, cut and paste (with Excel both ways), order, and the three
@@ -112,25 +117,25 @@ M13 (Nothing lost on saving) is next and hasn't started.
 - **What Excel stores**: PNG, JPEG and GIF as they are; WebP becomes a PNG; SVG is stored with a PNG beside it. Ours does the same.
 - **Found by comparing with Excel, and fixed**:
   - Columns were counted in Calibri's digits whatever the workbook's font: new workbooks (Aptos Narrow) had columns, and
-    so pictures, a little off. Excel's digit widths for 24 fonts are a table now (`fs-calc/src/widths.rs`).
+    so pictures, a little off. Excel's digit widths for 24 fonts are a table now (`sg-calc/src/widths.rs`).
   - Row heights are rounded to whole pixels as Excel does.
   - Numbers showed as `###` in columns where Excel still shows them: the 1,062 numbers of 1,000 and more in the picture workbook's
     first column. The limit is Excel's now, and digits are measured finer than whole points.
   - Dark font colors on cells without a fill were almost invisible in dark mode: they are lightened on screen only.
   - In a filtered list, rows first showed another row's picture: the top pictures load first now.
 - Checked afterwards, at the owner's request: files copied and dragged as Explorer offers them, and drags with Ctrl, Shift and
-  Alt held (`crates/fs-app/ui-tests`). All right; Save, Undo and Redo in the title bar got names for screen readers.
+  Alt held (`crates/sg-app/ui-tests`). All right; Save, Undo and Redo in the title bar got names for screen readers.
 ## M8 — Data tools (started 2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay.
 - **Sort (done)**: A to Z, Z to A and a Sort window with levels (values, cell color, font color, case, headers), on the
   new Data tab (Alt, A, SA / SD / SS), Home > Sort & Filter and the right-click menu. Order for mixed types, header guess,
   "expand the selection" question, hidden rows, refusals and how formulas move were all read off the installed Excel
-  (`fs-calc/src/sort.rs`, `fs-core/src/sort.rs`). Notes and links move with their cells, in saved files too.
+  (`sg-calc/src/sort.rs`, `sg-core/src/sort.rs`). Notes and links move with their cells, in saved files too.
 - **Checked**: `excel-structure.ps1` takes `sort|Sheet|A2:F90|B,D-[|case]`; 15 sorts on copies of 7 real workbooks match
   Excel cell by cell. The only differences are the values of a circular reference the sort itself makes (we show 0,
   Excel its last values). Seen on screen.
 - **Speed**: 1,000,000 rows: 0.2 s to find the order and 2.1 s to move, on the worker (undo 1.6 s):
-  `cargo test -p fs-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
+  `cargo test -p sg-calc --profile dev-release --lib -- --ignored --nocapture a_million_rows_sort`.
 - **Fixed on the way**: formulas linking to another workbook, which IronCalc can't read, kept their references when
   copied, filled or sorted; they shift now, as in Excel.
 - **AutoFilter (done)**: header buttons with Excel's list (sort, sort and filter by color, text / number / date
@@ -138,7 +143,7 @@ M13 (Nothing lost on saving) is next and hasn't started.
   Alt+Down, Clear and Reapply (Data tab, Home > Sort & Filter, right-click). Copy, Ctrl+Enter, fill, Delete, formatting,
   Clear and deleting rows act on the rows that show; `SUBTOTAL` follows them; the status bar shows Average, Count and Sum
   of them. Filters in files work and save again (criteria we can't apply stay as they were).
-  `fs-calc/src/filter.rs`, `fs-core/src/filter.rs`, `fs-app/src/filters.rs`, `filter_menu.rs`, `totals.rs`.
+  `sg-calc/src/filter.rs`, `sg-core/src/filter.rs`, `sg-app/src/filters.rs`, `filter_menu.rs`, `totals.rs`.
 - **Filter checked**: `excel-structure.ps1` takes `filter|Sheet|A1:F90|2|>=5`; 5 filters on copies of 3 real workbooks show
   the same rows and hold the same cells as Excel's.
 - **Sort and filter on screen (Claude, 2026-12-20, dark mode)**: the list with search, years and months, colors, Number
@@ -152,11 +157,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
   minutes (one pass now, 2.5 s on the worker), 16 s to list a million different texts (now 2.5 s).
 - **Conditional formatting (done)**: Home > Conditional Formatting (Alt, H, L): Highlight Cells Rules, Top/Bottom Rules, Data
   Bars, Color Scales, New Rule, Clear Rules and Manage Rules (edit, reorder, delete, Stop If True). Rules follow inserts,
-  deletes, sorts, copies and the format painter. `fs-calc/src/rules.rs`, `cond.rs`, `cond_eval.rs`, `fs-app/src/rules.rs`,
+  deletes, sorts, copies and the format painter. `sg-calc/src/rules.rs`, `cond.rs`, `cond_eval.rs`, `sg-app/src/rules.rs`,
   `rule_windows.rs`. Icon sets and other rules we can't edit stay in the file.
 - **Data validation (done)**: Data > Data Validation (Alt, A, V, V) with Settings, Input Message, Error Alert and Clear All;
   every kind Excel has; the list's button and Alt+Down; the message under the cell; Stop, Warning and Information alerts;
-  Paste Special > Validation. `fs-calc/src/valid.rs`, `valid_eval.rs`, `fs-app/src/valid.rs`, `valid_windows.rs`.
+  Paste Special > Validation. `sg-calc/src/valid.rs`, `valid_eval.rs`, `sg-app/src/valid.rs`, `valid_windows.rs`.
 - **Compared with Excel**: `scripts/excel-cond.ps1` (31 rules, 153 cells) and `scripts/excel-valid.ps1` (57 cells of every kind,
   and copies of 13 real workbooks, 8 validated cells among them): same rules after saving, every cell judged alike.
   No real workbook has conditional formats or tables, so those were compared on files made by Excel.
@@ -183,7 +188,7 @@ All four pass now (`onscreen-checks.md`). **Fixed**:
 
 ## M7 — Ribbon and menus (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
-- **The ribbon** (`fs-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own
+- **The ribbon** (`sg-app/src/ribbon/`) replaces the toolbar: File, Home, Formulas and View, each one row of our own
   SVG icons in Excel's groups and order, with group names, separators and tooltips with the shortcut. Home: Clipboard,
   Font, Alignment, Number, Styles, Cells, Editing. Formulas: the function library by category (the functions the
   engine knows) and Use in Formula. View: Freeze Panes. Insert, Data and Review appear once they hold something.
@@ -230,18 +235,18 @@ All four pass now (`onscreen-checks.md`). **Fixed**:
 ## M6 — Sheets and structure (2026-12-19)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade; NSH's alert dialog still has no text field
   on Windows, so the number format prompt stays our strip. No owner notes since the M5 check.
-- **Engine** (`fs-calc/src/structure.rs`): inserting and deleting rows and columns is ours, not IronCalc's
+- **Engine** (`sg-calc/src/structure.rs`): inserting and deleting rows and columns is ours, not IronCalc's
   (`insert_rows` misses ranges, names, merges, other sheets' formulas): cells move in IronCalc's storage, formulas on
   every sheet are rewritten from their relative form (`#REF!` where they pointed at deleted cells, ranges grow and
   shrink as in Excel), and merges, row/column sizes and formats, conditional formats, hyperlinks, notes, defined
   names and tables move with them. Excel's refusals and messages (pushing cells off the sheet, part of an array or a
   merge). Sheets: add, rename (Excel's name rules and messages), move, delete (formulas pointing at it become
   `#REF!`), hide, tab colors (saved as `tabColor`). Each change is logged (`SheetChange`) for the save.
-- **Files** (`fs-io/src/shift.rs`, `keep.rs`): what the file keeps outside the engine follows on save: pictures' anchors,
+- **Files** (`sg-io/src/shift.rs`, `keep.rs`): what the file keeps outside the engine follows on save: pictures' anchors,
   every chart's ranges, data validation, protected ranges, ignored errors, AutoFilter, page breaks, notes, threaded
   comments and tables; a deleted sheet takes its parts with it. Formula texts kept from the file move with the lines (so a
   saved formula keeps Excel's own spelling, e.g. `(7*14)+B12`).
-- **Commands** (`fs-core/src/structure.rs`): `ShiftLines`, `HideLines`, `AddSheet`, `DeleteSheet`, `RenameSheet`,
+- **Commands** (`sg-core/src/structure.rs`): `ShiftLines`, `HideLines`, `AddSheet`, `DeleteSheet`, `RenameSheet`,
   `MoveSheet`, `SetTabColor`, `HideSheet`, each one undo step; a deleted sheet comes back with Ctrl+Z (Excel can't).
   Find and Replace (`find.rs`: match case, whole cell, formulas or values, sheet or workbook, by rows, `*` `?` `~`
   wildcards, Excel's messages) and Go To (`A1`, ranges, `Sheet!A1`, `'My sheet'!A1`, defined names). Cut and paste
@@ -252,8 +257,8 @@ All four pass now (`onscreen-checks.md`). **Fixed**:
 - **Speed** (the owner: "must not freeze"): structure edits and searches over big sheets run on the recalculation
   worker like M5's big pastes (over 50,000 cells, searches over 100,000); the UI thread spends ≤ 6.3 ms on them on a
   1,000,000-row sheet (`structure_cost`, Measurements). Trade-off: the input waits about 1 s on the worker for those.
-- **Proof**: unit tests (fs-calc shifts, refusals, sheets, names, tables; fs-core commands, find, go to, cut between
-  sheets; fs-io kept parts after inserts/deletes/sheet deletes, formula texts kept; fs-app tabs, views, menus' logic,
+- **Proof**: unit tests (sg-calc shifts, refusals, sheets, names, tables; sg-core commands, find, go to, cut between
+  sheets; sg-io kept parts after inserts/deletes/sheet deletes, formula texts kept; sg-app tabs, views, menus' logic,
   find and replace, big edits on the worker). Excel: `scripts/excel-structure.ps1` makes the same edits in Excel and
   in ours and compares every cell: the same on copies of Workbook A.xlsx (1,362 cells, 8 edits), Workbook B.xlsx (309 cells,
   6 edits), Workbook C.xlsx (2,558 cells, 6 edits) and the synthetic file with a picture, chart, note,
@@ -278,14 +283,14 @@ All four pass now (`onscreen-checks.md`). **Fixed**:
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest (scoop, crates.io): no upgrade, so NSH's alert dialog
   still has no text field on Windows and the number format prompt stays our own strip. No new owner notes since the
   M4 check; the unticked M4 lines are still the owner's.
-- **Engine** (`fs-calc/src/clip.rs`, `foreign.rs`): blocks of cells copied as IronCalc stores them (relative R1C1
+- **Engine** (`sg-calc/src/clip.rs`, `foreign.rs`): blocks of cells copied as IronCalc stores them (relative R1C1
   formulas, so a paste is Excel's relative copy), pasted with Paste Special's options, moved with formulas
   elsewhere following the cut cells; plain values and looks for other programs (`BlockData`); R1C1 from Excel
   turned into A1 (`r1c1_to_a1`).
-- **Commands** (`fs-core`): `PasteCells`, `MoveCells`, `PasteForeign`, `FillCells` (Excel's series: numbers with a
+- **Commands** (`sg-core`): `PasteCells`, `MoveCells`, `PasteForeign`, `FillCells` (Excel's series: numbers with a
   step, dates, "Item 1", months and weekdays in Excel's spellings and case; single numbers copy, Ctrl makes a
   series), Excel's paste size rules and messages, merged cells refused like Excel. One undo step each.
-- **Clipboard formats** (`fs-io/src/clipboard`): tab-separated text, `HTML Format` (CSS classes like Excel's,
+- **Clipboard formats** (`sg-io/src/clipboard`): tab-separated text, `HTML Format` (CSS classes like Excel's,
   `mso-number-format`, colspan/rowspan merges) and `XML Spreadsheet` (formulas, styles, merges), written and read;
   Excel's real copy is a fixture (`tests/clipboard/excel`).
 - **App**: Ctrl+C / Ctrl+X / Ctrl+V with marching ants (Escape, typing or another edit ends them; Enter pastes once),
@@ -298,8 +303,8 @@ All four pass now (`onscreen-checks.md`). **Fixed**:
   redo — now run on the recalculation worker with the recalculation after them (`architecture.md` "Clipboard and
   fill"; a design change). Clipboard text is streamed and the three formats built side by side (3.8 → 1.4 s on
   the worker). Numbers under Measurements.
-- **Proof**: unit tests (fs-calc copy/paste/move/R1C1, fs-core paste rules, fills and series, worker edits, fs-io
-  formats both ways incl. Excel's own copy, fs-app copy mode, Enter, cut, refusals, foreign and big pastes, fill
+- **Proof**: unit tests (sg-calc copy/paste/move/R1C1, sg-core paste rules, fills and series, worker edits, sg-io
+  formats both ways incl. Excel's own copy, sg-app copy mode, Enter, cut, refusals, foreign and big pastes, fill
   handle); Excel round trips with `scripts/excel-clipboard.ps1`: our XML Spreadsheet, HTML and text pasted into Excel
   (13 cells checked: formulas, values as shown, bold, number formats), the same through the app's own clipboard code
   (`clipboard_live put`, `-AsIs`), and Excel's live copy read by the app's reader (`dump -Run ... get`: 18 cells, the
@@ -328,21 +333,21 @@ checks used short values.
 ## M4 — Formatting (2026-12-19)
 - Start: the owner had no answers to give ("use the recommended answer for each"); there were no open questions.
   NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade. The M3 on-screen check was done first (above).
-- **Our own style model in `fs-calc`** (`style/`, `architecture.md` "Formatting"; told to the owner as a design
+- **Our own style model in `sg-calc`** (`style/`, `architecture.md` "Formatting"; told to the owner as a design
   change): styles.xml is read and written by us, so every format in a file survives (half-point sizes, double and
   accounting underlines, super/subscript, pattern and gradient fills, indents, rotation, shrink to fit, themes,
   named styles). IronCalc keeps a mirror with the same indexes for number formats. Number formats are formatted by
   us (`numfmt.rs`: sections, conditions, colors, fractions, `_x`, `*x`, scientific, dates and times, `####`), and
   General shortens numbers to fit the column like Excel.
-- `fs-core/src/format.rs`: one undoable `FormatCells` for every format change (cells, whole rows, whole columns
+- `sg-core/src/format.rs`: one undoable `FormatCells` for every format change (cells, whole rows, whole columns
   keep row/column formats like Excel's), Excel's 13 border presets, the painter's block (repeated over a bigger
   target), Merge & Center / Merge Across / Merge Cells / Unmerge with Excel's "keeps the upper-left value" warning,
   Excel's number format codes and Increase/Decrease Decimal. The selection, arrows, Enter/Tab and clicks treat
   merged areas as one cell.
-- `fs-render` draws fonts, sizes, colors, underline/double underline, strikethrough, fills, all 13 line styles,
+- `sg-render` draws fonts, sizes, colors, underline/double underline, strikethrough, fills, all 13 line styles,
   horizontal/vertical alignment, indent, wrap, shrink to fit, Fill alignment, rotation (and vertical text), merged
   areas, spilling text both ways for centered text, and `####` / shortened General numbers.
-- `fs-app`: a formatting strip (`toolbar.rs`: painter, font, size, B I U UU S, borders, fill, font color, alignment,
+- `sg-app`: a formatting strip (`toolbar.rs`: painter, font, size, B I U UU S, borders, fill, font color, alignment,
   orientation, indent, wrap, merge, number formats with a custom-code prompt, $ % , decimals, cell styles, Clear
   Formats) and Excel's shortcuts (Ctrl+B/I/U/2/3/4/5, Ctrl+Shift+~ ! @ # $ % ^ & _). Toggles follow the active cell.
   Rows without their own height fit bigger fonts and wrapped text, undone with the edit; Alt+Enter typing turns
@@ -355,11 +360,11 @@ checks used short values.
   `#,##0.00` number while scrolling (numbers are now summed from cached character widths) and non-default fonts
   always being measured (the cheap width bound now covers every font). Numbers in Measurements.
 - Proof: `excel-check.ps1` passes on all 16 saved copies; `excel-compare.ps1` finds every real file the same in
-  Excel (see Measurements for the big ones). New tests: fs-calc (formats kept through typing, Excel's number
-  formats, row/column formats, a full formatting round trip, General fitting), fs-core (format commands, borders,
-  painter, merges, decimals, merge-aware moves), fs-render (fills/borders order, merged text, `####`, wrapping,
-  centered spill, joined borders), fs-app (looks, bigger fonts grow the row and undo with it, Alt+Enter wraps,
-  toggles, number shortcuts, merge warning, painter), fs-io (every kept format round-trips, nothing reported lost).
+  Excel (see Measurements for the big ones). New tests: sg-calc (formats kept through typing, Excel's number
+  formats, row/column formats, a full formatting round trip, General fitting), sg-core (format commands, borders,
+  painter, merges, decimals, merge-aware moves), sg-render (fills/borders order, merged text, `####`, wrapping,
+  centered spill, joined borders), sg-app (looks, bigger fonts grow the row and undo with it, Alt+Enter wraps,
+  toggles, number shortcuts, merge warning, painter), sg-io (every kept format round-trips, nothing reported lost).
 
 ## On-screen check of M3 by Claude (2026-12-19, before M4)
 The computer-use tools reached the app this time (full-screen control). Every M3 line was tried except dragging
@@ -374,18 +379,18 @@ from Explorer, Alt+F4, Ctrl+F12/Shift+F12 and the Save button of the close promp
 - Seen once, not reproduced: the active cell jumped to the cell under the resting pointer after a Save As.
 
 ## M3 performance and fidelity pass (2026-12-19)
-Prompt: `.agents/prompts/m3-performance.md`. The owner approved our own .xlsx reader and writer inside `fs-calc` if a
+Prompt: `.agents/prompts/m3-performance.md`. The owner approved our own .xlsx reader and writer inside `sg-calc` if a
 spike met the targets; it did, so they replaced IronCalc's importer and exporter (`architecture.md` "Files").
 - NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade.
 - Profile first (50.6 MB file): IronCalc's importer 18.7 s, exporter 19.5 s, both one thread building XML trees.
-- **Reader** (`fs-calc/src/xlsx`): rows parsed on every core in 1 MB blocks, the rest by IronCalc's importer from a
+- **Reader** (`sg-calc/src/xlsx`): rows parsed on every core in 1 MB blocks, the rest by IronCalc's importer from a
   copy without rows. Identical to IronCalc's importer, cell by cell, on all 16 files (`examples/compare_read.rs`):
   50.6 MB file 2.08 s vs 16.7 s. Falls back to IronCalc's importer if it fails.
 - **Writer**: a snapshot of the workbook (the only part that needs the engine), then cells and shared strings
   written and deflated on every core and joined into one zip entry. Same parts as IronCalc's exporter on all 16
   files (`examples/compare_write.rs`): 50.6 MB file 1.8 s vs 19.6 s.
 - **Input waits only for the snapshot while saving** (0.4–0.8 s for the 50.6 MB file; target 1 s): `Engine::save_snapshot`
-  on the worker, writing afterwards without the engine (`fs_core::Exported`, `fs_io::write_file`).
+  on the worker, writing afterwards without the engine (`sg_core::Exported`, `sg_io::write_file`).
 - **Formula text is kept as written** for cells not edited since opening (`=(7*14)+B12` stays; `engine-gaps.md`
   #23 fixed), including shared-formula groups.
 - **Kept parts aren't held in memory**: the opened .xlsx is held open (read and delete shared, as Excel holds its
@@ -399,8 +404,8 @@ spike met the targets; it did, so they replaced IronCalc's importer and exporter
   `excel-compare.ps1` finds all 14 real files, the 1M-cell file and the 50.6 MB file identical in Excel, cell by cell
   (the two real files that used to differ in formula text now match). `excel-compare.ps1` now reads in row blocks:
   holding 11.3M cells in hashtables took over 4 GB.
-- New tests: fs-calc (bad files, unevaluated formulas, circular values, formula texts kept until edited, zip pieces,
-  column letters), fs-core (a loaded workbook saves without recalculating), fs-io round trips (parts from the held
+- New tests: sg-calc (bad files, unevaluated formulas, circular values, formula texts kept until edited, zip pieces,
+  column letters), sg-core (a loaded workbook saves without recalculating), sg-io round trips (parts from the held
   file, parts in memory), keep.rs (sheets read without their rows), source.rs (held file, positional readers).
 
 ## Short check before M3 (2026-12-19)
@@ -426,12 +431,12 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 ## Done
 - **M3 (2026-12-19)**
   - Start: NSH 0.10.1 and IronCalc 0.9.1 still the latest; the unticked M1/M2 items got model tests (above).
-  - `fs-calc`: `IronCalcEngine::from_xlsx`, `Engine::to_xlsx`, `sheet_names`, `rename_sheet`; IronCalc's importer and
+  - `sg-calc`: `IronCalcEngine::from_xlsx`, `Engine::to_xlsx`, `sheet_names`, `rename_sheet`; IronCalc's importer and
     exporter run inside `catch_unwind` (its exporter panics on a formula without a value: we recalculate first).
-  - `fs-core`: the recalculation job can also export (`Workbook::start_export` with an `Exporter` closure, on the
+  - `sg-core`: the recalculation job can also export (`Workbook::start_export` with an `Exporter` closure, on the
     worker, recalculating first only if needed); `Workbook::loaded` (formulas keep the file's values);
     `History::changes` (unsaved changes).
-  - `fs-io` (new): `open` (progress callback; .xlsx, .csv/.txt/.tsv, other files by content), `exporter` +
+  - `sg-io` (new): `open` (progress callback; .xlsx, .csv/.txt/.tsv, other files by content), `exporter` +
     `write_file` (temp file then rename: a failed save leaves the old file), `keep.rs` (what IronCalc drops, kept
     and spliced back; see `architecture.md` "Files"), `csv.rs` (encodings, delimiter detection, Excel-like typing,
     quoting), `recent.rs`, `recovery.rs` (AutoRecover store with per-app locks). 21 unit tests, 6 round-trip tests
@@ -455,24 +460,24 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
       are (0.64 s).
     - Result: 12 of 14 files identical in Excel, cell by cell; the other two differ only in formula text that
       IronCalc normalizes (`=(7*14)+B12` → `=7*14+B12`, `++` → `+`), with the same values (Known gaps).
-  - `fs-app`: `document.rs` (file state and the model's side of New/Open/Save/AutoRecover, 10 tests), `files.rs`
+  - `sg-app`: `document.rs` (file state and the model's side of New/Open/Save/AutoRecover, 10 tests), `files.rs`
     (File menu as a native popup: New, Open, Save, Save As, 10 recent files, Exit; Ctrl+N, Ctrl+O, Ctrl+F12, Ctrl+S,
     Shift+F12, F12; "Want to save your changes to 'Book1'?" before New, Open and closing, including the window's
     close button and Alt+F4; warnings before a save loses something; opening on a worker with progress in the status
-    bar; dropped files; `fs-app.exe <file>`; AutoRecover every 10 minutes at a pause in typing, offered back after a
+    bar; dropped files; `sg-app.exe <file>`; AutoRecover every 10 minutes at a pause in typing, offered back after a
     crash). Title bar "Budget - FastSpreadsheet"; status bar "Opening x (45%)", "Saving x...", and "Sheet Data (1 of
     2)" for workbooks with several sheets (tabs are M6).
 - **M2 (2026-12-19)**
   - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest; no open questions or owner notes to apply.
   - Measured first: recalculation after editing a cell 10,000 formulas depend on takes 4 ms (target 100 ms).
-  - `fs-calc`: `Engine` is `Send`; cell snapshots for undo (`snapshot`/`restore`, spill-aware), `filled_cells`,
+  - `sg-calc`: `Engine` is `Send`; cell snapshots for undo (`snapshot`/`restore`, spill-aware), `filled_cells`,
     `circular_cells`, `formula_error` (parse check incl. trailing text), `shift_input` (Ctrl+Enter), and
     `formula_references` / `cycle_reference` (F4). `#CIRC!` shows as 0. 19 tests.
-  - `fs-core`: `SetCells` (typing, fill, clear; undoable), `Workbook` dirty flag + `RecalcJob` (engine lent to a
+  - `sg-core`: `SetCells` (typing, fill, clear; undoable), `Workbook` dirty flag + `RecalcJob` (engine lent to a
     worker, panics caught), `CellEditor` (Enter/Edit/Point modes, pointing, F4, colored references, auto-closing
     parentheses), `Selection::advance` (Enter/Tab inside a selection), `CellRange::parse` (name box). 45 tests.
-  - `fs-render`: colored reference outlines (`RefOutline`).
-  - `fs-app`: `editing.rs` (all input through `GridModel::input`, input queue while recalculating, commits,
+  - `sg-render`: colored reference outlines (`RefOutline`).
+  - `sg-app`: `editing.rs` (all input through `GridModel::input`, input queue while recalculating, commits,
     pointing, name box, editor geometry; 16 tests + 2 measurements), formula bar row (name box, ✗ ✓, fx,
     formula text box), in-cell editor over the canvas, editing keys, recalculation on a worker thread via
     `blocking`, dialogs via `alert_dialog`. Status bar: Ready/Enter/Edit/Point, End Mode, "Calculating...",
@@ -481,16 +486,16 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - **M1 (2026-12-19)**
   - Spike first: a canvas grid over 1,000,000 filled rows holds 60 fps in dev-release (Measurements), so M1 was
     built on NSH `canvas`.
-  - `fs-calc`: `Engine` gained value kinds, blank test, used extent, row heights / column widths in Excel units
+  - `sg-calc`: `Engine` gained value kinds, blank test, used extent, row heights / column widths in Excel units
     (custom and hidden), setters, and frozen panes.
-  - `fs-render`: `Axis` (sparse custom sizes with prefix sums, f64 offsets), Excel units, `SheetLayout` +
+  - `sg-render`: `Axis` (sparse custom sizes with prefix sums, f64 offsets), Excel units, `SheetLayout` +
     `Viewport` (visible lines, frozen panes, scroll clamping, reveal, hit-testing incl. resize grips),
     `TextWidthCache`, and `scene::build` → a display list (cells with Excel alignment and text overflow into blank
     neighbours, gridlines, headers with selection highlight, selection tint/border, frozen-pane lines, resize
     guide). 31 tests.
-  - `fs-core`: `Selection`, `Navigator` (Excel keys incl. End mode and Ctrl+arrow data edges), `Workbook` (cached
+  - `sg-core`: `Selection`, `Navigator` (Excel keys incl. End mode and Ctrl+arrow data edges), `Workbook` (cached
     used extent), `History` + `SetColumnWidths`, `SetRowHeights`, `SetFrozenPanes`. 27 tests.
-  - `fs-app`: `GridModel` (`model.rs`, 15 tests) + NSH canvas view (`grid.rs`), toolbar with Freeze/Unfreeze
+  - `sg-app`: `GridModel` (`model.rs`, 15 tests) + NSH canvas view (`grid.rs`), toolbar with Freeze/Unfreeze
     Panes, status bar (active cell, "3R x 2C" while dragging, End Mode, messages).
     - Mouse: click, drag (auto-scrolls past the edges), Shift+click, Ctrl+click (several blocks), row/column header
       click and drag, Shift/Ctrl on headers, corner = select all, wheel (3 rows per notch, Shift = sideways).
@@ -501,18 +506,18 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
       dragged one is selected), double-click to autofit (columns: widest text; rows: default height).
     - `--scroll-bench` measurement mode.
 - **M0 (2026-12-19)**
-  - Git repo; Cargo workspace (`crates/*`: fs-core, fs-calc, fs-io, fs-render, fs-app), edition 2024,
+  - Git repo; Cargo workspace (`crates/*`: sg-core, sg-calc, sg-io, sg-render, sg-app), edition 2024,
     workspace lints (`unsafe_code` denied; `unwrap`/`expect`/`dbg!`/`todo!` warn, so `-D warnings` rejects them).
   - Build profiles from `architecture.md`, plus `dev-release` with `codegen-units = 16`, `incremental = true`.
   - `.cargo/config.toml`: `rust-lld.exe` linker (kept: faster, see Measurements).
   - `scripts/check.ps1` (fmt, clippy `-D warnings`, tests) and `scripts/build-times.ps1` (clean/incremental timings
     with both linkers, in its own target folder).
-  - `fs-calc`: `Engine` trait + `IronCalcEngine` (IronCalc `Model`): set input, formula-bar content, formatted
+  - `sg-calc`: `Engine` trait + `IronCalcEngine` (IronCalc `Model`): set input, formula-bar content, formatted
     value, evaluate; coordinates checked against Excel's limits. 5 tests.
-  - `fs-core`: `CellRef` with A1 parsing/printing (`$` and case ignored, like the name box), column letters. 5 tests.
-  - `fs-app`: NSH 0.9.0 pure-Rust app; opens a 1200 × 800 window showing an engine check (`=SUM(2, 40) = 42`) and
+  - `sg-core`: `CellRef` with A1 parsing/printing (`$` and case ignored, like the name box), column letters. 5 tests.
+  - `sg-app`: NSH 0.9.0 pure-Rust app; opens a 1200 × 800 window showing an engine check (`=SUM(2, 40) = 42`) and
     the time to first frame. `--startup-bench <file>` for measurements. Headless `nsh test nsh.json --trace` works.
-  - `fs-io`, `fs-render`: crates exist with docs only; work starts in M3 and M1.
+  - `sg-io`, `sg-render`: crates exist with docs only; work starts in M3 and M1.
   - Docs: `nsh-notes.md`, `engine-gaps.md`; `architecture.md` and AGENTS.md (Commands) updated.
 
 ## In progress
@@ -631,7 +636,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M4) A format change fits at most 10,000 rows to their text (whole columns of a big sheet keep their heights).
 - (M4) The toolbar buttons are words, not icons; the pointer doesn't change while the format painter is armed.
 - (M3) **Nothing of M3 was seen on screen** (File menu, dialogs, close prompt, drop, recovery offer, progress in the
-  status bar): the logic is tested in `GridModel` and `fs-io`, the NSH wiring isn't. M3 list in `onscreen-checks.md`.
+  status bar): the logic is tested in `GridModel` and `sg-io`, the NSH wiring isn't. M3 list in `onscreen-checks.md`.
 - (M3 pass) **Saving needs a copy of the workbook** while it writes (that is what lets input go on): the 50.6 MB
   file is 700 MB open and peaks at 1.5 GB while saving. A copy-on-write store would avoid it; not worth it yet.
 - (M3 pass) Small files save in 50–110 ms, of which our work is 10–15 ms; the rest is creating, flushing
@@ -643,7 +648,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M3 pass) Saving as CSV still writes the text while the engine is out (input waits): fine for normal sheets, long
   for millions of cells.
 - (M3 pass) Our reader and writer use IronCalc's public `Workbook` types: on an IronCalc upgrade, run
-  `compare_read` and `compare_write` (fs-calc examples) on the real and generated files.
+  `compare_read` and `compare_write` (sg-calc examples) on the real and generated files.
 - (M3 pass) The 1M-cell file peaks at 1.35× its memory once open while opening (103 vs 76 MB; the 50.6 MB file 1.03×):
   row blocks in flight weigh more next to a small workbook.
 - (M3) A table whose header cell is edited may be repaired by Excel (the table part keeps the old column name).
@@ -685,7 +690,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - (M2) The caret position after a change in the text box is guessed from the text difference until the box
   reports its selection (ambiguous for repeated letters; the box's report corrects it).
 - Autofit of a column with ~1M values takes 0.5–1.0 s on the engine thread (formats every value; `engine-gaps.md`
-  #15). Fine for normal sheets; to fix with a column iterator in `fs-calc` or by moving it off-thread.
+  #15). Fine for normal sheets; to fix with a column iterator in `sg-calc` or by moving it off-thread.
 - Resizing more than 1,000 selected whole columns/rows at once (e.g. select all, then drag) resizes only the dragged
   one. Excel changes the sheet's default size there; not done in M4 (formatting all columns uses the sheet's column
   formats, sizes don't).
@@ -702,7 +707,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - No headless UI test file (`*.test.tsx`) yet: the grid's and editor's behaviour is tested in `GridModel` without
   NSH; the NSH wiring (focus, key bindings, text boxes, pointer events) was checked on screen by Claude on
   2026-12-19. All four bugs found were in that wiring, so an NSH-level test of it is worth adding (M3 or later).
-- `nsh run` (NSH's hot-restart dev host) not tried yet; `cargo run -p fs-app` works.
+- `nsh run` (NSH's hot-restart dev host) not tried yet; `cargo run -p sg-app` works.
 - Cold start was measured from `main` to the first frame callback, plus launch-to-exit with hyperfine. A true
   first-boot cold start (empty file cache) wasn't measured.
 ## Measurements
@@ -711,15 +716,15 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-18 | Clean build, dev, MSVC link.exe (shared target dir, first build) | 391 s |
 | 2026-12-19 | Clean build, dev, link.exe / rust-lld | 435 s / 401 s |
 | 2026-12-19 | Clean build, dev-release, link.exe / rust-lld | 307 s / 298 s |
-| 2026-12-19 | Incremental dev after editing fs-app / fs-calc, link.exe | 4.7 s / 4.4 s |
-| 2026-12-19 | Incremental dev after editing fs-app / fs-calc, rust-lld | 3.9 s / 3.7 s |
-| 2026-12-19 | Incremental dev-release after editing fs-app / fs-calc, link.exe | 5.2 s / 4.5 s |
-| 2026-12-19 | Incremental dev-release after editing fs-app / fs-calc, rust-lld | 3.7 s / 3.1 s |
+| 2026-12-19 | Incremental dev after editing sg-app / sg-calc, link.exe | 4.7 s / 4.4 s |
+| 2026-12-19 | Incremental dev after editing sg-app / sg-calc, rust-lld | 3.9 s / 3.7 s |
+| 2026-12-19 | Incremental dev-release after editing sg-app / sg-calc, link.exe | 5.2 s / 4.5 s |
+| 2026-12-19 | Incremental dev-release after editing sg-app / sg-calc, rust-lld | 3.7 s / 3.1 s |
 | 2026-12-18 | First `nsh test` (builds crate + headless runner) | 7 min 47 s + 7 min 17 s |
 | 2026-12-19 | Cold start to first frame, dev-release (target < 500 ms), 12 runs | median 177 ms (162–229) |
 | 2026-12-19 | Launch to exit incl. first frame and quit, hyperfine, dev-release | 234 ms ± 3 |
 | 2026-12-18 | Cold start to first frame, dev build, 1 run | 304 ms |
-| 2026-12-19 | fs-app.exe size, dev-release (no LTO) | 23.9 MB |
+| 2026-12-19 | sg-app.exe size, dev-release (no LTO) | 23.9 MB |
 | 2026-12-19 | Cold start to first frame, dev-release, M1 grid (target < 500 ms), 5 runs | median 194 ms (178–249) |
 | 2026-12-19 | Scroll 1,000,000 × 10 filled cells, 1200 × 738 pt view, dev-release: frame gap mean (60 fps = 16.7 ms) | 16.7 ms in every phase (wheel 3 rows/frame, fast 40 rows/frame, jumps 25,000 rows/frame) |
 | 2026-12-19 | Same: grid code per frame (build display list + record), mean / p95 (target < 16, ideally < 4 ms) | wheel 0.74 / 0.96, fast 3.00 / 3.56, jumps 1.87 / 5.12 ms |
@@ -750,8 +755,8 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 | 2026-12-19 | M3 pass: Excel cell-by-cell compare of the 50.6 MB file (`excel-compare.ps1`, row blocks) | 11,280,000 cells, same; 457 s |
 | 2026-12-19 | Cold start to first frame, dev-release, after the M3 pass vs before it, alternating, 7 runs each | median 272 ms vs 266 ms (target < 500 ms) |
 | 2026-12-19 | M2 recalc, 10,000 dependents, after the M3 pass | median 4.4 ms (target 100 ms) |
-| 2026-12-19 | M3 pass, `fs-app.exe big-50mb.xlsx`: launch to the title showing the file, 5 runs (target < 5 s) | 2.99–3.31 s, peak 776–787 MB |
-| 2026-12-19 | M3 pass, while `fs-app` has the file open: write-open / read-open / Excel | refused / allowed / opens read-only |
+| 2026-12-19 | M3 pass, `sg-app.exe big-50mb.xlsx`: launch to the title showing the file, 5 runs (target < 5 s) | 2.99–3.31 s, peak 776–787 MB |
+| 2026-12-19 | M3 pass, while `sg-app` has the file open: write-open / read-open / Excel | refused / allowed / opens read-only |
 | 2026-12-19 | M4 scroll 1,000,000 × 10, every cell formatted (`--bench-formatted`), 1200 × 638 pt view, dev-release: frame gap mean / grid code mean, p95 (target 60 fps, grid < 16, ideally < 4 ms) | wheel 16.8 / 1.34, 1.88; fast 16.7 / 3.10, 3.83; jumps 16.7 / 2.07, 3.83 ms (before the measuring fix: fast 20.1 / 7.90 ms) |
 | 2026-12-19 | Same, plain cells (M4 build) | wheel 16.8 / 1.11; fast 16.7 / 2.79; jumps 16.7 / 2.25 ms |
 | 2026-12-19 | Same formatted, 1918 × 990 pt view, first build | wheel 16.8 / 1.72; fast 20.4 / 4.16; jumps 20.0 / 3.34 ms (about 50 fps: missed) |
@@ -873,7 +878,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M7) A small piece of unsafe code (`alt_key.rs`) for Alt and menu letters, the only one in the workspace.
 - (M7) One row of buttons per tab, close to Excel's Simplified Ribbon, with the classic ribbon's group names.
 - (M7) Excel's key tips where Excel has the command; folded groups use Z and a letter (ZF for Font, ZG for Editing).
-- (M7) `FS_APPEARANCE=light` or `dark` shows either look without changing Windows' setting (for checks).
+- (M7) `SG_APPEARANCE=light` or `dark` shows either look without changing Windows' setting (for checks).
 - (M6) Deleting a sheet can be undone (Ctrl+Z), unlike Excel; the warning says so. Empty sheets go without a warning,
   as in Excel.
 - (M6) Sheet ids are never reused after a delete (Excel does the same in practice), so kept parts can't be confused.
@@ -891,10 +896,10 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
   Excel does, in the same undo step (at most 256 columns and 10,000 cells looked at, so a whole-column
   format stays fast). Columns sized by hand keep their width and show ####.
 - Pure-Rust NSH app (no TSX/QuickJS): fits "Rust with an NSH UI", no JS VM at startup.
-- `fs-calc` wraps IronCalc's `Model`, not `UserModel`: our own `Command`s own undo (AGENTS.md rule), and `UserModel`
+- `sg-calc` wraps IronCalc's `Model`, not `UserModel`: our own `Command`s own undo (AGENTS.md rule), and `UserModel`
   recalculates after every edit. Revisit in M2.
 - Rows/columns are 1-based everywhere, like Excel and IronCalc.
-- `fs-core` depends on `fs-calc`; `fs-io` goes through `fs-calc` for xlsx (only `fs-calc` imports IronCalc).
+- `sg-core` depends on `sg-calc`; `sg-io` goes through `sg-calc` for xlsx (only `sg-calc` imports IronCalc).
 - Default locale `en`, timezone `UTC` for new workbooks until there are settings (IronCalc requires both).
 - Release builds use the Windows GUI subsystem; dev builds keep a console for logs.
 - App id `dev.fastspreadsheet.app` (Windows taskbar grouping). Change before packaging if the owner wants another.
@@ -905,8 +910,8 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M1) Double-click autofit leaves empty columns as they are.
 - (M1) Wheel: 3 rows per notch; Shift+wheel scrolls sideways; touchpads scroll by their points.
 - (M1) Freeze Panes is a toolbar button (no ribbon yet); Alt+W,F,F isn't wired.
-- (M1) Interaction logic lives in `fs-app/src/model.rs` (plain Rust, tested) rather than fs-core: it needs the
-  view's geometry and text measurement; selection/navigation/commands themselves are in fs-core.
+- (M1) Interaction logic lives in `sg-app/src/model.rs` (plain Rust, tested) rather than sg-core: it needs the
+  view's geometry and text measurement; selection/navigation/commands themselves are in sg-core.
 
 - (M2) Excel's editing model: typing replaces (Enter mode), F2/double-click/formula bar edit (Edit mode),
   arrows in Enter mode store and move, or point inside a formula; clicks point where a reference can go.
@@ -920,7 +925,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M2) The in-cell editor is a text box over the cell with Calibri 11 and a thin accent border; it grows right to
   the view's edge and down with its lines (Excel wraps at the edge; we stop growing).
 
-- (M3) **Keeping what IronCalc drops**: our own splicing of the original file's XML and parts (`fs-io/keep.rs`),
+- (M3) **Keeping what IronCalc drops**: our own splicing of the original file's XML and parts (`sg-io/keep.rs`),
   not `umya-spreadsheet` (a second full xlsx model, heavy, and it rewrites what it keeps). This was
   `architecture.md`'s fallback; it needs no new crate (zip and quick-xml come with IronCalc).
 - (M3) Before a save that loses something, one warning per file listing it (Save Anyway / Cancel), like Excel's
@@ -946,7 +951,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
   saving never loses content. Excel flushes too.
 
 - (M4) **Our own style model** instead of IronCalc's styles (`architecture.md` "Formatting"): IronCalc's model
-  can't hold half the formats in the owner's files. It lives in `fs-calc` (the only crate touching IronCalc) and
+  can't hold half the formats in the owner's files. It lives in `sg-calc` (the only crate touching IronCalc) and
   needed no new crate.
 - (M4) Toggle buttons (B, I, U, S, Wrap, alignment) follow the active cell, as Excel's. Center/Left/Right on a cell
   that already has it goes back to General. Merge & Center on a merged cell unmerges.
@@ -958,7 +963,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M4) Format buttons and shortcuts go through the input queue (they wait for a running recalculation, like typing)
   and do nothing while a cell is edited.
 - (M4) The toolbar is a strip of word buttons and native drop-down menus until the ribbon (M7).
-- (M5) **New dependency `clipboard-win`** (fs-app, Windows only): NSH can't write Excel's `XML Spreadsheet` (how
+- (M5) **New dependency `clipboard-win`** (sg-app, Windows only): NSH can't write Excel's `XML Spreadsheet` (how
   formulas travel) or read HTML; the crate is small, maintained and keeps the unsafe Win32 calls out of our code.
 - (M5) **Edits over 50,000 cells run on the recalculation worker** (with their undo and redo), input waiting meanwhile
   as for a long recalculation: the alternative was freezing the UI for up to 3 s per 1,000,000 cells.
@@ -1001,7 +1006,7 @@ corners) are the owner's when convenient.
   `UserModel`: our `Command`s own undo. Keep the app id `dev.fastspreadsheet.app`.
 - Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of
   each milestone (part of the `milestone-checkpoint` skill).
-- `crates/fs-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
+- `crates/sg-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
 
 ## Next step
 1. M13 (Nothing lost on saving) from `roadmap.md`, when the owner says to start. M14 (automatic updates) needs two decisions first ("Open

@@ -1,0 +1,17 @@
+[package]
+name = "sg-core"
+description = "Selegrid: workbook model wrapper, selection, commands and undo/redo. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sg-calc = { version = "0.1.0", path = "../sg-calc" }
+log = "0.4.35"
+
+[dev-dependencies]
+sg-io = { path = "../sg-io" }

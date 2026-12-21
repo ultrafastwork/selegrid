@@ -8,9 +8,9 @@
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files, [switch]$OursOnly)
 $ErrorActionPreference = 'Stop'
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-io --example pictures
+cargo build -q -p sg-io --example pictures
 if ($LASTEXITCODE) { exit 1 }
-$out = Join-Path ([IO.Path]::GetTempPath()) "fs-excel-pictures-$PID"
+$out = Join-Path ([IO.Path]::GetTempPath()) "sg-excel-pictures-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # Each object: sheet, name, placement, degrees, left, top, width, height (pt).

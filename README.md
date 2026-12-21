@@ -26,7 +26,7 @@ UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 ## Build and run
 
 ```powershell
-cargo run -p fs-app                      # dev build; $env:RUST_LOG='info' for logs
+cargo run -p sg-app                      # dev build; $env:RUST_LOG='info' for logs
 cargo build --profile dev-release        # optimized build for performance checks
 ./scripts/build-installer.ps1            # installer (needs Inno Setup)
 ./scripts/check.ps1                      # fmt, clippy -D warnings, tests (run before every commit)
@@ -39,11 +39,11 @@ about 270 crates. Rebuilds after an edit take 3–4 seconds.
 
 | Path | What |
 |---|---|
-| `crates/fs-core` | Workbook model, cell addresses, selection, undoable commands. No UI. |
-| `crates/fs-calc` | Thin adapter over IronCalc. The only crate that imports it. |
-| `crates/fs-io` | `.xlsx` and `.csv` open and save, keeping what the engine drops. |
-| `crates/fs-render` | Grid layout math. No UI types. |
-| `crates/fs-app` | The NSH application. The only crate that imports NSH. |
+| `crates/sg-core` | Workbook model, cell addresses, selection, undoable commands. No UI. |
+| `crates/sg-calc` | Thin adapter over IronCalc. The only crate that imports it. |
+| `crates/sg-io` | `.xlsx` and `.csv` open and save, keeping what the engine drops. |
+| `crates/sg-render` | Grid layout math. No UI types. |
+| `crates/sg-app` | The NSH application. The only crate that imports NSH. |
 | `scripts/` | `check.ps1`, `build-times.ps1`, `excel-check.ps1` (opens files in Excel), `measure-open.ps1` |
 | `.agents/` | Plans, design docs and procedures for the AI agents that build this project ([AGENTS.md](AGENTS.md)) |
 
@@ -54,5 +54,5 @@ Design notes: [architecture](.agents/docs/architecture.md), [performance targets
 
 Not chosen yet. All rights reserved until a license is added.
 
-The icons in `crates/fs-app/icons/fluent` are Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
-under the MIT license ([LICENSE](crates/fs-app/icons/fluent/LICENSE)).
+The icons in `crates/sg-app/icons/fluent` are Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
+under the MIT license ([LICENSE](crates/sg-app/icons/fluent/LICENSE)).

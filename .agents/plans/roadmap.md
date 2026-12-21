@@ -4,7 +4,7 @@ Work one milestone at a time. A milestone is done when its items work, the `mile
 
 ## M0 — Setup
 - Git repo, Cargo workspace with the crates from `architecture.md`, build profiles, `scripts/check.ps1`.
-- NSH: check the installed version and docs, then get an NSH window open from `fs-app`. Write `nsh-notes.md`.
+- NSH: check the installed version and docs, then get an NSH window open from `sg-app`. Write `nsh-notes.md`.
 - IronCalc: read its docs and limits, then write `engine-gaps.md`.
 - Measure clean and incremental build times, with and without `rust-lld`.
 

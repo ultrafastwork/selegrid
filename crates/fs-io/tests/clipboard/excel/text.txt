@@ -1,6 +1,0 @@
-Name	Amount	Date	Double
-Apples	1,234.50	1/31/2026	2469
-"Line one
-line two"	-7.00	25%	1,227.50
-"tab	here"	TRUE	007	#DIV/0!
-Merged title			Big

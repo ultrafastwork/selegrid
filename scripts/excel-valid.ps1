@@ -6,9 +6,9 @@
 param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Files)
 $ErrorActionPreference = 'Stop'
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-io --example valid_checks
+cargo build -q -p sg-io --example valid_checks
 if ($LASTEXITCODE) { exit 1 }
-$out = Join-Path ([IO.Path]::GetTempPath()) "fs-excel-valid-$PID"
+$out = Join-Path ([IO.Path]::GetTempPath()) "sg-excel-valid-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # The rule of each cell in `$cells`, and whether its content fits it.

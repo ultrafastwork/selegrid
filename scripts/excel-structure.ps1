@@ -1,5 +1,5 @@
 # Makes the same structure edits in the installed Excel (hidden, COM) and in
-# FastSpreadsheet (crates/fs-core/examples/structure_edits.rs), then checks
+# FastSpreadsheet (crates/sg-core/examples/structure_edits.rs), then checks
 # that Excel opens ours without repairs and compares the two cell by cell
 # (excel-compare.ps1). The original is only read.
 # Usage: ./scripts/excel-structure.ps1 original.xlsx out-folder edit [edit ...]
@@ -91,7 +91,7 @@ try {
 }
 
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-core --example structure_edits
+cargo build -q -p sg-core --example structure_edits
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 & (Join-Path $target 'debug\examples\structure_edits.exe') $source $byUs @Edits
 if ($LASTEXITCODE -ne 0) { throw 'structure_edits failed' }

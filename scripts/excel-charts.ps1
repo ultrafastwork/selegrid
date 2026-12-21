@@ -11,10 +11,10 @@
 param([Parameter(ValueFromRemainingArguments)][string[]]$Files, [switch]$Made)
 $ErrorActionPreference = 'Stop'
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-cargo build -q -p fs-io --example charts
+cargo build -q -p sg-io --example charts
 if ($LASTEXITCODE) { exit 1 }
 $list = Join-Path $target 'debug\examples\charts.exe'
-$out = Join-Path ([IO.Path]::GetTempPath()) "fs-excel-charts-$PID"
+$out = Join-Path ([IO.Path]::GetTempPath()) "sg-excel-charts-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 $kinds = @{
@@ -93,7 +93,7 @@ try {
     $excel.DisplayAlerts = $false
     if ($Made) {
         $path = Join-Path $out 'made.xlsx'
-        $cases = cargo run -q -p fs-app --example chart_cases -- $path
+        $cases = cargo run -q -p sg-app --example chart_cases -- $path
         if ($LASTEXITCODE) { throw 'the example failed' }
         $book = $excel.Workbooks.Open($path, 0, $true)
         $ws = $book.Worksheets.Item(1)

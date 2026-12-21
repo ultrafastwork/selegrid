@@ -4,7 +4,7 @@ My on-screen check of M3: not done yet. (If I add notes here, fix what they repo
 
 Test files: generate the big ones as AGENTS.md "Commands" describes (1M cells, 50.6 MB). My real workbooks are in <owner's workbooks folder> — copy them to D:\cargo-target\real-files (never edit the originals, never commit them).
 
-I approve writing our own .xlsx reader and writer inside fs-calc (the only crate that imports IronCalc), building IronCalc's Workbook directly, if the spike below shows it meets the targets.
+I approve writing our own .xlsx reader and writer inside sg-calc (the only crate that imports IronCalc), building IronCalc's Workbook directly, if the spike below shows it meets the targets.
 
 Order of work:
 1. If a newer NSH has been released, upgrade as "Version" in .agents/docs/nsh-notes.md describes.

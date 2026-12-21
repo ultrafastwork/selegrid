@@ -2,7 +2,7 @@
 
 What we learned about NSH (Native Shell) by reading the installed CLI and the crate sources. Never write NSH APIs
 from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src/*/nsh-core-<version>` (and
-`nsh-base-<version>`, `nsh-platform-windows-<version>`; `<version>` is the pin in `crates/fs-app/Cargo.toml`,
+`nsh-base-<version>`, `nsh-platform-windows-<version>`; `<version>` is the pin in `crates/sg-app/Cargo.toml`,
 **0.10.1** now). Online docs: <https://nsh.dev>, model-readable at <https://nsh.dev/llms.txt>.
 
 ## Version
@@ -14,11 +14,11 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 - At the start of each milestone, check for a newer release: `scoop status` (or `scoop info nsh`) and
   `cargo search nsh-core --limit 1`. If there is one (the owner asked for the latest, so this is pre-approved):
   1. `scoop update nsh`, then `nsh --version`.
-  2. Set every `nsh-*` pin in `crates/fs-app/Cargo.toml` to that exact version (`=x.y.z`) and `cargo build -p fs-app`.
+  2. Set every `nsh-*` pin in `crates/sg-app/Cargo.toml` to that exact version (`=x.y.z`) and `cargo build -p sg-app`.
   3. Compare the public items of the files the APIs below come from (`element/host.rs`, `element/builder.rs`,
      `ops.rs`, `element/ambient.rs`, and `nsh-platform-windows`'s `app.rs`, `fps.rs`, `canvas.rs`) between the old
      and new sources, fix what broke, and note changes in "Upgrades" below.
-  4. Delete `crates/fs-app/.nsh/rust` (generated runners for the old version; `nsh test` regenerates them).
+  4. Delete `crates/sg-app/.nsh/rust` (generated runners for the old version; `nsh test` regenerates them).
   5. Update the version numbers here and in `README.md`, then run `./scripts/check.ps1` and commit.
 - The scoop install has no local docs besides `README.md`; the crate sources are the reference (well commented).
 
@@ -40,12 +40,12 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 
 ## Project layout and commands
 
-- `crates/fs-app` is a Rust NSH app: `nsh.json` (`"rust": "."`, `"root": "App"`), `src/lib.rs` (root component
-  `App`, registered with `#[native_module("fs-app/native")]`), `src/main.rs` (`nsh_platform_windows::run_app`).
-- Run the app: `cargo run -p fs-app` (dev build; console shows logs with `$env:RUST_LOG='info'`).
+- `crates/sg-app` is a Rust NSH app: `nsh.json` (`"rust": "."`, `"root": "App"`), `src/lib.rs` (root component
+  `App`, registered with `#[native_module("sg-app/native")]`), `src/main.rs` (`nsh_platform_windows::run_app`).
+- Run the app: `cargo run -p sg-app` (dev build; console shows logs with `$env:RUST_LOG='info'`).
   Release-profile builds use the Windows GUI subsystem (no console).
-- `nsh run crates/fs-app`: dev host with rebuild-and-restart on Rust changes. Not tried yet (it builds another
-  runner, ~7 min the first time); `cargo run -p fs-app` is the command we use.
+- `nsh run crates/sg-app`: dev host with rebuild-and-restart on Rust changes. Not tried yet (it builds another
+  runner, ~7 min the first time); `cargo run -p sg-app` is the command we use.
 - `nsh test`: runs `cargo test` of the crates, then `*.test.tsx` files headless (the Rust root is opened with
   `open(".")` from `nsh/test`; `app.texts()`, `app.press("Label")`). `nsh test nsh.json --trace` shows what the root
   mounts and each commit's time. We use plain `cargo test` for logic; headless NSH tests are for UI wiring.
@@ -65,7 +65,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   will be drawn (M1).** Risk to measure in M1: every scroll step records a new op list on the engine thread and ships
   it to the UI thread.
 - Text width: `measure_text(font: &str, text: &str) -> Points` (CSS font shorthand, platform text engine). Feeds the
-  text-measurement cache in `fs-render`.
+  text-measurement cache in `sg-render`.
 - Input on any element (`Interactive` trait, `element/builder.rs`): `on_press`, `on_press_down`/`on_press_up`,
   `on_mouse_move`, `on_mouse_enter`/`leave`, `on_wheel` (an element listening takes the wheel from scroll views),
   `on_key_down`/`on_key_up`, `capture_keys`, `on_context_menu`, `on_focus`/`on_blur`, `focusable`, `on_layout`
@@ -205,7 +205,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 
 - **Clipboard**: `set_clipboard_item(ClipboardItem { text, html })` and `clipboard_text()` only: no custom formats
   (Excel's `XML Spreadsheet`), no reading HTML, no sequence number. We use the `clipboard-win` crate on worker
-  threads instead (`fs-app/src/system_clipboard.rs`); opening the clipboard with no owner window works from any
+  threads instead (`sg-app/src/system_clipboard.rs`); opening the clipboard with no owner window works from any
   thread (checked against Excel with `examples/clipboard_live.rs`).
 - **Animated canvas arguments**: `Painter::line_dash_offset(impl Into<CanvasArg>)` takes `&AnimatedValue`
   (`CanvasArg: From<&A: Animated>`), so a value animated with
@@ -293,7 +293,7 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   none. Dropped files: `FileDropEvent.page_position`.
 - `svg::rasterize` gives premultiplied pixels.
 - **`nsh test <file>.test.ts --target windows --headless`** drives the app in its real window, off the screen (first build
-  about 14 minutes into `crates/fs-app/target`, then seconds). `app.keyboard.down("ctrl")` holds a key during `app.drag`; its
+  about 14 minutes into `crates/sg-app/target`, then seconds). `app.keyboard.down("ctrl")` holds a key during `app.drag`; its
   docs say not on Windows, but it works. `drag` and `dropFiles` act on the middle of a view (`.test_id("grid")`), so the window's
   size decides where. `keyboard.press` doesn't reach a window in the background: press a button instead. `texts()` leaves
   inputs out: `value("id:name-box")`. Give the test file itself, not its folder. `nsh init` in an empty folder writes the API's
@@ -343,12 +343,12 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
 
 ## Verified on this machine (2026-12-18, nsh 0.9.0)
 
-- `cargo run -p fs-app` opens the window (Win32 + Direct2D). It compiled on the first try against the APIs above.
-- `nsh test nsh.json --trace` (run in `crates/fs-app`) works on our workspace member: it built the crate (7 min 47 s)
+- `cargo run -p sg-app` opens the window (Win32 + Direct2D). It compiled on the first try against the APIs above.
+- `nsh test nsh.json --trace` (run in `crates/sg-app`) works on our workspace member: it built the crate (7 min 47 s)
   and then its own headless runner in `.nsh/rust/test` (7 min 17 s) the first time, then opened the root headless
   and printed the mount tree: the four text lines, frames, and `perf commit: 2382µs`. The headless window is
   390 × 844 pt (a phone size) unless a test sets one. `.nsh/` is generated and ignored by git.
-- `nsh test` builds into `crates/fs-app/target` (about 4 GB), **not** the shared `D:\cargo-target`, so it duplicates
+- `nsh test` builds into `crates/sg-app/target` (about 4 GB), **not** the shared `D:\cargo-target`, so it duplicates
   the normal build. Ignored by git; safe to delete (the next `nsh test` rebuilds it in ~15 min).
 - `request_animation_frame` did not fire before the headless run ended (the text still said "measuring…"); in
   the real window it fires and the first-frame time shows.
@@ -392,5 +392,5 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   `<id>` in the `Run` key (login item: off); `%LOCALAPPDATA%\<id>\WebView2` (web views: none) and the image cache under
   `%LOCALAPPDATA%\<id>` (images it downloads: none; this machine has no such folder). **Everything NSH stores for us is in
   `AppOptions::data_dir`**: `storage.json` (the window's place) and, if it logs to files, `logs`. So moving our
-  `%APPDATA%` folder (`fs-io`'s `folders.rs`) moves NSH's too; the old id left nothing to clean up.
+  `%APPDATA%` folder (`sg-io`'s `folders.rs`) moves NSH's too; the old id left nothing to clean up.
 - `%APPDATA%\default` on this machine is NSH's storage from before we set `data_dir` (M12): not ours to move or delete.

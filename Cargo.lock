@@ -730,69 +730,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-app"
-version = "0.1.0"
-dependencies = [
- "clipboard-win",
- "env_logger",
- "fs-calc",
- "fs-core",
- "fs-io",
- "fs-render",
- "log",
- "nsh-base",
- "nsh-core",
- "nsh-platform-windows",
- "winprint",
- "winresource",
-]
-
-[[package]]
-name = "fs-calc"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "crc32fast",
- "flate2",
- "ironcalc",
- "log",
- "memchr",
- "quick-xml",
- "zip",
-]
-
-[[package]]
-name = "fs-core"
-version = "0.1.0"
-dependencies = [
- "fs-calc",
- "fs-io",
- "log",
-]
-
-[[package]]
-name = "fs-io"
-version = "0.1.0"
-dependencies = [
- "fs-calc",
- "image",
- "log",
- "memchr",
- "quick-xml",
- "rust_xlsxwriter",
- "zip",
-]
-
-[[package]]
-name = "fs-render"
-version = "0.1.0"
-dependencies = [
- "fontdb",
- "krilla",
- "skrifa 0.42.1",
-]
-
-[[package]]
 name = "fs-set-times"
 version = "0.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2256,6 +2193,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sg-app"
+version = "0.1.0"
+dependencies = [
+ "clipboard-win",
+ "env_logger",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-platform-windows",
+ "sg-calc",
+ "sg-core",
+ "sg-io",
+ "sg-render",
+ "winprint",
+ "winresource",
+]
+
+[[package]]
+name = "sg-calc"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "ironcalc",
+ "log",
+ "memchr",
+ "quick-xml",
+ "zip",
+]
+
+[[package]]
+name = "sg-core"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "sg-calc",
+ "sg-io",
+]
+
+[[package]]
+name = "sg-io"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "memchr",
+ "quick-xml",
+ "rust_xlsxwriter",
+ "sg-calc",
+ "zip",
+]
+
+[[package]]
+name = "sg-render"
+version = "0.1.0"
+dependencies = [
+ "fontdb",
+ "krilla",
+ "skrifa 0.42.1",
 ]
 
 [[package]]

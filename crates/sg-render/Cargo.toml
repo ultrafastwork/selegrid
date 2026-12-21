@@ -1,0 +1,15 @@
+[package]
+name = "sg-render"
+description = "Selegrid: grid layout math: visible range, offsets, hit-testing, text-measurement cache. No NSH types."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fontdb = "0.24.0"
+krilla = "0.8.2"
+skrifa = "0.42.1"

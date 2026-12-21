@@ -1,0 +1,28 @@
+[package]
+name = "sg-app"
+description = "Selegrid: the NSH application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+env_logger = { version = "0.11.13", default-features = false }
+sg-calc = { version = "0.1.0", path = "../sg-calc" }
+sg-core = { version = "0.1.0", path = "../sg-core" }
+sg-io = { version = "0.1.0", path = "../sg-io" }
+sg-render = { version = "0.1.0", path = "../sg-render" }
+log = "0.4.35"
+nsh-base = "=0.10.1"
+nsh-core = "=0.10.1"
+winprint = { version = "0.4.2", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = "5.5.0"
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["svg"] }
+
+[build-dependencies]
+winresource = "0.1.34"

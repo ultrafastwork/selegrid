@@ -1,11 +1,11 @@
 # Inserts pictures of every kind into the installed Excel (hidden, COM) and
-# compares the size, the turn and the mirroring with what fs-io gives them.
+# compares the size, the turn and the mirroring with what sg-io gives them.
 #   ./scripts/excel-insert.ps1 <empty folder for the pictures>
 param([Parameter(Mandatory)][string]$Folder)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Folder | Out-Null
 $Folder = (Resolve-Path $Folder).Path
-$ours = cargo run -q -p fs-io --example insert_pictures -- $Folder
+$ours = cargo run -q -p sg-io --example insert_pictures -- $Folder
 if ($LASTEXITCODE -ne 0) { throw 'the example failed' }
 $bad = 0
 $excel = New-Object -ComObject Excel.Application

@@ -1,16 +1,16 @@
-# Opens a file with fs-io's `open_file` example (dev-release) and reports its
+# Opens a file with sg-io's `open_file` example (dev-release) and reports its
 # timings and the process's memory: once the file is open (working set and
 # private bytes, sampled while it waits after opening), the peak while
 # opening (Windows' peak working set at that moment), and the peak over the
 # whole run, saving included. Then it saves a copy (`<name>.saved.xlsx`);
 # `-Recalc` recalculates first.
-# Make the test files first (see crates/fs-io/tests/big_files.rs).
+# Make the test files first (see crates/sg-io/tests/big_files.rs).
 # Usage: ./scripts/measure-open.ps1 D:\cargo-target\big-files\cells-1m.xlsx
 param([Parameter(Mandatory)][string]$File, [switch]$Recalc)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
-cargo build -p fs-io --profile dev-release --example open_file 2>&1 | Select-Object -Last 1
+cargo build -p sg-io --profile dev-release --example open_file 2>&1 | Select-Object -Last 1
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
 $exe = Join-Path $target 'dev-release\examples\open_file.exe'
 $out = New-TemporaryFile
