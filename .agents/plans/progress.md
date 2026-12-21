@@ -35,6 +35,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
   yet run over the FastSpreadsheet install here**: that is left for the owner (what to check is in the rename's summary).
   Programs started from the agent's sandboxed shell can't draw a window (the startup bench never finishes there): start
   them from the Terminal panel.
+- **Cleaned up** (2026-12-21, owner agreed): the old `fs-*` build output in `D:\cargo-target` (23.9 GB; the shared folder's
+  other projects untouched), the old installer, 358 `fs-*` test leftovers in `%TEMP%`, and the installed FastSpreadsheet
+  (its own uninstaller; its program, shortcut, ProgIds and Default apps entries are gone). So the installer's upgrade
+  path can no longer be tried here. Left for the owner to confirm: `D:\projects\fast-spreadsheet` and Claude Code's
+  `D--projects-fast-spreadsheet` project folder. Known gap: integration tests leave a temp folder per run (`sg-io-*`).
 
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
