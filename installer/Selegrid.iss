@@ -59,6 +59,8 @@ Type: files; Name: "{autodesktop}\{#OldName}.lnk"
 
 [Files]
 Source: "{#Program}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+; Selegrid's own license (PolyForm Strict 1.0.0).
+Source: "..\LICENSE.md"; DestDir: "{app}\licenses"; DestName: "Selegrid.txt"; Flags: ignoreversion
 ; The icons are Microsoft's, under the MIT license, which goes with them.
 Source: "..\crates\sg-app\icons\fluent\LICENSE"; DestDir: "{app}\licenses"; DestName: "Fluent UI System Icons.txt"; Flags: ignoreversion
 

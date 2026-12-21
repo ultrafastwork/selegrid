@@ -81,7 +81,9 @@ Design notes: [architecture](.agents/docs/architecture.md), [performance targets
 
 ## License
 
-Not chosen yet. All rights reserved until a license is added.
+Selegrid is source-available under the [PolyForm Strict License 1.0.0](LICENSE.md). You may read the code, and build and
+run the app for personal or other noncommercial use. You may not change it, build new works from it, or share copies of
+it. Commercial use needs a separate license from the author.
 
 The icons in `crates/sg-app/icons/fluent` are Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
 under the MIT license ([LICENSE](crates/sg-app/icons/fluent/LICENSE)).

@@ -6,6 +6,13 @@ Keep this current. A new session should be able to pick up from this file alone.
 M12 — New look is done (2026-12-20), seen on screen in light and dark mode, at 100, 125, 150 and 200% and in a narrow window.
 M13 (Nothing lost on saving) is next and hasn't started.
 
+## License (2026-12-21, the owner's decision)
+PolyForm Strict 1.0.0 (`LICENSE.md`, official text with a Required Notice line): read, build and run for noncommercial
+use; no changes, new works or sharing copies. Chosen so the repository can go public for transparency and as a portfolio
+without inviting forks. The installer ships it as `licenses\Selegrid.txt`. Every dependency is permissive (checked with
+`cargo metadata`), so nothing forces another license. Before going public: search the history for private paths and the
+owner's real file names (in `AGENTS.md` and these notes).
+
 ## Rebrand: FastSpreadsheet is now Selegrid (2026-12-21, the owner's decision; not part of a milestone)
 - Display name **Selegrid**, slug `selegrid`, crates `sg-*`, installed as `Selegrid.exe`, app id `dev.selegrid.app`.
 - Every name the user sees comes from one constant, `APP_NAME` in `sg-calc` (the app's `document::APP_NAME` and
