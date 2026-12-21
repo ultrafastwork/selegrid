@@ -1,6 +1,6 @@
 [package]
 name = "fs-io"
-description = "Open and save .xlsx and .csv, including the parts the engine does not keep."
+description = "Selegrid: open and save .xlsx and .csv, including the parts the engine does not keep."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

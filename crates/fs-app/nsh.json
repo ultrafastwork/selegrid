@@ -1,6 +1,6 @@
 {
-  "name": "FastSpreadsheet",
-  "id": "dev.fastspreadsheet.app",
+  "name": "Selegrid",
+  "id": "dev.selegrid.app",
   "version": "0.1.0",
   "build": 1,
   "rust": ".",

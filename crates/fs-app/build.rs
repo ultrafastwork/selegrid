@@ -10,8 +10,8 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon_with_id("../../installer/icon.ico", "1")
-        .set("ProductName", "FastSpreadsheet")
-        .set("FileDescription", "FastSpreadsheet");
+        .set("ProductName", "Selegrid")
+        .set("FileDescription", "Selegrid");
     if let Err(err) = resource.compile() {
         // The program works without them.
         println!("cargo:warning=no icon in the program: {err}");

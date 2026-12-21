@@ -1,6 +1,6 @@
 [package]
 name = "fs-app"
-description = "FastSpreadsheet: the NSH application."
+description = "Selegrid: the NSH application."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

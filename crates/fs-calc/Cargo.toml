@@ -1,6 +1,6 @@
 [package]
 name = "fs-calc"
-description = "Thin adapter over the IronCalc engine: formulas, recalculation, number formats."
+description = "Selegrid: thin adapter over the IronCalc engine: formulas, recalculation, number formats."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

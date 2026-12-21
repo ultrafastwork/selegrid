@@ -1,6 +1,6 @@
 [package]
 name = "fs-render"
-description = "Grid layout math: visible range, offsets, hit-testing, text-measurement cache. No NSH types."
+description = "Selegrid: grid layout math: visible range, offsets, hit-testing, text-measurement cache. No NSH types."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
