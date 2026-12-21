@@ -16,6 +16,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
   logged). Old only: renamed; if that fails (a running older version holds its AutoRecover lock) the old folder stays in
   use. Both: what the new one lacks is moved in, a file both have stays in the old folder, which goes once empty. NSH keeps
   nothing else under the old id `dev.fastspreadsheet.app` (looked through its sources and this machine; `nsh-notes.md`).
+- **Installer** (`installer/Selegrid.iss`): the same `AppId` GUID, so it replaces an install from before; ProgIds
+  `Selegrid.xlsx` and `Selegrid.csv`. Over an old install it removes the `FastSpreadsheet.*` ProgIds, `Software\FastSpreadsheet`,
+  its `RegisteredApplications` value, `Applications\FastSpreadsheet.exe`, the old Start menu and desktop shortcuts, and
+  moves out of a `FastSpreadsheet` folder (program, uninstaller and license deleted, the folder too once empty). New: the
+  shortcuts carry the app id, so a pinned one groups with the open window. The icon (a bolt over a grid) has no lettering.
 
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.

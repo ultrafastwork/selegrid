@@ -82,7 +82,7 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
   `cargo test -p fs-app --lib -- --ignored the_driver_takes_our_settings`. Never print to a real printer.
   Scrolling at a zoom: `--bench-zoom N` with `--scroll-bench`.
 - Installer (M11): `./scripts/build-installer.ps1` (needs Inno Setup: `scoop install extras/inno-setup`) writes
-  `D:\cargo-target\installer\FastSpreadsheet-<version>-setup.exe`. The `release` build in it takes over 10 minutes.
+  `D:\cargo-target\installer\Selegrid-<version>-setup.exe`. The `release` build in it takes over 10 minutes.
 - Build output goes to the machine's global `CARGO_TARGET_DIR` (`D:\cargo-target`), not `target\`. Ask Cargo with `cargo metadata --format-version 1 --no-deps` (`target_directory`). Other projects share that folder: **never run `cargo clean`** without `--target-dir`. Clean-build timings: `./scripts/build-times.ps1`, which uses its own folder.
 
 Update this list when commands change.

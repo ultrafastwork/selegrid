@@ -14,9 +14,9 @@ try {
     if ($LASTEXITCODE) { throw 'the build failed' }
     $program = Join-Path $meta.target_directory 'release\fs-app.exe'
     $out = Join-Path $meta.target_directory 'installer'
-    & $iscc /Qp "/DAppVersion=$version" "/DProgram=$program" "/DOutDir=$out" installer\FastSpreadsheet.iss
+    & $iscc /Qp "/DAppVersion=$version" "/DProgram=$program" "/DOutDir=$out" installer\Selegrid.iss
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
-    Get-Item (Join-Path $out "FastSpreadsheet-$version-setup.exe") |
+    Get-Item (Join-Path $out "Selegrid-$version-setup.exe") |
         Select-Object FullName, @{ n = 'MB'; e = { [Math]::Round($_.Length / 1MB, 1) } }
 }
 finally { Pop-Location }

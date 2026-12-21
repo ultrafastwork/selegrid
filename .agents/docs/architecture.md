@@ -310,9 +310,13 @@ As built in M1:
 
 ## Installer (M11)
 
-`installer/FastSpreadsheet.iss` (Inno Setup) installs for one user, without an administrator, and lists the app under
+`installer/Selegrid.iss` (Inno Setup) installs for one user, without an administrator, and lists the app under
 "Open with" for .xlsx and .csv. It never writes a file type's default. `scripts/build-installer.ps1` builds it.
 `crates/fs-app/build.rs` puts the icon (`installer/icon.ico`, drawn from `icon.svg`) and the name into the program.
+The program is installed as `Selegrid.exe`, its shortcuts carry the app id (`dev.selegrid.app`) so a pinned shortcut
+and the open window share one taskbar button. Installing over an install from before the rename (FastSpreadsheet, the
+same `AppId`) moves it from a `FastSpreadsheet` folder to a `Selegrid` one beside it and removes the old program,
+uninstaller, shortcuts, ProgIds (`FastSpreadsheet.xlsx`, `.csv`) and Default apps entry.
 
 ## Commands and undo
 
