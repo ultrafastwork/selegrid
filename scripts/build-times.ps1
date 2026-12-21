@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
 $shared = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-$timingDir = Join-Path $shared 'fast-spreadsheet-build-times'
+$timingDir = Join-Path $shared 'selegrid-build-times'
 
 function Measure-Cargo([string]$profileName) {
     $sw = [Diagnostics.Stopwatch]::StartNew()

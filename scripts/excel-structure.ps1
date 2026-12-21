@@ -1,5 +1,5 @@
 # Makes the same structure edits in the installed Excel (hidden, COM) and in
-# FastSpreadsheet (crates/sg-core/examples/structure_edits.rs), then checks
+# Selegrid (crates/sg-core/examples/structure_edits.rs), then checks
 # that Excel opens ours without repairs and compares the two cell by cell
 # (excel-compare.ps1). The original is only read.
 # Usage: ./scripts/excel-structure.ps1 original.xlsx out-folder edit [edit ...]

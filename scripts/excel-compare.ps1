@@ -1,6 +1,6 @@
 # Compares two workbooks as the installed Excel sees them (hidden, COM): for
 # every sheet, each cell's formula (or constant) and its value. Use it on an
-# original and the copy FastSpreadsheet saved: they should match.
+# original and the copy Selegrid saved: they should match.
 # Reads both sheets a block of rows at a time, so big files fit in memory
 # (11.3M cells: about 10 minutes).
 # Usage: ./scripts/excel-compare.ps1 original.xlsx saved.xlsx [-Max 20]

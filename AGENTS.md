@@ -1,6 +1,6 @@
 # AGENTS.md
 
-FastSpreadsheet is a fast, native spreadsheet editor for Windows 11, aiming at Excel-level features: formatting, formulas, images, multiple sheets, and faithful .xlsx round-tripping. It's written in Rust with an NSH (Native Shell) UI and the IronCalc formula engine.
+Selegrid is a fast, native spreadsheet editor for Windows 11, aiming at Excel-level features: formatting, formulas, images, multiple sheets, and faithful .xlsx round-tripping. It's written in Rust with an NSH (Native Shell) UI and the IronCalc formula engine.
 
 This file holds the standing rules for every session. What to build, and in what order, lives in `.agents/`.
 

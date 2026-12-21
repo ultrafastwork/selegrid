@@ -16,7 +16,7 @@ What the tools can't judge, so the owner still checks: smoothness, touchpads, IM
       (First frame 196 ms in the debug build.)
 - [x] The window can be moved, resized, minimized, maximized, and closed with the X and with Alt+F4.
 - [x] Switching Windows between light and dark mode recolors the window. (Seen in M11.)
-- [x] The taskbar shows one FastSpreadsheet button (app id `dev.fastspreadsheet.app`). (One process, one window;
+- [x] The taskbar shows one Selegrid button (app id `dev.selegrid.app`). (One process, one window;
       the title was empty until the 2026-12-19 fix.)
 
 (M0's engine-check text `=SUM(2, 40) = 42` was replaced by the grid in M1; M2's check of formulas covers it.)
@@ -116,7 +116,7 @@ what broke (`progress.md`, "On-screen check of M3 by Claude"). Test files: make 
 note, a drop-down list, AutoFilter, a table, landscape page setup, a red tab, grouped rows, a mixed-format text).
 
 Title, New, Open
-- [x] The title bar says "Book1 - FastSpreadsheet"; after opening `Budget.xlsx`, "Budget - FastSpreadsheet".
+- [x] The title bar says "Book1 - Selegrid"; after opening `Budget.xlsx`, "Budget - Selegrid".
 - [x] (Since M7 the File page.) The toolbar's File button opens a menu: New, Open..., Save, Save As..., recent files (or "No recent files"),
       Exit. Shortcuts: Ctrl+N new, Ctrl+O (and Ctrl+F12) open, Ctrl+S (and Shift+F12) save, F12 Save As.
       (Claude: Ctrl+N, Ctrl+O, Ctrl+S, F12; Ctrl+F12 and Shift+F12 are for the owner.)
@@ -127,7 +127,7 @@ Title, New, Open
 - [ ] Dragging an .xlsx or .csv from Explorer onto the window opens it. `sg-app.exe C:\path\file.xlsx` opens it too.
       (Owner: dragging from Explorer; the command line works, it's how the measurements open files.)
 - [x] A workbook with several sheets says "Sheet Data (1 of 2)" in the status bar (tabs come in M6).
-- [x] Opening a broken file (rename a .txt to .xlsx) shows "FastSpreadsheet couldn't open the file" with a reason,
+- [x] Opening a broken file (rename a .txt to .xlsx) shows "Selegrid couldn't open the file" with a reason,
       and the current workbook stays.
 
 Save, Save As, unsaved changes
@@ -160,7 +160,7 @@ Recent files and AutoRecover
 - [x] Files opened or saved appear at the top of File's recent list (10 at most), and choosing one opens it; a
       file that no longer exists shows an error and leaves the list. (It asked to save first; now it checks first.)
 - [x] AutoRecover: start with `$env:SG_AUTOSAVE_SECONDS='20'; cargo run -p sg-app`, type a few cells, wait 30 s
-      without typing, then end the app in Task Manager. The next start offers "FastSpreadsheet didn't close
+      without typing, then end the app in Task Manager. The next start offers "Selegrid didn't close
       properly" with Open / Delete It / Not Now; Open shows the typed cells, unsaved under the old name.
 - [x] A clean exit (or Don't Save) leaves nothing to recover on the next start.
 - [ ] Seen once, not reproduced: after a Save As (typed path, Enter) the active cell jumped to the cell under the

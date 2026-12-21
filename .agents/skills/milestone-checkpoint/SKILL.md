@@ -1,6 +1,6 @@
 ---
 name: milestone-checkpoint
-description: Close out a FastSpreadsheet milestone. Use when a milestone's items from .agents/plans/roadmap.md seem done, before telling the owner it's finished.
+description: Close out a Selegrid milestone. Use when a milestone's items from .agents/plans/roadmap.md seem done, before telling the owner it's finished.
 ---
 
 # Milestone checkpoint

@@ -1,4 +1,4 @@
-# FastSpreadsheet
+# Selegrid
 
 A fast, native spreadsheet editor for Windows 11, aiming at Excel-level features: formatting, formulas, images,
 multiple sheets, and faithful `.xlsx` round-tripping. Written in Rust, with an [NSH (Native Shell)](https://nsh.dev)
@@ -8,6 +8,11 @@ UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 > 60 fps), formulas, .xlsx and .csv files, formatting, sheets, sorting and filtering, pictures, charts, zoom, printing
 > and PDF export, and an installer. See [the roadmap](.agents/plans/roadmap.md) and
 > [current progress](.agents/plans/progress.md).
+
+## The name
+
+**Selegrid** is *Selene* (Greek for "moon", from *selas*, "light") + *grid*: a data grid with formulas that brings
+light and clarity to your numbers.
 
 ## Goals
 

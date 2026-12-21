@@ -426,7 +426,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   Releasing outside the canvas (status bar) also stops the auto-scroll.
 - **A cell with Alt+Enter line breaks drew nothing**: it now shows on one line (Excel with Wrap Text off).
 - **The formula bar grew with a multi-line cell** and moved the grid under the pointer: it stays one line high.
-- **The window had no title** (title bar, taskbar, Alt+Tab): it's "FastSpreadsheet" now.
+- **The window had no title** (title bar, taskbar, Alt+Tab): it's "Selegrid" now.
 
 ## Done
 - **M3 (2026-12-19)**
@@ -465,7 +465,7 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
     Shift+F12, F12; "Want to save your changes to 'Book1'?" before New, Open and closing, including the window's
     close button and Alt+F4; warnings before a save loses something; opening on a worker with progress in the status
     bar; dropped files; `sg-app.exe <file>`; AutoRecover every 10 minutes at a pause in typing, offered back after a
-    crash). Title bar "Budget - FastSpreadsheet"; status bar "Opening x (45%)", "Saving x...", and "Sheet Data (1 of
+    crash). Title bar "Budget - Selegrid"; status bar "Opening x (45%)", "Saving x...", and "Sheet Data (1 of
     2)" for workbooks with several sheets (tabs are M6).
 - **M2 (2026-12-19)**
   - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest; no open questions or owner notes to apply.
@@ -902,7 +902,7 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - `sg-core` depends on `sg-calc`; `sg-io` goes through `sg-calc` for xlsx (only `sg-calc` imports IronCalc).
 - Default locale `en`, timezone `UTC` for new workbooks until there are settings (IronCalc requires both).
 - Release builds use the Windows GUI subsystem; dev builds keep a console for logs.
-- App id `dev.fastspreadsheet.app` (Windows taskbar grouping). Change before packaging if the owner wants another.
+- App id `dev.selegrid.app` (Windows taskbar grouping).
 - (M1) Grid look follows Excel 365 defaults: Calibri 11, 64 × 20 px cells, green selection border, header
   highlight for selected rows/columns, frozen-pane lines.
 - (M1) Home and Ctrl+Home go to the first unfrozen column / cell, as Excel does with frozen panes.
@@ -1003,7 +1003,7 @@ corners) are the owner's when convenient.
 - (M1) **Use the latest NSH.** Upgraded CLI and crates 0.9.0 → 0.10.1 on 2026-12-19 (`scoop update nsh`, pins
   `=0.10.1`). Each milestone starts by checking for a newer release; steps in `nsh-notes.md` ("Version").
 - (Start of M1, recommended answers applied because the owner gave none.) Keep wrapping IronCalc's `Model`, not
-  `UserModel`: our `Command`s own undo. Keep the app id `dev.fastspreadsheet.app`.
+  `UserModel`: our `Command`s own undo. Keep the app id `dev.selegrid.app`.
 - Repository: private, `github.com/ultrafastwork/fast-spreadsheet`, remote `origin` over SSH. Push at the end of
   each milestone (part of the `milestone-checkpoint` skill).
 - `crates/sg-app/target` (4 GB, made by `nsh test`) was deleted on request; `nsh test` rebuilds it (~15 min).
