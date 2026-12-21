@@ -11,6 +11,11 @@ M13 (Nothing lost on saving) is next and hasn't started.
 - Every name the user sees comes from one constant, `APP_NAME` in `fs-calc` (the app's `document::APP_NAME` and
   `APP_TITLE`, and `fs-io`'s, are it): titles, messages, the PDF creator, the clipboard HTML's `Generator`, the print
   folder. `nsh.json`, `build.rs` and the installer can't read it and name the app themselves.
+- **Saved data moves, nothing lost**: `%APPDATA%\FastSpreadsheet` (recent files, NSH's storage with the window's place)
+  and `%LOCALAPPDATA%\FastSpreadsheet` (AutoRecover) become `...\Selegrid` at the first start (`fs-io`'s `folders.rs`,
+  logged). Old only: renamed; if that fails (a running older version holds its AutoRecover lock) the old folder stays in
+  use. Both: what the new one lacks is moved in, a file both have stays in the old folder, which goes once empty. NSH keeps
+  nothing else under the old id `dev.fastspreadsheet.app` (looked through its sources and this machine; `nsh-notes.md`).
 
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
@@ -26,7 +31,7 @@ M13 (Nothing lost on saving) is next and hasn't started.
   needs 2212 px (2114 before); 6 px or 4 px beside the lines still needs 2184 or 2156, so tightening the scale wouldn't bring
   Cells' labels back. Kept 2 / 8; their tooltips name them.
 - **The window opens where it was left** (2026-12-21, owner agreed), maximized or not, as Excel: NSH's `restore_bounds` keeps
-  the place in `%APPDATA%\FastSpreadsheet\storage.json` whenever it changes and moves it onto a screen if that one is gone
+  the place in `%APPDATA%\Selegrid\storage.json` whenever it changes and moves it onto a screen if that one is gone
   (checked: a place at 5000, 3000 came back centered). The first launch opens maximized, and 1200 x 800 in the middle when
   un-maximized. `--window-size` and the benchmarks ignore the kept place and leave it as it was.
 - **Colors**: Supabase's palette in both modes, all in `colors.rs`. The owner saw the Home tab first ("Apply it everywhere").
@@ -920,9 +925,9 @@ M7 (dev-release; other programs were open, so compare with the M6 build measured
 - (M3) Formulas read from a file keep their saved values; recalculated on open only when the file asks
   (`fullCalcOnLoad`, written by programs that save formulas without values), else at the first edit.
 - (M3) AutoRecover: every 10 minutes (Excel's default) while there are unsaved changes, at a pause in typing; in
-  `%LOCALAPPDATA%\FastSpreadsheet\Recovery`. A recovered workbook opens unsaved under its name; Save asks where.
-  Recent files: 10, in `%APPDATA%\FastSpreadsheet\recent.txt`.
-- (M12) The window's place: NSH's storage in `%APPDATA%\FastSpreadsheet\storage.json` (`AppOptions::data_dir`).
+  `%LOCALAPPDATA%\Selegrid\Recovery`. A recovered workbook opens unsaved under its name; Save asks where.
+  Recent files: 10, in `%APPDATA%\Selegrid\recent.txt`.
+- (M12) The window's place: NSH's storage in `%APPDATA%\Selegrid\storage.json` (`AppOptions::data_dir`).
 - (M3) Opening replaces the workbook in the window (one window for now). The File menu is a native popup menu
   (no Backstage until the ribbon, M7).
 - (M3 pass) Saved files are deflated at level 6 (Excel's size; the 50.6 MB file saves as 48.8 MB), on every core.

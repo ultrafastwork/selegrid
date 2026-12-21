@@ -377,8 +377,20 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   storage under `nsh.window:<id>` whenever the platform reports a change, not only on close, and fits it onto the displays at the
   next open; a kept placement wins over `default_mode` / `default_position`, which only shape the first launch. **Without
   `AppOptions::data_dir` that storage is `%APPDATA%\default\storage.json`** (the run_app Rust root has no id of its own), shared
-  with any app that also leaves it unset: set it (we use `%APPDATA%\FastSpreadsheet`).
+  with any app that also leaves it unset: set it (we use `%APPDATA%\Selegrid`).
 - **Checking without the mouse**: a script can press buttons through UI Automation (`InvokePattern`), post `WM_SYSCOMMAND` /
   `SC_KEYMENU` and `WM_KEYDOWN` for key tips, and take pictures with `PrintWindow`, also behind other windows. Menus need the window
   in front, so one window at a time. Popups (the filter's list) are windows of their own. The ribbon's tabs have no press action
   for UI Automation.
+
+## Learned while renaming the app (FastSpreadsheet to Selegrid, 2026-12-21, 0.10.1)
+- **What NSH keeps under the app id** (`AppOptions::app_id`, read in `nsh-platform-windows` and `nsh-engine`), and whether we
+  use it: the process's AppUserModelID (taskbar grouping; set on every start, nothing stored); the mutex
+  `Local\nsh-app-<id>` (single instance; gone with the process); `HKCU\Software\Classes\AppUserModelId\<id>` (toasts; written
+  only when the app first asks about notifications: we never do, and this machine has none); `HKCU\Software\Classes\<id>.<n>`
+  and `Directory\shell\<id>` (nsh.json `fileTypes`: we register file types in the installer instead, none here); a value named
+  `<id>` in the `Run` key (login item: off); `%LOCALAPPDATA%\<id>\WebView2` (web views: none) and the image cache under
+  `%LOCALAPPDATA%\<id>` (images it downloads: none; this machine has no such folder). **Everything NSH stores for us is in
+  `AppOptions::data_dir`**: `storage.json` (the window's place) and, if it logs to files, `logs`. So moving our
+  `%APPDATA%` folder (`fs-io`'s `folders.rs`) moves NSH's too; the old id left nothing to clean up.
+- `%APPDATA%\default` on this machine is NSH's storage from before we set `data_dir` (M12): not ours to move or delete.

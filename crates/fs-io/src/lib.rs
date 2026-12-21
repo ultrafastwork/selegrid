@@ -9,6 +9,7 @@ pub mod chart;
 pub mod clipboard;
 pub mod csv;
 mod drawing;
+mod folders;
 pub mod keep;
 pub mod picture;
 pub mod picture_copy;
@@ -29,6 +30,7 @@ use fs_calc::{Exported, Views};
 pub use fs_calc::APP_NAME;
 
 pub use csv::{CsvFormat, Encoding};
+pub use folders::{app_data_dir, move_old_folders, recovery_dir};
 pub use keep::Kept;
 pub use source::Source;
 use source::{Held, Past, ReadAt};
@@ -529,17 +531,6 @@ pub fn io_message(path: &Path, err: &io::Error) -> String {
         ),
         _ => format!("{name}: {err}"),
     }
-}
-
-/// Where the app keeps its own files (`%APPDATA%\FastSpreadsheet`).
-pub fn app_data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("FastSpreadsheet"))
-}
-
-/// Where AutoRecover files go (`%LOCALAPPDATA%\FastSpreadsheet\Recovery`).
-pub fn recovery_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("FastSpreadsheet").join("Recovery"))
 }
 
 #[cfg(test)]

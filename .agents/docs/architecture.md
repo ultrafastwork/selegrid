@@ -85,6 +85,9 @@ As built in M3:
   `History::changes()` differs from the count at the last save.
 - AutoRecover (`fs-io/recovery.rs`): one folder, a session id per running app holding `<id>.lock` without sharing;
   a copy whose lock can be deleted belongs to an app that crashed.
+- The app's folders (`fs-io/folders.rs`): `%APPDATA%\Selegrid` (recent files, NSH's storage) and
+  `%LOCALAPPDATA%\Selegrid\Recovery`. Those of the old name (FastSpreadsheet) are moved in once at start; a failed
+  move keeps the old folder in use, so nothing in it is ever out of reach.
 
 ## Grid rendering
 

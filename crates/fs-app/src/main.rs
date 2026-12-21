@@ -46,6 +46,9 @@ fn main() -> std::process::ExitCode {
         }
         None => env_logger::init(),
     }
+    // The app's folders under its old name (FastSpreadsheet) become its own
+    // before anything reads them: settings, the window's place, AutoRecover.
+    fs_io::move_old_folders();
     if let Some(path) = options.startup_bench {
         fs_app::bench_startup_into(path);
     }
