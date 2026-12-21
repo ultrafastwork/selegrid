@@ -544,6 +544,13 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 ## In progress
 (nothing)
 
+## M14 — Automatic updates (built 2026-12-21, out of order at the owner's request)
+- v0.2.0 is the first release that updates itself (github.com/ultrafastwork/selegrid/releases, the repository is public now).
+- Checked live: a copy of the release's zip marked 0.1.9 found v0.2.0 on GitHub 15 s after opening, downloaded it by
+  itself, showed "Restart to update" and "Version 0.2.0 is ready" in File > Account; Restart Now put the new files in
+  and started it again. The 0.2.0 installer over 0.1.0 installs `nsh\` too, and Settings > Apps shows 0.2.0.
+- Not yet seen: an update put in on quitting (rather than by Restart Now), and a check failing for want of a network.
+
 ## Known gaps
 - (M12) A menu opened while our window isn't in front shows in Windows' own colors, with small signs before its letters; only a
   program driving the app from behind can do that (M11 did the same).
