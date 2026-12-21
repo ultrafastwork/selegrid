@@ -54,6 +54,7 @@ pub mod startup;
 pub mod system_clipboard;
 pub mod tabs;
 pub mod totals;
+pub mod updates;
 pub mod valid;
 pub mod valid_windows;
 pub mod view;
@@ -256,7 +257,8 @@ pub fn App() -> impl IntoElement {
     let print = PrintPage::new(grid);
     shortcut("ctrl+p", move || print.open());
     shortcut("ctrl+f2", move || print.open());
-    let ribbon = Ribbon::new(grid, files, print, panel, renaming);
+    let updates = updates::Updates::new(grid, files);
+    let ribbon = Ribbon::new(grid, files, print, panel, renaming, updates);
     shortcut("ctrl+f1", move || ribbon.toggle_collapsed());
     shortcut("shift+f3", move || ribbon.insert_function());
 
@@ -289,6 +291,7 @@ pub fn App() -> impl IntoElement {
             files.chart_images(path.clone(), folder.clone());
         } else if !benchmarking {
             files.start(FILE_ARG.get().cloned());
+            updates.start();
         }
         alt_task.replace(Some(grid.spawn_task(async move {
             if !matches!(run_on_main_thread(alt_key::listen).await, Ok(true)) {

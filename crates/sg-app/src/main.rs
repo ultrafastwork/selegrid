@@ -62,6 +62,13 @@ fn main() -> std::process::ExitCode {
         sg_app::open_at_start(file);
     }
 
+    // An installed copy updates itself: NSH's updater reads its settings
+    // from the assets beside the program, and downloads through ours.
+    let asset_base = sg_app::updates::update_assets().map(platform::AssetBase::Directory);
+    if asset_base.is_some() {
+        sg_app::updates::use_own_http();
+    }
+
     platform::run_app(
         platform::AppSource::Rust(
             platform::Root::of::<sg_app::App>().tokens(sg_app::colors::tokens()),
@@ -75,6 +82,7 @@ fn main() -> std::process::ExitCode {
             // without it NSH uses `%APPDATA%\default`, shared by any app
             // that leaves its id unset.
             data_dir: sg_io::app_data_dir(),
+            asset_base,
             ..Default::default()
         },
     )

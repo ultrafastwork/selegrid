@@ -132,6 +132,8 @@ pub enum FileCmd {
     /// The Print page.
     Print,
     ExportPdf,
+    /// The version, updates and their settings, at the right of the page.
+    Account,
     Exit,
 }
 

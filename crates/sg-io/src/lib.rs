@@ -1,6 +1,7 @@
 //! Opening and saving files: .xlsx (through `sg-calc`, which owns IronCalc's
 //! importer and exporter, plus [`keep`] for the parts IronCalc drops) and
-//! .csv ([`csv`], our own), the recent-files list and crash recovery.
+//! .csv ([`csv`], our own), the recent-files list, crash recovery and the
+//! update settings ([`updates`]).
 //!
 //! Everything here is blocking: the app calls it from a worker thread.
 //! Panics in the engine or here become errors, never a crash.
@@ -17,6 +18,7 @@ pub mod recent;
 pub mod recovery;
 mod shift;
 mod source;
+pub mod updates;
 mod xml;
 
 use std::fs::{self, File};

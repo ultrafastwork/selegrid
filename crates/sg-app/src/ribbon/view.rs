@@ -362,6 +362,42 @@ pub fn title_row(ribbon: Ribbon) -> impl IntoElement {
                         .truncate(),
                 ),
         )
+        .child(update_button(ribbon))
+}
+
+/// At the right of the title bar, while an update is out or ready: "Update
+/// available", "Downloading update 40%", "Restart to update", as VS Code's.
+fn update_button(ribbon: Ribbon) -> impl IntoElement {
+    let updates = ribbon.updates;
+    let label = computed(move || crate::updates::button_text(&updates.phase.get()));
+    when(
+        move || label.get().is_some(),
+        move || {
+            let busy =
+                move || matches!(updates.phase.get(), crate::updates::Phase::Downloading(..));
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(24.0))
+                .px(px(10.0))
+                .mr(px(8.0))
+                .rounded(px(12.0))
+                .bg(AdaptiveColor::from(colors::GREEN))
+                .text_color(AdaptiveColor::from(colors::ON_GREEN))
+                .opacity(move || if busy() { 0.8_f32 } else { 1.0 })
+                .hover(|s| s.opacity(0.9))
+                .label(move || SharedString::from(label.get().unwrap_or_default()))
+                .tooltip(hint("What's new, and when it goes in", "", ""))
+                .on_press(move || updates.pressed())
+                .child(glyph(Icon::Update, 16.0))
+                .child(
+                    text(move || SharedString::from(label.get().unwrap_or_default()))
+                        .text_size(px(TEXT))
+                        .whitespace_nowrap(),
+                )
+        },
+    )
 }
 
 fn tab_button(

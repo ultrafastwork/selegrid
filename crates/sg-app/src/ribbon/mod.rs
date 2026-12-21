@@ -27,6 +27,7 @@ use crate::find_bar::Panel;
 use crate::formatting::FormatAction;
 use crate::grid::{Grid, Hooks};
 use crate::printing::page::PrintPage;
+use crate::updates::Updates;
 use crate::view::ViewAction;
 
 pub mod file_page;
@@ -37,6 +38,7 @@ pub mod layout;
 pub mod spec;
 pub mod view;
 
+use file_page::FilePane;
 use keys::{KeyTips, Level, Step, Target};
 use layout::Layout;
 use spec::{Cmd, Does, Entry, FileCmd, Menu, MenuContext, Prompt, QUICK, TabId};
@@ -76,6 +78,9 @@ pub struct Ribbon {
     /// The File page's row the arrows are on: Back, the commands, then
     /// the recent files.
     pub file_row: Signal<Option<usize>>,
+    /// What the File page shows at its right: the recent files or Account.
+    pub file_pane: Signal<FilePane>,
+    pub updates: Updates,
     pub tips: Signal<Option<KeyTips>>,
     pub prompt: Signal<Option<(Prompt, String)>>,
     /// The window's width, and the active tab laid out in it.
@@ -100,6 +105,7 @@ impl Ribbon {
         print: PrintPage,
         panel: Signal<Option<Panel>>,
         renaming: Signal<Option<(u32, String)>>,
+        updates: Updates,
     ) -> Self {
         let tab = signal(TabId::Home);
         let width = signal(1200.0_f32);
@@ -115,6 +121,8 @@ impl Ribbon {
             flyout: signal(None),
             file_page: signal(false),
             file_row: signal(None),
+            file_pane: signal(FilePane::Recent),
+            updates,
             tips: signal(None),
             prompt: signal(None),
             width,
@@ -239,6 +247,17 @@ impl Ribbon {
 
     fn run_file(self, file: FileCmd) {
         let files = self.files;
+        // Account shows at the right of the page, which stays; again goes
+        // back to the recent files.
+        if file == FileCmd::Account {
+            self.file_pane.update(|p| {
+                *p = match p {
+                    FilePane::Account => FilePane::Recent,
+                    FilePane::Recent => FilePane::Account,
+                }
+            });
+            return;
+        }
         self.file_page.set(false);
         self.take_keys();
         self.grid.refocus();
@@ -256,6 +275,7 @@ impl Ribbon {
             FileCmd::Print => self.print.open(),
             FileCmd::ExportPdf => self.print.export(),
             FileCmd::Exit => files.close(),
+            FileCmd::Account => {}
         }
     }
 
@@ -434,6 +454,7 @@ impl Ribbon {
         self.dismiss();
         self.grid.focus.focus();
         self.file_row.set(None);
+        self.file_pane.set(FilePane::Recent);
         self.file_page.set(true);
         self.set_tips(tips.then(KeyTips::default));
     }
@@ -655,7 +676,12 @@ impl Ribbon {
         if e.key.as_ref() == "Escape" {
             return self.close_file_page();
         }
-        let count = 1 + file_page::COMMANDS.len() + self.files.recent_paths().len();
+        // The recent files are rows only while they show.
+        let recent = match self.file_pane.get_untracked() {
+            FilePane::Recent => self.files.recent_paths().len(),
+            FilePane::Account => 0,
+        };
+        let count = 1 + file_page::COMMANDS.len() + recent;
         let at = self.file_row.get_untracked();
         match e.key.as_ref() {
             "ArrowDown" => return self.file_row.set(Some(next_row(at, count, true))),
@@ -681,7 +707,7 @@ impl Ribbon {
         }
         if let Some(n) = c.to_digit(10)
             && n > 0
-            && (n as usize) <= self.files.recent_paths().len()
+            && (n as usize) <= recent
         {
             self.run(Cmd::File(FileCmd::Recent(n as usize - 1)));
         }

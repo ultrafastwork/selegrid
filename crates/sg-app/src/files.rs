@@ -385,6 +385,23 @@ impl Files {
         });
     }
 
+    /// As [`Files::close`], with `then` in place of quitting: restarting into
+    /// an update. Unsaved changes are asked about first; a cancel stops here.
+    pub fn close_then(self, then: impl Future<Output = ()> + 'static) {
+        self.run(async move {
+            if !self.confirm_discard().await {
+                return;
+            }
+            self.settled.replace(true);
+            if let Some(store) = self.grid.recovery.with(|v| v.clone()) {
+                let _ = blocking(move || store.clear()).await;
+            }
+            then.await;
+            // It didn't restart: the workbook stays as it is.
+            self.settled.replace(false);
+        });
+    }
+
     /// The recent files, the latest first.
     pub fn recent_paths(self) -> Vec<PathBuf> {
         self.recent.with(|r| r.paths.clone())
