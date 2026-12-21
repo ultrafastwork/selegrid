@@ -1,4 +1,4 @@
-//! Checks FastSpreadsheet's .xlsx writer against IronCalc's exporter, part
+//! Checks Selegrid's .xlsx writer against IronCalc's exporter, part
 //! by part, and times both.
 //!
 //! `cargo run -p fs-calc --profile dev-release --example compare_write -- <file or folder>...`

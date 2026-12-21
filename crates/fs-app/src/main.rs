@@ -1,4 +1,4 @@
-//! Starts FastSpreadsheet on the native Win32 backend.
+//! Starts Selegrid on the native Win32 backend.
 
 // Release builds are GUI programs with no console. Dev builds keep the
 // console so logs (`RUST_LOG=info`) show in the terminal.
@@ -64,8 +64,8 @@ fn main() -> std::process::ExitCode {
             platform::Root::of::<fs_app::App>().tokens(fs_app::colors::tokens()),
         ),
         platform::AppOptions {
-            title: "FastSpreadsheet".to_owned(),
-            app_id: "dev.fastspreadsheet.app".to_owned(),
+            title: fs_app::APP_TITLE.to_owned(),
+            app_id: fs_app::APP_ID.to_owned(),
             size,
             fps,
             // NSH's storage (the window's kept place) beside our own files:
@@ -78,4 +78,4 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(not(target_os = "windows"))]
-compile_error!("FastSpreadsheet targets Windows 11 only.");
+compile_error!("Selegrid targets Windows 11 only.");

@@ -120,7 +120,9 @@ const SLICER_EXTS: [&str; 2] = [
 const PIVOT_TABLES: &str = "PivotTables";
 const SLICERS: &str = "Slicers and timelines";
 const OUTLINES: &str = "Grouped rows or columns (outlines)";
-const UNREADABLE: &str = "Parts of the file FastSpreadsheet couldn't read";
+fn unreadable() -> String {
+    format!("Parts of the file {} couldn't read", crate::APP_NAME)
+}
 const OBJECTS: &str = "Some embedded objects";
 
 const DRAWING_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
@@ -504,13 +506,13 @@ impl Kept {
             Ok(zip) => zip,
             Err(err) => {
                 log::warn!("not a zip file: {err}");
-                kept.lose(UNREADABLE);
+                kept.lose(unreadable());
                 return kept;
             }
         };
         if let Err(err) = kept.read_package(&mut zip, parts_in_file) {
             log::warn!("could not read the package: {err}");
-            kept.lose(UNREADABLE);
+            kept.lose(unreadable());
         }
         kept
     }
@@ -559,7 +561,7 @@ impl Kept {
                 // the people of threaded comments: kept as they were.
                 "person" | "externalLink" if !rel.external => {
                     let Some(path) = xml::resolve(&workbook_dir, &rel.target) else {
-                        self.lose(UNREADABLE);
+                        self.lose(unreadable());
                         continue;
                     };
                     queue.push_back(path.clone());
@@ -611,7 +613,7 @@ impl Kept {
             }
             worksheet_index += 1;
             let Some(path) = xml::resolve(&workbook_dir, &rel.target) else {
-                self.lose(UNREADABLE);
+                self.lose(unreadable());
                 continue;
             };
             match self.read_sheet(zip, &path) {
@@ -629,7 +631,7 @@ impl Kept {
                 Ok(None) => {}
                 Err(err) => {
                     log::warn!("could not read {path}: {err}");
-                    self.lose(UNREADABLE);
+                    self.lose(unreadable());
                 }
             }
         }
@@ -818,7 +820,7 @@ impl Kept {
                             }
                         }
                         None => {
-                            self.lose(UNREADABLE);
+                            self.lose(unreadable());
                             return None;
                         }
                     }
@@ -828,7 +830,7 @@ impl Kept {
             Ok(None) => None,
             Err(err) => {
                 log::warn!("could not keep a part of a sheet: {err}");
-                self.lose(UNREADABLE);
+                self.lose(unreadable());
                 None
             }
         }

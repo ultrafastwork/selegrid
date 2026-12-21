@@ -271,7 +271,10 @@ fn import(skeleton: &[u8], name: &str) -> Result<Workbook, String> {
         }
         XlsxError::Xml(why) => format!("The workbook's contents couldn't be read: {why}"),
         XlsxError::NotImplemented(what) => {
-            format!("The workbook uses something FastSpreadsheet can't open yet: {what}")
+            format!(
+                "The workbook uses something {} can't open yet: {what}",
+                crate::APP_NAME
+            )
         }
         other => other.to_string(),
     })

@@ -16,6 +16,8 @@ use winprint::ticket::{
     PrintTicket, PrintTicketBuilder,
 };
 
+use crate::document::APP_NAME;
+
 /// How far a paper's sides may be off to be the same paper, in thousandths
 /// of a millimeter.
 const SAME_PAPER: f64 = 1_500.0;
@@ -126,7 +128,7 @@ impl Folder {
     fn new() -> std::io::Result<Folder> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("FastSpreadsheet-print-{}-{n}", std::process::id());
+        let name = format!("{APP_NAME}-print-{}-{n}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&path)?;
         Ok(Folder(path))

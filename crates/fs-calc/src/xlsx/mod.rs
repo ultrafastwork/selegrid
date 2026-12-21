@@ -1,4 +1,4 @@
-//! FastSpreadsheet's own .xlsx reader and writer: IronCalc's importer and
+//! Selegrid's own .xlsx reader and writer: IronCalc's importer and
 //! exporter handle everything but the cells, which are read and written on
 //! every core.
 

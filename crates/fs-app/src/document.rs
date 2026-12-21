@@ -17,8 +17,9 @@ use fs_io::{FileFormat, Kept, Opened, Source};
 use crate::editing::Alert;
 use crate::model::GridModel;
 
-/// The app's name, in the title bar after the workbook's.
-pub const APP_NAME: &str = "FastSpreadsheet";
+/// The app's name, in the title bar after the workbook's and in every
+/// message that names the app (`fs-calc`'s, the one place to change it).
+pub const APP_NAME: &str = fs_calc::APP_NAME;
 
 /// An AutoRecover copy waits for this long without input.
 pub const AUTOSAVE_PAUSE: Duration = Duration::from_secs(5);
@@ -173,7 +174,7 @@ impl<T> fmt::Debug for Handoff<T> {
 }
 
 impl GridModel {
-    /// The window's title: "Budget - FastSpreadsheet".
+    /// The window's title: "Budget - Selegrid".
     pub fn title(&self) -> String {
         format!("{} - {APP_NAME}", self.doc.name)
     }
@@ -516,7 +517,7 @@ mod tests {
     #[test]
     fn a_new_book_saves_as_xlsx_and_stops_being_dirty() {
         let mut m = model();
-        assert_eq!(m.title(), "Book1 - FastSpreadsheet");
+        assert_eq!(m.title(), "Book1 - Selegrid");
         assert!(!m.is_dirty());
         typed(&mut m, "=6*7");
         assert!(m.is_dirty());
@@ -530,7 +531,7 @@ mod tests {
         let bytes = save(&mut m, r"C:\files\Budget.xlsx");
         assert_eq!(m.save_state, SaveState::Done(Ok(())));
         assert!(!m.is_dirty());
-        assert_eq!(m.title(), "Budget - FastSpreadsheet");
+        assert_eq!(m.title(), "Budget - Selegrid");
         assert_eq!(
             m.save_target(false),
             SaveTarget::Path(PathBuf::from(r"C:\files\Budget.xlsx"), FileFormat::Xlsx)
@@ -609,7 +610,7 @@ mod tests {
             m.alerts.pop_front(),
             Some(Alert::SaveFailed("disk full".to_owned()))
         );
-        assert_eq!(m.title(), "Book1 - FastSpreadsheet");
+        assert_eq!(m.title(), "Book1 - Selegrid");
         assert_eq!(m.file_status(), None);
     }
 
@@ -703,7 +704,7 @@ mod tests {
         };
         m.input(Input::Opened(Handoff::new(file)));
         settle(&mut m);
-        assert_eq!(m.title(), "Sales - FastSpreadsheet");
+        assert_eq!(m.title(), "Sales - Selegrid");
         assert!(!m.is_dirty());
         assert_eq!(m.history.undo_label(), None);
         assert_eq!(
@@ -713,7 +714,7 @@ mod tests {
         );
         assert!(m.status().contains("3 values were left out."));
         m.input(Input::NewWorkbook);
-        assert_eq!(m.title(), "Book1 - FastSpreadsheet");
+        assert_eq!(m.title(), "Book1 - Selegrid");
         assert_eq!(
             m.workbook.engine().display_value(0, 1, 1),
             Ok(String::new())
@@ -741,7 +742,7 @@ mod tests {
         };
         m.input(Input::Opened(Handoff::new(file)));
         assert!(m.is_dirty());
-        assert_eq!(m.title(), "Budget - FastSpreadsheet");
+        assert_eq!(m.title(), "Budget - Selegrid");
         assert!(matches!(m.save_target(false), SaveTarget::Ask { .. }));
     }
 
@@ -771,11 +772,11 @@ mod tests {
         };
         m.input(Input::Opened(Handoff::new(file)));
         if let Some(job) = job {
-            assert_eq!(m.title(), "Book1 - FastSpreadsheet", "still waiting");
+            assert_eq!(m.title(), "Book1 - Selegrid", "still waiting");
             m.finish_recalc(job.run());
         }
         settle(&mut m);
-        assert_eq!(m.title(), "B - FastSpreadsheet");
+        assert_eq!(m.title(), "B - Selegrid");
         assert!(!m.workbook.is_calculating());
     }
 }

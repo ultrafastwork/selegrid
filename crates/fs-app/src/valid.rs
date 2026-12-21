@@ -16,6 +16,7 @@ use fs_core::{CellRef, SetCells};
 use fs_render::scene::{FILTER_BUTTON, Rect};
 
 use crate::data::{DataAction, Dialog};
+use crate::document::APP_NAME;
 use crate::editing::{Alert, Ask, Commit, Input};
 use crate::model::{CELL_FONT, GridModel};
 use crate::view::on_screen;
@@ -312,7 +313,7 @@ impl GridModel {
                 self.open_draft(areas, Some(rule));
             }
             [_] => self.alerts.push_back(Alert::Ask(Box::new(Ask {
-                title: "FastSpreadsheet".to_owned(),
+                title: APP_NAME.to_owned(),
                 text: "The selection contains some cells without Data Validation settings. Do \
                        you want to extend Data Validation to these cells?"
                     .to_owned(),
@@ -320,7 +321,7 @@ impl GridModel {
                 otherwise: ("Cancel", None),
             }))),
             _ => self.alerts.push_back(Alert::Ask(Box::new(Ask {
-                title: "FastSpreadsheet".to_owned(),
+                title: APP_NAME.to_owned(),
                 text: "The selection contains more than one type of validation. Erase current \
                        settings and continue?"
                     .to_owned(),
@@ -391,7 +392,7 @@ impl GridModel {
         let send = |action| Input::Data(DataAction::Valid(action));
         let draft = Box::new(draft);
         self.alerts.push_back(Alert::Ask(Box::new(Ask {
-            title: "FastSpreadsheet".to_owned(),
+            title: APP_NAME.to_owned(),
             text: format!("The {name} currently evaluates to an error. Do you want to continue?"),
             answers: vec![(
                 "Yes",
@@ -651,7 +652,7 @@ impl GridModel {
             AlertStyle::Information => vec![("OK", answer(Entry::Keep))],
         };
         let ask = Ask {
-            title: or(&rule.error_title, "FastSpreadsheet"),
+            title: or(&rule.error_title, APP_NAME),
             text,
             answers,
             otherwise: ("Cancel", Some(answer(Entry::Drop))),
@@ -970,7 +971,7 @@ mod tests {
         select(&mut m, "A1");
         enter(&mut m, "70");
         let a = ask(&mut m);
-        assert_eq!(a.title, "FastSpreadsheet");
+        assert_eq!(a.title, APP_NAME);
         assert!(
             a.text
                 .starts_with("This value doesn't match the data validation")

@@ -214,7 +214,11 @@ xmlns:x=\"urn:schemas-microsoft-com:office:excel\"\r\n\
 xmlns=\"http://www.w3.org/TR/REC-html40\">\r\n<head>\r\n\
 <meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">\r\n\
 <meta name=ProgId content=Excel.Sheet>\r\n\
-<meta name=Generator content=\"FastSpreadsheet\">\r\n<style>\r\n<!--table\r\n\
+<meta name=Generator content=\"",
+    );
+    out.push_str(crate::APP_NAME);
+    out.push_str(
+        "\">\r\n<style>\r\n<!--table\r\n\
 \t{mso-displayed-decimal-separator:\"\\.\";\r\n\tmso-displayed-thousand-separator:\"\\,\";}\r\n\
 br\r\n\t{mso-data-placement:same-cell;}\r\ntd\r\n\t{padding-top:1px;padding-right:1px;padding-left:1px;\
 mso-ignore:padding;color:black;",

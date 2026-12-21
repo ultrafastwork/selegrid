@@ -23,7 +23,7 @@ use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 
 use crate::bench::ScrollBench;
-use crate::document::{Handoff, OpenedFile, SaveState, SaveTarget, display_name};
+use crate::document::{APP_NAME, Handoff, OpenedFile, SaveState, SaveTarget, display_name};
 use crate::editing::{Alert, Input};
 use crate::grid::Grid;
 use crate::message::message;
@@ -147,7 +147,7 @@ impl Files {
 
     /// After a crash: offers the AutoRecover copy back.
     async fn offer_recovered(self, orphan: Orphan) {
-        let answer = message("FastSpreadsheet didn't close properly")
+        let answer = message(format!("{APP_NAME} didn't close properly"))
             .text(format!(
                 "A copy of \u{2018}{}\u{2019} was saved automatically {}. Do you want to open it?",
                 orphan.info.name,
@@ -496,7 +496,7 @@ impl Files {
             (
                 "Some features can't be saved".to_owned(),
                 format!(
-                    "{} has parts FastSpreadsheet can't keep yet. Saving leaves them out of {}:\n\n{}{hint}",
+                    "{} has parts {APP_NAME} can't keep yet. Saving leaves them out of {}:\n\n{}{hint}",
                     display_name(path),
                     if over_original {
                         "the file"

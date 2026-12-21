@@ -469,7 +469,12 @@ struct PageContext<'a, 'b> {
 }
 
 impl<'a> Pdf<'a> {
-    pub fn new(title: &str, pictures: &'a mut dyn FnMut(&str) -> Option<Picture>) -> Pdf<'a> {
+    /// A document titled `title`, made by `creator` (the app's name).
+    pub fn new(
+        title: &str,
+        creator: &str,
+        pictures: &'a mut dyn FnMut(&str) -> Option<Picture>,
+    ) -> Pdf<'a> {
         let mut document = Document::new_with(SerializeSettings {
             enable_tagging: false,
             ..SerializeSettings::default()
@@ -477,7 +482,7 @@ impl<'a> Pdf<'a> {
         document.set_metadata(
             Metadata::new()
                 .title(title.to_owned())
-                .creator("FastSpreadsheet".to_owned()),
+                .creator(creator.to_owned()),
         );
         Pdf {
             document,
@@ -869,7 +874,7 @@ mod tests {
                 rgba: vec![255, 0, 0, 255, 0, 0, 255, 128],
             })
         };
-        let mut pdf = Pdf::new("Test", &mut pictures);
+        let mut pdf = Pdf::new("Test", "Test", &mut pictures);
         for _ in 0..2 {
             if let Err(why) = pdf.page((200.0, 100.0), items, names) {
                 panic!("{why}");

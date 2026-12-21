@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use fs_calc::{Engine, IronCalcEngine, panic_message};
 use fs_calc::{Exported, Views};
 
+pub use fs_calc::APP_NAME;
+
 pub use csv::{CsvFormat, Encoding};
 pub use keep::Kept;
 pub use source::Source;
@@ -523,7 +525,7 @@ pub fn io_message(path: &Path, err: &io::Error) -> String {
             "Sorry, we couldn't find {name}. Is it possible it was moved, renamed or deleted?"
         ),
         io::ErrorKind::PermissionDenied => format!(
-            "FastSpreadsheet can't write to {name}. The file may be read-only or open in another program (such as Excel), or you may not have permission to change it."
+            "{APP_NAME} can't write to {name}. The file may be read-only or open in another program (such as Excel), or you may not have permission to change it."
         ),
         _ => format!("{name}: {err}"),
     }

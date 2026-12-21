@@ -10,6 +10,7 @@ use fs_calc::style::{CellLook, Color, Edge, FormatChange, HAlign, LineStyle, VAl
 use fs_core::format::{BlockBorders, codes};
 
 use crate::data::Dialog;
+use crate::document::APP_NAME;
 use crate::formatting::{FormatAction, MAX_INDENT};
 use crate::model::GridModel;
 
@@ -532,7 +533,7 @@ impl FormatDraft {
         for change in &draft.changes {
             if let FormatChange::NumberFormat(code) = change {
                 NumberFormat::check(code).map_err(|_| {
-                    format!("FastSpreadsheet cannot use the number format you typed: {code}")
+                    format!("{APP_NAME} cannot use the number format you typed: {code}")
                 })?;
             }
         }

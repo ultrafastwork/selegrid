@@ -997,12 +997,12 @@ impl IronCalcEngine {
             for (r, c, cell) in ws.sheet_data.cells() {
                 if line_of(r, c) > room && covered(r, c) && !matches!(*cell, Cell::EmptyCell { .. })
                 {
-                    return Err(CalcError(
-                        "To prevent possible loss of data, FastSpreadsheet can't shift nonblank \
-                         cells off of the worksheet. Select another location in which to insert \
-                         new cells, or delete data from the end of your worksheet."
-                            .to_owned(),
-                    ));
+                    return Err(CalcError(format!(
+                        "To prevent possible loss of data, {} can't shift nonblank cells off of \
+                         the worksheet. Select another location in which to insert new cells, or \
+                         delete data from the end of your worksheet.",
+                        crate::APP_NAME
+                    )));
                 }
             }
         }

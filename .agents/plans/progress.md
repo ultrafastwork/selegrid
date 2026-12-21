@@ -6,6 +6,12 @@ Keep this current. A new session should be able to pick up from this file alone.
 M12 — New look is done (2026-12-20), seen on screen in light and dark mode, at 100, 125, 150 and 200% and in a narrow window.
 M13 (Nothing lost on saving) is next and hasn't started.
 
+## Rebrand: FastSpreadsheet is now Selegrid (2026-12-21, the owner's decision; not part of a milestone)
+- Display name **Selegrid**, slug `selegrid`, crates `sg-*`, installed as `Selegrid.exe`, app id `dev.selegrid.app`.
+- Every name the user sees comes from one constant, `APP_NAME` in `fs-calc` (the app's `document::APP_NAME` and
+  `APP_TITLE`, and `fs-io`'s, are it): titles, messages, the PDF creator, the clipboard HTML's `Generator`, the print
+  folder. `nsh.json`, `build.rs` and the installer can't read it and name the app themselves.
+
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
 - **Icons**: Microsoft's Fluent UI System Icons (20 px regular) in the ribbon, windows, File page, strips, formula bar and Quick

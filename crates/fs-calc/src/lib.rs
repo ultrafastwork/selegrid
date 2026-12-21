@@ -7,6 +7,11 @@
 //! Rows and columns are 1-based, as in Excel and IronCalc. Sheets are 0-based
 //! indexes in tab order.
 
+/// The app's name as people see it: in messages, titles, files it writes and
+/// its folders. Renaming the app starts here: the app's own `APP_NAME` and
+/// `fs-io`'s are this one.
+pub const APP_NAME: &str = "Selegrid";
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -1278,9 +1283,7 @@ impl IronCalcEngine {
                         format!("The workbook's contents couldn't be read: {why}")
                     }
                     XlsxError::NotImplemented(what) => {
-                        format!(
-                            "The workbook uses something FastSpreadsheet can't open yet: {what}"
-                        )
+                        format!("The workbook uses something {APP_NAME} can't open yet: {what}")
                     }
                     other => other.to_string(),
                 })?;

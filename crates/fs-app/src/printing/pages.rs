@@ -759,7 +759,7 @@ impl Printout {
             let (piece, inches) = wanted.borrow().get(uri.parse::<usize>().ok()?).cloned()?;
             image_for_paper(&piece, inches, &kept, source.as_deref())
         };
-        let mut pdf = Pdf::new(&title, &mut image);
+        let mut pdf = Pdf::new(&title, crate::document::APP_NAME, &mut image);
         for (done, i) in (from..=to.min(self.count().saturating_sub(1))).enumerate() {
             if !progress(done) {
                 return Ok(None);

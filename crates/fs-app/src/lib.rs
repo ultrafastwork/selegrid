@@ -1,4 +1,4 @@
-//! The FastSpreadsheet window: its root component, which `cargo run -p fs-app`
+//! The Selegrid window: its root component, which `cargo run -p fs-app`
 //! and `nsh run crates/fs-app` mount.
 //!
 //! This is the only crate that imports NSH. Spreadsheet logic lives in the
@@ -181,7 +181,11 @@ fn first_workbook() -> Option<(IronCalcEngine, String)> {
 
 /// The main window's title, shown on the taskbar and in Alt+Tab. NSH
 /// leaves it empty unless the window element sets it.
-pub const APP_TITLE: &str = "FastSpreadsheet";
+pub const APP_TITLE: &str = document::APP_NAME;
+
+/// The app's id: Windows groups its windows on the taskbar by it
+/// (AppUserModelID). `nsh.json` holds it too.
+pub const APP_ID: &str = "dev.selegrid.app";
 
 /// The application's root component: the main window's content.
 #[component]
@@ -199,9 +203,9 @@ pub fn App() -> impl IntoElement {
                     .p_6()
                     .bg(move || theme().background)
                     .text_color(move || theme().foreground)
-                    .child(text(
-                        "FastSpreadsheet could not create a workbook. See the log for details.",
-                    ))
+                    .child(text(format!(
+                        "{APP_TITLE} could not create a workbook. See the log for details."
+                    )))
             });
         }
     };

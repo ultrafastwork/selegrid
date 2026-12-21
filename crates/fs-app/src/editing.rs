@@ -25,7 +25,7 @@ use fs_io::FileFormat;
 
 use crate::chart_edit::{ChartAction, ChartPage};
 use crate::data::DataAction;
-use crate::document::{Handoff, OpenedFile, WriteTarget};
+use crate::document::{APP_NAME, Handoff, OpenedFile, WriteTarget};
 use fs_core::navigation::{self, Direction, NavKey, SheetData};
 use fs_core::{
     Advance, CellEditor, CellRange, CellRef, RecalcDone, RecalcJob, RecalcOutcome, SetCells,
@@ -266,46 +266,49 @@ pub enum Alert {
 
 impl Alert {
     /// The dialog's text (Excel's wording).
-    pub fn text(&self) -> (&'static str, String) {
+    pub fn text(&self) -> (String, String) {
         match self {
             Alert::FormulaProblem => (
-                "There's a problem with this formula.",
-                "Not trying to type a formula? When the first character is an equal (=) sign, \
-                 FastSpreadsheet thinks it is a formula. To get around this, type an apostrophe (') \
-                 first."
-                    .to_owned(),
+                "There's a problem with this formula.".to_owned(),
+                format!(
+                    "Not trying to type a formula? When the first character is an equal (=) \
+                     sign, {APP_NAME} thinks it is a formula. To get around this, type an \
+                     apostrophe (') first."
+                ),
             ),
-            Alert::InvalidReference => ("Reference isn't valid.", String::new()),
+            Alert::InvalidReference => ("Reference isn't valid.".to_owned(), String::new()),
             Alert::Circular => (
-                "Circular reference",
+                "Circular reference".to_owned(),
                 "There are one or more circular references where a formula refers to its own \
                  cell either directly or indirectly. This might cause them to calculate \
                  incorrectly. Try removing or changing these references, or moving the formulas \
                  to different cells."
                     .to_owned(),
             ),
-            Alert::Failed(why) => ("FastSpreadsheet couldn't recalculate", why.clone()),
-            Alert::SaveFailed(why) => ("FastSpreadsheet couldn't save the file", why.clone()),
-            Alert::OpenFailed(why) => ("FastSpreadsheet couldn't open the file", why.clone()),
+            Alert::Failed(why) => (format!("{APP_NAME} couldn't recalculate"), why.clone()),
+            Alert::SaveFailed(why) => (format!("{APP_NAME} couldn't save the file"), why.clone()),
+            Alert::OpenFailed(why) => (format!("{APP_NAME} couldn't open the file"), why.clone()),
             Alert::MergeLosesValues(_) => (
-                "Merging cells only keeps the upper-left value and discards other values.",
+                "Merging cells only keeps the upper-left value and discards other values."
+                    .to_owned(),
                 String::new(),
             ),
-            Alert::Paste(why) => (why.message(), String::new()),
+            Alert::Paste(why) => (why.message().to_owned(), String::new()),
             Alert::DeleteSheet { name, .. } => (
-                "Delete sheet",
+                "Delete sheet".to_owned(),
                 format!(
                     "The sheet \"{name}\" and everything on it will be deleted. You can undo this with Ctrl+Z. Do you want to continue?"
                 ),
             ),
-            Alert::Refused(why) | Alert::Info(why) => ("FastSpreadsheet", why.clone()),
+            Alert::Refused(why) | Alert::Info(why) => (APP_NAME.to_owned(), why.clone()),
             // The view shows its own title.
-            Alert::Ask(ask) => ("", ask.text.clone()),
+            Alert::Ask(ask) => (String::new(), ask.text.clone()),
             Alert::SortExpand { .. } => (
-                "Sort Warning",
-                "FastSpreadsheet found data next to your selection. Since you have not selected \
-                 this data, it will not be sorted. What do you want to do?"
-                    .to_owned(),
+                "Sort Warning".to_owned(),
+                format!(
+                    "{APP_NAME} found data next to your selection. Since you have not selected \
+                     this data, it will not be sorted. What do you want to do?"
+                ),
             ),
         }
     }

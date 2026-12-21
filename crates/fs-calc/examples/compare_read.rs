@@ -1,4 +1,4 @@
-//! Checks FastSpreadsheet's .xlsx reader against IronCalc's importer, cell
+//! Checks Selegrid's .xlsx reader against IronCalc's importer, cell
 //! by cell, and times both.
 //!
 //! `cargo run -p fs-calc --profile dev-release --example compare_read -- <file or folder>...`
