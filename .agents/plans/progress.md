@@ -26,6 +26,15 @@ M13 (Nothing lost on saving) is next and hasn't started.
   `Selegrid.exe`). Also renamed, as "FS" stood for the old name: the env vars `FS_*` are `SG_*` (`SG_APPEARANCE`,
   `SG_AUTOSAVE_SECONDS`, `SG_BIG_DIR`, `SG_*_OUT`, `SG_CHART_FILES`), test temp folders `sg-*`, two in-memory markers and the
   Alt key subclass id. The old `fs-*` build output stays in `D:\cargo-target` (shared: no `cargo clean`).
+- Repository: `ultrafastwork/selegrid` (renamed on GitHub; it redirects the old address). Project folder: `D:\projects\selegrid`
+  (a copy; the old `D:\projects\fast-spreadsheet` stays until the owner confirms).
+- **Checked** (2026-12-21): `check.ps1` passes; a search for the old names finds only the migration code, the installer's
+  cleanup and these notes. On this machine the first start moved both real folders (logged), and the window opened
+  maximized from the moved `storage.json`, titled "Book1 - Selegrid". Startup (`dev-release`, `--startup-bench`): 243 ms
+  to the first frame (325 ms on a second run). The installer builds (`Selegrid-0.1.0-setup.exe`, 11.8 MB) but was **not
+  yet run over the FastSpreadsheet install here**: that is left for the owner (what to check is in the rename's summary).
+  Programs started from the agent's sandboxed shell can't draw a window (the startup bench never finishes there): start
+  them from the Terminal panel.
 
 ## M12 — New look (2026-12-20)
 - Start: NSH 0.10.1 and IronCalc 0.9.1 are still the latest: no upgrade, our workarounds stay. No new crate.
