@@ -10,7 +10,7 @@ use crate::colors;
 use crate::ribbon::icons::{self, Icon};
 use crate::ribbon::keys::Level;
 use crate::ribbon::layout::{
-    ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, PANEL_GAP, Slot, control_width,
+    ARROW, BUTTON, GROUP_PAD, GroupSlot, Layout, Slot, Style, control_width,
 };
 use crate::ribbon::spec::{
     Cmd, Control, FILE_KEYS, Kind, Menu, OVERFLOW_KEYS, Prompt, QUICK, TabId,
@@ -455,39 +455,54 @@ fn tab_row(ribbon: Ribbon) -> impl IntoElement {
     )
 }
 
-/// A group's frame, with its name under the buttons.
-fn group_frame(slot: GroupSlot, name: &'static str) -> View {
+/// A thin vertical line at `x`, between two groups (the line style).
+fn group_line(x: f32) -> View {
     view()
+        .absolute()
+        .left(px(x - 0.5))
+        .top(px(ROW_TOP + 2.0))
+        .w(px(1.0))
+        .h(px(ROW_HEIGHT + NAMES_HEIGHT - ROW_TOP - 4.0))
+        .bg(move || theme().border)
+}
+
+/// A group's frame or panel, with its name under the buttons.
+fn group_frame(slot: GroupSlot, name: &'static str, style: Style) -> View {
+    let mark = view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(1.0))
+        .bottom(px(0.0))
+        .rounded(px(6.0));
+    let mark = match style {
+        Style::Frame => Some(mark.border(px(1.0)).border_color(move || theme().border)),
+        Style::Panel => Some(mark.bg(AdaptiveColor::from(colors::PANEL))),
+        Style::Line => None,
+    };
+    let mut frame = view()
         .absolute()
         .left(px(slot.x))
         .top(px(0.0))
         .w(px(slot.width))
         .h(px(ROW_HEIGHT + NAMES_HEIGHT))
         .flex_col()
-        .pt(px(ROW_HEIGHT))
-        .child(
-            view()
-                .absolute()
-                .left(px(PANEL_GAP / 2.0))
-                .right(px(PANEL_GAP / 2.0))
-                .top(px(1.0))
-                .bottom(px(0.0))
-                .rounded(px(6.0))
-                .border(px(1.0))
-                .border_color(move || theme().border),
-        )
-        .child(
-            view()
-                .flex_row()
-                .h(px(NAMES_HEIGHT))
-                .justify_center()
-                .child(
-                    text(name)
-                        .text_size(px(10.0))
-                        .whitespace_nowrap()
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
+        .pt(px(ROW_HEIGHT));
+    if let Some(mark) = mark {
+        frame = frame.child(mark);
+    }
+    frame.child(
+        view()
+            .flex_row()
+            .h(px(NAMES_HEIGHT))
+            .justify_center()
+            .child(
+                text(name)
+                    .text_size(px(10.0))
+                    .whitespace_nowrap()
+                    .text_color(move || theme().muted_foreground),
+            ),
+    )
 }
 
 /// The active tab's groups.
@@ -495,10 +510,14 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
     let level = Level::Tab(tab);
     let specs = tab.groups();
     let top = px(ROW_TOP);
+    let style = Style::current();
     let mut out: Vec<AnyElement> = Vec::new();
-    for &slot in &layout.groups {
+    for (i, &slot) in layout.groups.iter().enumerate() {
         let group = &specs[slot.group];
-        out.push(group_frame(slot, group.name).into_element());
+        if style == Style::Line && i > 0 {
+            out.push(group_line(slot.x).into_element());
+        }
+        out.push(group_frame(slot, group.name, style).into_element());
         if slot.folded {
             let g = slot.group;
             out.push(
@@ -542,6 +561,9 @@ fn groups(ribbon: Ribbon, tab: TabId, layout: &Layout) -> Vec<AnyElement> {
         );
     }
     if let Some(x) = layout.overflow_x {
+        if style == Style::Line && !layout.groups.is_empty() {
+            out.push(group_line(x - GROUP_PAD).into_element());
+        }
         out.push(
             view()
                 .absolute()

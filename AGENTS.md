@@ -27,7 +27,8 @@ If you change a design decision, update the matching file in `.agents/docs/` in 
 - Full check: `./scripts/check.ps1` (fmt, clippy with `-D warnings`, tests). Run it before every commit.
 - Tests only: `cargo test --workspace`
 - Fast optimized build for performance checks: `cargo build --profile dev-release`
-- Run the app: `cargo run -p fs-app` (dev build shows logs in the console with `$env:RUST_LOG='info'`; `$env:FS_APPEARANCE='light'` or `'dark'` overrides Windows' mode). Details in `.agents/docs/nsh-notes.md`.
+- Run the app: `cargo run -p fs-app` (dev build shows logs in the console with `$env:RUST_LOG='info'`; `$env:FS_APPEARANCE='light'` or `'dark'` overrides Windows' mode; `$env:FS_RIBBON_STYLE='frame'`, `'line'` or `'panel'`
+  picks how the ribbon marks its groups, frame by default). Details in `.agents/docs/nsh-notes.md`.
 - Startup time: `fs-app.exe --startup-bench <file>` appends the ms from process start to the first frame to `<file>`, then quits.
 - Scrolling: `fs-app.exe --scroll-bench <file>` (options `--bench-rows N`, default 1,000,000; `--bench-cols N`, default 10; `--bench-formatted`, a format on every cell; `--window-size WxH`) fills a sheet, scrolls it in three phases and writes frame gaps and grid costs to `<file>` (NSH's fps log to `<file>.fps.log`), then quits. Use the `dev-release` build in `D:\cargo-target\dev-release`.
 - Autofit cost on 1M rows: `cargo test -p fs-app --profile dev-release -- --ignored --nocapture autofit_cost`.
