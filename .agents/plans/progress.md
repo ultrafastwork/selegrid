@@ -549,6 +549,11 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
 - Checked live: a copy of the release's zip marked 0.1.9 found v0.2.0 on GitHub 15 s after opening, downloaded it by
   itself, showed "Restart to update" and "Version 0.2.0 is ready" in File > Account; Restart Now put the new files in
   and started it again. The 0.2.0 installer over 0.1.0 installs `nsh\` too, and Settings > Apps shows 0.2.0.
+- Patches (owner's choice, 2026-12-21): the installer keeps its uninstaller in `%LOCALAPPDATA%\Selegrid\Uninstall`, so
+  the app's folder is exactly a release's zip and `release.ps1` adds a patch from the release before. The owner's copy
+  was reinstalled from the published 0.2.0 files; its folder hashes to the base a test patch expects, and the 1.5 MB patch
+  applies to it (checked with NSH's own `delta::base`/`apply`). Not yet seen: a patch downloaded by the app from a real
+  release (the next one).
 - Not yet seen: an update put in on quitting (rather than by Restart Now), and a check failing for want of a network.
 
 ## Known gaps
@@ -566,8 +571,9 @@ Most of M0, M1 and M2 works on screen (`onscreen-checks.md` has the ticks and wh
   F9 on a part of a formula. Their features don't exist yet: Ctrl+E, Ctrl+T, Ctrl+K, Shift+F2, F7, Ctrl+Q.
 - (M11) The installer isn't signed, so Windows SmartScreen warns on other computers (a code-signing certificate costs money:
   the owner's call). Updates aren't affected: the app checks their own signature.
-- (M14) Updates download the whole zip (17 MB; the installer is 13 MB): NSH's patches hash the installed folder, Inno Setup's `unins000.*`
-  included, so they would never match.
+- (M14) Patches only go from the release just before: a copy two releases behind downloads the whole zip (17 MB). Copies
+  installed with the 0.2.0 installer from the release page still have the uninstaller in their folder, so they get the
+  zip until they're reinstalled (only the owner's copy, which was reinstalled on 2026-12-21).
 - (M14) A release build has no log, so a failed background check shows nowhere; File > Account > Check for Updates says why.
 - (M11) The cell editor doesn't show bold, italic or the cell's vertical alignment while typing.
 - (M11) Moving the window between screens with different scales: untried (one screen here).

@@ -40,6 +40,10 @@ OutputBaseFilename={#AppName}-{#AppVersion}-setup
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
+; The uninstaller stays out of the app's folder, so that the folder holds just
+; what a release's zip does: NSH's updater then patches it (a patch fits only
+; files that are exactly the previous release's) instead of downloading it all.
+UninstallFilesDir={localappdata}\{#AppName}\Uninstall
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dynamic
@@ -57,6 +61,8 @@ Name: "desktopicon"; Description: "Put an icon on the &desktop"; Flags: unchecke
 Type: files; Name: "{app}\{#OldExe}"
 Type: files; Name: "{autoprograms}\{#OldName}.lnk"
 Type: files; Name: "{autodesktop}\{#OldName}.lnk"
+; Before 0.2.1 the uninstaller was in the app's folder (now UninstallFilesDir).
+Type: files; Name: "{app}\unins???.*"
 
 [Files]
 ; The app's folder as scripts\app-folder.ps1 lays it out: the program, the

@@ -4,6 +4,7 @@
 #   1. builds the installer and the app's folder (scripts/build-installer.ps1),
 #   2. zips the folder as Selegrid-<version>-windows-x86_64.zip,
 #   3. writes latest.json, signed with the update key (`nsh update-manifest`),
+#      and a patch from the latest release's zip,
 #   4. tags v<version> if needed and makes the GitHub release with the zip, the
 #      manifest, its signature and the installer.
 # Installed copies read releases/latest/download/latest.json, and take only a
@@ -59,12 +60,26 @@ try {
         [IO.File]::WriteAllText($Notes, (($lines | Select-Object -First 40) -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
     }
 
-    nsh update-manifest --entry crates\sg-app --key $key --notes $Notes `
+    # A patch from the latest release's zip: copies on that version download it
+    # instead of the whole zip (others, and any whose folder differs, get the zip).
+    $previous = @()
+    $last = gh release view --repo $repo --json tagName --jq .tagName 2>$null
+    if ($LASTEXITCODE -eq 0 -and $last) {
+        $from = Join-Path $out 'previous'
+        gh release download $last --repo $repo --pattern '*-windows-x86_64.zip' --dir $from
+        if ($LASTEXITCODE) { throw "could not download $last's zip to patch from" }
+        $previous = @('--previous', (Get-ChildItem $from -Filter '*.zip' | Select-Object -First 1).FullName)
+    }
+    else { Write-Warning 'no earlier release: no patch' }
+
+    nsh update-manifest --entry crates\sg-app --key $key --notes $Notes @previous `
         --base-url "https://github.com/$repo/releases/download/$tag" -o $out $zip
     if ($LASTEXITCODE) { throw 'nsh update-manifest failed' }
     $manifest = Join-Path $out 'latest.json'
     $signature = Join-Path $out 'latest.json.sig'
     foreach ($f in $manifest, $signature) { if (-not (Test-Path $f)) { throw "$f wasn't written" } }
+    $patches = @(Get-ChildItem $out -Filter '*.patch' | ForEach-Object FullName)
+    if ($previous -and -not $patches) { throw 'nsh update-manifest wrote no patch' }
 
     if (-not (git tag --list $tag)) {
         git tag -a $tag -m $tag
@@ -73,7 +88,7 @@ try {
     git push origin $tag
     if ($LASTEXITCODE) { throw "could not push $tag" }
 
-    $assets = @($zip, $manifest, $signature, $built.Installer)
+    $assets = @($zip, $manifest, $signature, $built.Installer) + $patches
     $draftFlag = if ($Draft) { @('--draft') } else { @() }
     gh release create $tag @assets --repo $repo --title "Selegrid $version" --notes-file $Notes --verify-tag @draftFlag
     if ($LASTEXITCODE) { throw 'gh release create failed' }

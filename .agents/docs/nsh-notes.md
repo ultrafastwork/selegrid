@@ -348,8 +348,12 @@ from memory: check here, `nsh --help`, and the sources in `~/.cargo/registry/src
   - The archive (`<name>-<version>-windows-x86_64.zip`) holds one folder; its entries replace the app folder's one by one
     (Windows can't rename the folder of a running program). What is in use is renamed `.nsh-updater-old-<pid>-<name>` and
     removed at the next check. Inno Setup's `unins000.*` stay.
-  - Patches (`update-manifest --previous`) hash the whole installed folder, `unins000.*` included, so with Inno Setup
-    they never match and the full zip is downloaded (17 MB). We don't make them.
+  - Patches (`update-manifest --previous`, zstd against the old files) fit only a folder that is exactly the previous
+    zip: `delta::base` hashes every file in it, Inno Setup's `unins000.*` included, though the swap leaves those alone
+    (NSH 0.10.1; its own `nsh package` installer has the same problem). So our installer puts the uninstaller elsewhere
+    (`UninstallFilesDir`). Measured: a small code change makes a 1.5 MB patch for a 17 MB zip, one string of the same
+    length 6 KB; making it takes 8 s. Only from the version just before; a mismatch falls back to the zip.
+    `nsh_updater::delta::base`/`apply` are public, so a folder can be checked against a manifest's `base` by hand.
   - `set_update_presenter(|prompt| ..)` replaces NSH's prompt window; `UpdatePrompt` has `download`,
     `install_on_quit`, `install_and_restart`. With `quiet(true)` NSH shows nothing itself (no "up to date" or error box,
     which would be Windows' message boxes) and `prompt_for_update` says nothing of how the check went: we keep the

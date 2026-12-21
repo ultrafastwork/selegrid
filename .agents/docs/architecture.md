@@ -324,8 +324,9 @@ uninstaller, shortcuts, ProgIds (`FastSpreadsheet.xlsx`, `.csv`) and Default app
 
 The installer and an update install the same folder (`scripts/app-folder.ps1`): `Selegrid.exe`, `licenses\`, and what
 NSH's updater reads, `nsh\app.json` and `nsh\assets\nsh-updater.json` (the GitHub repository and the public key).
-`scripts/release.ps1` zips it, signs `latest.json` with the owner's key (kept off the repository) and makes the GitHub
-release. `sg-app/src/updates.rs` drives NSH's updater: a background check 15 s after the window opens and then once a day
+`scripts/release.ps1` zips it, signs `latest.json` with the owner's key (kept off the repository), adds a patch from the
+release before, and makes the GitHub release. A patch fits only a folder that is exactly the previous zip, so the
+installer keeps its uninstaller in `%LOCALAPPDATA%\Selegrid\Uninstall`, and the app writes nothing into its folder. `sg-app/src/updates.rs` drives NSH's updater: a background check 15 s after the window opens and then once a day
 (`sg-io/updates.rs` keeps the settings and the last check), the download, and the swap of the folder's files when the app
 quits or restarts. Our HTTP (ureq) and our title-bar button and message boxes replace NSH's, which have Windows' colors and
 can't say why a check found nothing. A copy that wasn't installed has no `nsh\` folder and never checks. Settings > Apps
