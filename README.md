@@ -4,6 +4,8 @@ A fast, native spreadsheet editor for Windows 11, aiming at Excel-level features
 multiple sheets, and faithful `.xlsx` round-tripping. Written in Rust, with an [NSH (Native Shell)](https://nsh.dev)
 UI and the [IronCalc](https://github.com/ironcalc/IronCalc) formula engine.
 
+**Website and download:** https://selegrid.ultrafast.work
+
 > **Status: early development, usable day to day.** Milestones M0–M12 are built. Next is M13, which is about making sure
 > nothing is lost on saving. See [the roadmap](.agents/plans/roadmap.md) and [current progress](.agents/plans/progress.md).
 
